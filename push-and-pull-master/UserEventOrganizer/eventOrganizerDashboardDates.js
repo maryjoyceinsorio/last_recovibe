@@ -253,6 +253,15 @@ export function getCurrentlyLivePublishedEvents(events, now = Date.now()) {
           event.isEnded,
           event.cancelled,
           event.canceled,
+          event.isCancelled,
+          event.isCanceled,
+          event.rejected,
+          event.isRejected,
+          event.disapproved,
+          event.draft,
+          event.isDraft,
+          event.pending,
+          event.isPending,
         ].some((value) =>
           value === true || value === 1 ||
           ["true", "yes", "1"].includes(String(value || "").trim().toLowerCase()),

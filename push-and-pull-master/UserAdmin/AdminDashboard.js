@@ -36,7 +36,6 @@ import { getCurrentStageKey, getStages } from "../eventWorkflow.js";
   let waitingOnYouCount = 0;
   let queueListenerRef = null;
   let currentAdminUid = "";
-  let adminNotificationController = null;
   let sharedNotificationItems = [];
   let dashboardLoadTimer;
   let dashboardLoadExpired = false;
@@ -504,7 +503,7 @@ import { getCurrentStageKey, getStages } from "../eventWorkflow.js";
       const organizations = new Map();
       events.forEach((event) => {
         const organization = dashboardOrganizationValue(event);
-        if (organization) {
+        if (organization && organization.toLowerCase() !== "campus student council") {
           const key = organization.toLocaleLowerCase();
           if (!organizations.has(key)) organizations.set(key, organization);
         }
@@ -559,6 +558,7 @@ import { getCurrentStageKey, getStages } from "../eventWorkflow.js";
         updateDashboardRows(events);
       });
       updateDashboardRows(events);
+      renderAcademicCalendarAlerts();
       document.querySelectorAll("[data-queue-count]").forEach((badge) => {
         badge.textContent = String(waitingOnYouCount);
         badge.hidden = waitingOnYouCount === 0;
@@ -858,22 +858,6 @@ import { getCurrentStageKey, getStages } from "../eventWorkflow.js";
     );
   }
 
-  function renderNotificationMenu(combined) {
-    const menu = document.querySelector("[data-notification-menu]");
-    if (!menu) return;
-    menu.innerHTML = `<div class="dashboard-notification-heading"><strong>Notifications</strong><a href="AdminNotification.html">View all</a></div>${
-      combined.length
-        ? combined
-            .slice(0, 8)
-            .map(
-              (item) =>
-                `<button type="button" class="dashboard-notification ${!item.read ? "is-unread" : ""}" data-notification-id="${esc(item.id)}" data-event-id="${esc(item.eventId || "")}" data-source="${esc(item.source || "rtdb")}" data-proposal-source="${esc(item.proposalSource || "")}"><strong>${esc(item.title || "Notification")}</strong><span>${esc(item.message || "")}</span></button>`,
-            )
-            .join("")
-        : '<p class="dashboard-notification-empty">No notifications yet.</p>'
-    }`;
-  }
-
   function renderAcademicCalendarAlerts() {
     const container = root.querySelector("#academicCalendarAlerts");
     if (!container) return;
@@ -892,15 +876,13 @@ import { getCurrentStageKey, getStages } from "../eventWorkflow.js";
 
   import("./AdminNotificationData.js")
     .then(({ subscribeAdminNotifications }) => {
-      adminNotificationController = subscribeAdminNotifications((state) => {
+      subscribeAdminNotifications((state) => {
         sharedNotificationItems = state.items;
-        renderNotificationMenu(state.items);
         renderAcademicCalendarAlerts();
       }, { includeAcademicCalendar: true });
     })
     .catch(() => {
       document.querySelectorAll("[data-notification-count]").forEach((badge) => { badge.hidden = true; });
-      renderNotificationMenu([]);
     });
 
   async function init() {
@@ -1060,45 +1042,6 @@ import { getCurrentStageKey, getStages } from "../eventWorkflow.js";
       );
     }
   }
-
-  const notificationToggle = document.querySelector("[data-notification-toggle]");
-  notificationToggle.addEventListener("click", () => {
-    const menu = document.querySelector("[data-notification-menu]");
-    menu.hidden = !menu.hidden;
-    notificationToggle.setAttribute("aria-expanded", String(!menu.hidden));
-  });
-
-  document.addEventListener("click", async (event) => {
-    const item = event.target.closest("[data-notification-id]");
-    if (item) {
-      const notifId = item.dataset.notificationId;
-      const eventId = item.dataset.eventId;
-      const notification = sharedNotificationItems.find((entry) => entry.id === notifId);
-      if (item.classList.contains("is-unread") && notification) {
-        try {
-          await adminNotificationController?.setReadState(notification, true);
-        } catch (error) {
-          console.error("Unable to mark notification as read:", error);
-        }
-      }
-      document.querySelector("[data-notification-menu]").hidden = true;
-      notificationToggle.setAttribute("aria-expanded", "false");
-      if (eventId) {
-        const reviewUrl = new URL("AdminApproval.html", location.href);
-        reviewUrl.searchParams.set("review", eventId);
-        if (item.dataset.proposalSource === "firestore" || item.dataset.source === "firestore") {
-          reviewUrl.searchParams.set("source", "firestore");
-        }
-        location.href = reviewUrl.href;
-      }
-      return;
-    }
-    if (!event.target.closest(".dashboard-notifications")) {
-      const menu = document.querySelector("[data-notification-menu]");
-      if (menu) menu.hidden = true;
-      notificationToggle.setAttribute("aria-expanded", "false");
-    }
-  });
 
   window.addEventListener("pagehide", () => {
     clearTimeout(dashboardLoadTimer);

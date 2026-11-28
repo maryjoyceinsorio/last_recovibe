@@ -16,6 +16,8 @@ import {
   getCurrentlyLivePublishedEvents,
   toEventDate,
 } from "./eventOrganizerDashboardDates.js";
+import { eventBelongsToCurrentAccount } from "./eventOrganizerOwnership.js";
+import { isExplicitlyCompletedEvent } from "./eventOrganizerAllEventsVisibility.mjs";
 import { isFullyApproved as isEventFullyApproved } from "../eventWorkflow.js";
 
 const { toMillis, formatCreatedDate } = window.RecovibeOrganizerDashboardDates;
@@ -92,7 +94,6 @@ let happeningNowEventsLoading = false;
 let happeningNowEventsError = "";
 let happeningNowEventsLoadingTimer = null;
 let happeningNowEventSnapshotsBySource = new Map();
-let organizerIdentity = null;
 let eventSnapshotsBySource = new Map();
 let academicNotificationItems = [];
 let unsubscribeAcademicNotifications = null;
@@ -149,174 +150,11 @@ const escapeHtml = (value) =>
       })[character],
   );
 
-function normalizedIdentityValue(value) {
-  if (value && typeof value === "object") {
-    value = value.organizationCode || value.orgCode || value.code ||
-      value.organizationName || value.orgName || value.name || value.label || "";
-  }
-  return String(value || "")
-    .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, " ")
-    .trim();
-}
-
-function readOrganizerIdentity(user) {
-  let profile = {};
-  try {
-    const storedProfile = localStorage.getItem("recovibeOrganizerProfile");
-    profile = storedProfile ? JSON.parse(storedProfile) || {} : {};
-  } catch (error) {
-    console.error("Unable to read organizer identity:", error);
-  }
-  const rawOrganizations = [
-    profile.organizationCode,
-    profile.orgCode,
-    profile.organizationName,
-    profile.organization,
-    profile.orgName,
-    profile.councilName,
-  ].flatMap((value) =>
-    value && typeof value === "object"
-      ? [
-          value.organizationCode,
-          value.orgCode,
-          value.code,
-          value.organizationName,
-          value.orgName,
-          value.name,
-          value.label,
-        ]
-      : [value],
-  ).filter(Boolean);
-  const cscAliases = ["CSC", "Campus Student Council", "CSC Representative"];
-  const normalizedOrganizations = new Set(
-    rawOrganizations.map(normalizedIdentityValue).filter(Boolean),
-  );
-  if (cscAliases.some((alias) => normalizedOrganizations.has(normalizedIdentityValue(alias)))) {
-    cscAliases.forEach((alias) => normalizedOrganizations.add(normalizedIdentityValue(alias)));
-  }
-  const titleCase = (value) =>
-    value.replace(/\b\w/g, (letter) => letter.toUpperCase());
-  const organizationQueryValues = new Set();
-  rawOrganizations.concat(
-    cscAliases.filter((alias) => normalizedOrganizations.has(normalizedIdentityValue(alias))),
-  ).forEach((value) => {
-    const text = String(value).trim();
-    if (!text) return;
-    organizationQueryValues.add(text);
-    organizationQueryValues.add(text.toUpperCase());
-    organizationQueryValues.add(text.toLowerCase());
-    organizationQueryValues.add(titleCase(text.toLowerCase()));
-  });
-  const rawEmails = [user.email, profile.email, profile.organizerEmail]
-    .map((email) => String(email || "").trim())
-    .filter(Boolean);
-  return {
-    uid: String(user.uid || ""),
-    emails: new Set(
-      rawEmails.map((email) => email.toLowerCase()),
-    ),
-    emailQueryValues: [...new Set(rawEmails.flatMap((email) => [
-      email,
-      email.toLowerCase(),
-      email.toUpperCase(),
-    ]))].slice(0, 30),
-    organizations: normalizedOrganizations,
-    organizationQueryValues: [...organizationQueryValues].slice(0, 30),
-  };
-}
-
-function eventBelongsToOrganizer(event, identity = organizerIdentity) {
-  if (!identity) return false;
-  const ownerIds = [
-    event.organizerUid,
-    event.organizerId,
-    event.createdBy,
-    event.createdByUid,
-    event.submittedBy,
-    event.submittedByUid,
-    event.creatorUid,
-    event.creatorId,
-    event.createdByUserId,
-    event.userUid,
-    event.uid,
-    event.userId,
-    event.ownerId,
-    event.ownerUid,
-  ].flatMap(ownershipIdentityValues).map((value) => String(value || ""));
-  if (identity.uid && ownerIds.includes(identity.uid)) return true;
-  const ownerEmails = [
-    event.organizerEmail,
-    event.createdByEmail,
-    event.creatorEmail,
-    event.submittedByEmail,
-    event.ownerEmail,
-    event.email,
-    ...ownerIds,
-  ].map((email) => String(email || "").trim().toLowerCase());
-  if (ownerEmails.some((email) => identity.emails.has(email))) return true;
-  const eventOrganizations = [
-    event.organizationCode,
-    event.orgCode,
-    event.organizationName,
-    event.organization,
-    event.organizerOrganization,
-    event.orgName,
-    event.councilName,
-    event.council,
-    event.organizerName,
-  ].map(normalizedIdentityValue).filter(Boolean);
-  return eventOrganizations.some((organization) =>
-    identity.organizations.has(organization),
-  );
-}
-
-function ownershipIdentityValues(value) {
-  if (!value || typeof value !== "object") return [value];
-  return [value.uid, value.userId, value.id, value.email].filter(Boolean);
-}
-
-function eventBelongsToCurrentAccount(event) {
-  const user = auth?.currentUser;
-  const uid = String(user?.uid || "").trim();
-  const ownerIdentifiers = [
-    event.organizerId,
-    event.organizerUid,
-    event.createdByUid,
-    event.createdBy,
-    event.submittedBy,
-    event.submittedByUid,
-    event.creatorUid,
-    event.creatorId,
-    event.createdByUserId,
-    event.userUid,
-    event.uid,
-    event.userId,
-    event.ownerId,
-    event.ownerUid,
-  ].flatMap(ownershipIdentityValues)
-    .map((value) => String(value || "").trim())
-    .filter(Boolean);
-  if (uid && ownerIdentifiers.includes(uid)) return true;
-  const uidValues = ownerIdentifiers.filter((value) => !value.includes("@"));
-  if (uidValues.length) return false;
-
-  const email = String(user?.email || "").trim().toLowerCase();
-  if (!email) return false;
-  return [
-    event.organizerEmail,
-    event.createdByEmail,
-    event.submittedByEmail,
-    event.creatorEmail,
-    event.ownerEmail,
-    event.email,
-    ...ownerIdentifiers,
-  ]
-    .map((value) => String(value || "").trim().toLowerCase())
-    .includes(email);
+function getOwnerEmailQueryValues(user) {
+  const email = String(user?.email || "").trim();
+  return email
+    ? [...new Set([email, email.toLowerCase(), email.toUpperCase()])]
+    : [];
 }
 
 function valueAtPath(record, path) {
@@ -526,7 +364,7 @@ function getEventStatusValues(event) {
     event.approval_state, event.reviewStatus, event.reviewDecision,
     event.submissionStatus, event.workflowStatus, event.publicationStatus,
     event.moderationStatus, event.eventStatus, event.decision,
-    event.isApproved, event.approved, event.published,
+    event.rescheduled, event.isApproved, event.approved, event.published,
     event.approval?.approvalStatus, event.approval?.status,
     event.approval?.state, event.approval?.decision,
     event.admin?.status, event.review?.status, event.review?.decision,
@@ -574,8 +412,7 @@ function hasEventEnded(event, now = Date.now()) {
 }
 
 function getDashboardStatus(event) {
-  const status = getEffectiveStatus(event);
-  return status === "published" && hasEventEnded(event) ? "completed" : status;
+  return getEffectiveStatus(event);
 }
 
 function isTerminalActionEvent(event) {
@@ -592,53 +429,51 @@ function isTerminalActionEvent(event) {
 function getSummaryEventStatus(event) {
   const statuses = getEventStatusValues(event);
   const effectiveStatus = getEffectiveStatus(event);
-  const excludedStatuses = ["rejected", "revision", "draft", "cancelled"];
-  if (
-    excludedStatuses.includes(effectiveStatus) ||
-    statuses.some((status) => excludedStatuses.includes(status))
-  ) return effectiveStatus;
+  const flagStatuses = [
+    ["cancelled", [event.cancelled, event.canceled, event.isCancelled]],
+    ["rejected", [event.rejected, event.isRejected, event.disapproved]],
+    ["revision", [event.revision, event.isRevision, event.revisionRequested, event.needsRevision]],
+    ["draft", [event.draft, event.isDraft]],
+    ["rescheduled", [event.rescheduled]],
+    ["pending", [event.pending, event.isPending]],
+  ];
+  const hasExplicitPendingStatus = statuses.includes("pending") ||
+    [event.pending, event.isPending].some(hasTrueFlag);
+  const blockingStatus = [
+    "cancelled",
+    "rejected",
+    "rescheduled",
+    "revision",
+    "draft",
+    "pending",
+  ].find((status) =>
+    (status === "pending"
+      ? hasExplicitPendingStatus
+      : effectiveStatus === status) ||
+    statuses.includes(status) ||
+    flagStatuses.some(([flagStatus, flags]) =>
+      flagStatus === status && flags.some(hasTrueFlag),
+    ),
+  );
+  if (blockingStatus) return blockingStatus;
 
   const explicitlyApproved = ["approved", "published"].includes(effectiveStatus) ||
     statuses.some((status) => ["approved", "published"].includes(status)) ||
     [event.isApproved, event.approved, event.published, event.isPublished, event.isLive]
       .some(hasTrueFlag);
-  const explicitlyCompleted = statuses.some((status) =>
-    ["completed", "complete", "ended", "finished"].includes(status),
-  );
-  const endedByDate = hasEventEnded(event);
-  const pendingOnly = statuses.includes("pending") &&
-    !explicitlyApproved &&
-    !explicitlyCompleted;
-  if (pendingOnly) return "pending";
-  if (explicitlyCompleted || endedByDate) return "completed";
+  if (isExplicitlyCompletedEvent(event)) return "completed";
   if (explicitlyApproved) return "approved";
-  return effectiveStatus;
+  return effectiveStatus === "pending" ? "unknown" : effectiveStatus;
 }
 
 function renderStatistics() {
-  const status = (event) =>
-    String(event.status || "Upcoming")
-      .trim()
-      .toLowerCase()
-      .replace(/[\s_-]+/g, " ");
   setCount(
     "activeEventsCount",
-    organizerEvents.filter((event) =>
-      [
-        "upcoming",
-        "pending",
-        "pending approval",
-        "approved",
-        "draft",
-      ].includes(getDashboardStatus(event)),
-    ).length,
+    getCurrentlyLivePublishedEvents(organizerEvents).length,
   );
   setCount(
     "pendingApprovalCount",
-    organizerEvents.filter((event) =>
-      ["pending", "pending approval", "needs revision"].includes(status(event)) &&
-      !["approved", "published"].includes(getEffectiveStatus(event)),
-    ).length,
+    organizerEvents.filter((event) => getSummaryEventStatus(event) === "pending").length,
   );
   setCount(
     "approvedEventsCount",
@@ -657,7 +492,7 @@ function renderStatistics() {
 function renderActionRows() {
   if (!actionRows) return;
   const actionableEvents = organizerEvents.filter((event) => {
-    if (!eventBelongsToCurrentAccount(event)) return false;
+    if (!eventBelongsToCurrentAccount(event, auth?.currentUser)) return false;
     if (isTerminalActionEvent(event)) return false;
     const workflowStatus = getEffectiveStatus(event);
     const summaryStatus = getSummaryEventStatus(event);
@@ -877,7 +712,7 @@ function stopDashboardListeners() {
 
 function startDashboardListeners(user) {
   try {
-    organizerIdentity = readOrganizerIdentity(user);
+    const ownerEmailQueryValues = getOwnerEmailQueryValues(user);
     eventSnapshotsBySource = new Map();
     const eventsRef = collection(db, "events");
     const eventQueries = [
@@ -911,7 +746,7 @@ function startDashboardListeners(user) {
         query(eventsRef, where(field, "==", user.uid)),
       ]);
     });
-    if (organizerIdentity.emails.size) {
+    if (ownerEmailQueryValues.length) {
       [
         "organizerEmail",
         "createdByEmail",
@@ -924,25 +759,7 @@ function startDashboardListeners(user) {
       ].forEach((field) => {
         eventQueries.push([
           `owner-email-${field}`,
-          query(eventsRef, where(field, "in", organizerIdentity.emailQueryValues)),
-        ]);
-      });
-    }
-    if (organizerIdentity.organizationQueryValues.length) {
-      [
-        "organizationCode",
-        "organizationName",
-        "organization",
-        "organizerOrganization",
-        "orgCode",
-        "orgName",
-        "councilName",
-        "council",
-        "organizerName",
-      ].forEach((field) => {
-        eventQueries.push([
-          `organization-${field}`,
-          query(eventsRef, where(field, "in", organizerIdentity.organizationQueryValues)),
+          query(eventsRef, where(field, "in", ownerEmailQueryValues)),
         ]);
       });
     }
@@ -964,7 +781,7 @@ function startDashboardListeners(user) {
       });
       organizerEvents = [...documentsById.values()]
         .map(normalizeEvent)
-        .filter((event) => eventBelongsToOrganizer(event));
+        .filter((event) => eventBelongsToCurrentAccount(event, user));
       renderDashboard();
       if (pendingEventSources.size === 0) {
         if (failedEventSources.size === eventQueries.length) {

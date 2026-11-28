@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   getEventPhase,
+  isExplicitlyCompletedEvent,
   shouldHideOtherOrganizationCancelledEvent,
 } from "./eventOrganizerAllEventsVisibility.mjs";
 
@@ -20,14 +21,63 @@ test("classifies cancellation and completion from any loaded status field", () =
   );
 });
 
-test("classifies an ended active event as completed", () => {
+test("does not infer completion from an elapsed end time", () => {
   assert.equal(
     getEventPhase(
       { status: "active", endMillis: now - 1 },
       now,
       eventBoundaryMillis,
     ),
-    "completed",
+    "unknown",
+  );
+});
+
+test("classifies only explicitly completed, non-blocked events as completed", () => {
+  assert.equal(
+    isExplicitlyCompletedEvent({ publicationStatus: "Completed" }),
+    true,
+  );
+  assert.equal(
+    isExplicitlyCompletedEvent({
+      status: "Completed",
+      publicationStatus: "Rescheduled",
+    }),
+    false,
+  );
+  assert.equal(
+    isExplicitlyCompletedEvent({
+      status: "Completed",
+      approvalStatus: "Pending",
+    }),
+    false,
+  );
+  assert.equal(isExplicitlyCompletedEvent({ status: "Ended" }), false);
+  assert.equal(
+    getEventPhase(
+      { status: "published", endMillis: now - 1 },
+      now,
+      eventBoundaryMillis,
+    ),
+    "unknown",
+  );
+});
+
+test("classifies a live time window as ongoing rather than trusting stale status", () => {
+  assert.equal(
+    getEventPhase(
+      { status: "active", startMillis: now + 1, endMillis: now + 1000 },
+      now,
+      eventBoundaryMillis,
+    ),
+    "upcoming",
+  );
+  assert.equal(
+    getEventPhase(
+      { status: "upcoming", startMillis: now - 1, endMillis: now + 1000 },
+      now,
+      eventBoundaryMillis,
+    ),
+    "ongoing",
   );
 });
 

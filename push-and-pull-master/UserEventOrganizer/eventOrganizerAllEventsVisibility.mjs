@@ -13,47 +13,127 @@ function normalizeOrganizationIdentity(value) {
     .replace(/[^a-z0-9]/g, "");
 }
 
+function hasTrueFlag(value) {
+  return value === true || value === 1 ||
+    ["true", "yes", "1"].includes(String(value || "").trim().toLowerCase());
+}
+
+export function isExplicitlyCompletedEvent(event) {
+  const statuses = [
+    event.status,
+    event.publicationStatus,
+    event.publication_status,
+    event.eventStatus,
+    event.event_status,
+    event.rescheduled,
+    event.approvalStatus,
+    event.approval_status,
+    event.reviewStatus,
+    event.review_status,
+    event.submissionStatus,
+    event.workflowStatus,
+    event.moderationStatus,
+    event.adminStatus,
+    event.admin_status,
+    event.approval?.status,
+    event.approval?.approvalStatus,
+    event.review?.status,
+    event.review?.decision,
+    event.workflow?.status,
+  ].map(normalizeStatus);
+  const blockingStatuses = [
+    "cancelled",
+    "canceled",
+    "rejected",
+    "disapproved",
+    "draft",
+    "revision",
+    "rescheduled",
+    "ready to publish",
+    "ready for publication",
+    "approved pending publish",
+    "approved pending publication",
+  ];
+  const hasPendingStatus = statuses.some((status) =>
+    status === "pending" ||
+    status.startsWith("pending ") ||
+    [
+      "awaiting approval",
+      "awaiting review",
+      "awaiting publication",
+      "approval pending",
+      "pending review",
+      "under review",
+      "in review",
+      "reviewing",
+      "submitted",
+    ].includes(status),
+  );
+  const hasRevisionStatus = statuses.some((status) =>
+    ["revision", "needs revision", "revision requested", "changes requested"].includes(status),
+  );
+  const hasBlockingStatus = hasPendingStatus ||
+    hasRevisionStatus ||
+    statuses.some((status) => blockingStatuses.includes(status)) ||
+    [
+      event.cancelled,
+      event.canceled,
+      event.isCancelled,
+      event.isCanceled,
+      event.rejected,
+      event.isRejected,
+      event.disapproved,
+      event.draft,
+      event.isDraft,
+      event.pending,
+      event.isPending,
+      event.revision,
+      event.isRevision,
+      event.revisionRequested,
+      event.needsRevision,
+      event.rescheduled,
+      event.isRescheduled,
+    ].some(hasTrueFlag);
+  if (hasBlockingStatus) return false;
+
+  return statuses.some((status) =>
+    ["completed", "complete"].includes(status),
+  ) || [
+    event.completed,
+    event.isCompleted,
+  ].some(hasTrueFlag);
+}
+
 export function getEventPhase(event, now, getEventBoundaryMillis) {
   const statuses = [
     event.status,
     event.publicationStatus,
+    event.publication_status,
     event.eventStatus,
+    event.event_status,
+    event.rescheduled,
   ].map(normalizeStatus);
 
   if (
-    event.cancelled === true ||
-    event.canceled === true ||
+    [event.cancelled, event.canceled, event.isCancelled, event.isCanceled].some(hasTrueFlag) ||
     statuses.some((status) => ["cancelled", "canceled"].includes(status))
   ) {
     return "cancelled";
   }
-  if (
-    event.completed === true ||
-    statuses.some((status) =>
-      ["completed", "complete", "ended", "finished"].includes(status),
-    )
-  ) {
-    return "completed";
+  if (hasTrueFlag(event.rescheduled) || hasTrueFlag(event.isRescheduled) ||
+      statuses.includes("rescheduled")) {
+    return "rescheduled";
   }
+  if (isExplicitlyCompletedEvent(event)) return "completed";
 
   const end = getEventBoundaryMillis(event, true);
-  if (end !== null && end < now) return "completed";
-  if (statuses.some((status) => ["ongoing", "active"].includes(status))) {
-    return "ongoing";
-  }
-  if (statuses.includes("upcoming")) return "upcoming";
-
   const start = getEventBoundaryMillis(event);
+  if (end !== null && end < now) return "unknown";
   if (start !== null && start <= now && (end === null || end >= now)) {
     return "ongoing";
   }
   if (start !== null && start > now) return "upcoming";
-  if (
-    event.rescheduled === true ||
-    statuses.includes("rescheduled")
-  ) {
-    return "rescheduled";
-  }
+  if (statuses.includes("upcoming")) return "upcoming";
   return "unknown";
 }
 

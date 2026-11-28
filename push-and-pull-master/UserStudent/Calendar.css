@@ -21,7 +21,6 @@
   --cat-cite: #c79a2b;
   --cat-ibits: #7c5cc4;
   --cat-faculty: #1e9a73;
-  --cat-external: #64748b;
   --cat-holiday: #d97706;
   --radius-sm: 8px;
   --radius-md: 12px;
@@ -1576,9 +1575,6 @@ ul {
 .dot-faculty {
   background: var(--cat-faculty);
 }
-.dot-external {
-  background: var(--cat-external);
-}
 .dot-organizer {
   background: var(--cat-ibits);
 }
@@ -2619,10 +2615,6 @@ body {
   background: var(--cat-faculty);
 }
 
-#calendarMain .calendar-day-event.dot-external::before {
-  background: var(--cat-external);
-}
-
 #calendarMain .calendar-day-event.dot-holiday::before {
   background: var(--cat-holiday);
 }
@@ -3060,13 +3052,6 @@ body {
     color: var(--ink-900);
   }
 
-  #calendarMain .calendar-day-event.dot-external,
-  #calendarMain .day-modal-row.dot-external,
-  #calendarMain .upcoming-date.dot-external {
-    background: var(--cat-external);
-    color: #fff;
-  }
-
   #calendarMain .calendar-day-event.dot-holiday,
   #calendarMain .day-modal-row.dot-holiday,
   #calendarMain .upcoming-date.dot-holiday {
@@ -3232,12 +3217,6 @@ body {
     accent-color: var(--cat-faculty);
   }
 
-  #calendarMain .filter-panel .filter-option input[data-source="Others/External"],
-  #calendarMain .filter-panel .filter-option input[data-source*="External"],
-  #calendarMain .filter-panel .filter-option input[data-source*="Other"] {
-    accent-color: var(--cat-external);
-  }
-
   #calendarMain .filter-panel .filter-option input[data-source="Philippine Holiday"],
   #calendarMain .filter-panel .filter-option input[data-source="Holiday"] {
     accent-color: var(--cat-holiday);
@@ -3272,8 +3251,7 @@ body {
 
   #calendarMain .day-modal-row.dot-official,
   #calendarMain .day-modal-row.dot-binan,
-  #calendarMain .day-modal-row.dot-ibits,
-  #calendarMain .day-modal-row.dot-external {
+  #calendarMain .day-modal-row.dot-ibits {
     color: #fff;
   }
 
@@ -3385,11 +3363,6 @@ body {
   color: var(--ink-900);
 }
 
-.day-modal-row.dot-external {
-  background: var(--cat-external);
-  color: #fff;
-}
-
 .day-modal-row.dot-holiday {
   background: var(--cat-holiday);
   color: var(--ink-900);
@@ -3464,10 +3437,6 @@ body {
   background: var(--cat-faculty);
 }
 
-#calendarMain .cal-legend .dot-external {
-  background: var(--cat-external);
-}
-
 #calendarMain .cal-legend .dot-holiday {
   background: var(--cat-holiday);
 }
@@ -3527,12 +3496,6 @@ body {
 #calendarMain .filter-panel .filter-option input[data-source*="Faculty"],
 #calendarMain .filter-panel .filter-option input[data-source*="Teacher"] {
   accent-color: var(--cat-faculty);
-}
-
-#calendarMain .filter-panel .filter-option input[data-source="Others/External"],
-#calendarMain .filter-panel .filter-option input[data-source*="External"],
-#calendarMain .filter-panel .filter-option input[data-source*="Other"] {
-  accent-color: var(--cat-external);
 }
 
 #calendarMain .filter-panel .filter-option input[data-source="Philippine Holiday"],

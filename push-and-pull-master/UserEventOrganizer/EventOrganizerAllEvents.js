@@ -20,7 +20,11 @@ import {
   shouldHideOtherOrganizationCancelledEvent,
 } from "./eventOrganizerAllEventsVisibility.mjs";
 import { isFullyApproved as isEventFullyApproved } from "../eventWorkflow.js";
-import { eventBoundaryMillis as manilaEventBoundaryMillis } from "./eventOrganizerDashboardDates.js";
+import {
+  eventBoundaryMillis as manilaEventBoundaryMillis,
+  getCurrentlyLivePublishedEvents,
+} from "./eventOrganizerDashboardDates.js";
+import { eventBelongsToCurrentAccount } from "./eventOrganizerOwnership.js";
 
 (() => {
   const EVENT_PAGE_SIZE = 100;
@@ -74,7 +78,7 @@ import { eventBoundaryMillis as manilaEventBoundaryMillis } from "./eventOrganiz
     window.dispatchEvent(new Event("page-data-ready"));
   };
   const state = {
-    view: "all",
+    view: "mine",
     source: "All Sources",
     category: "all",
     date: "all",
@@ -179,6 +183,10 @@ import { eventBoundaryMillis as manilaEventBoundaryMillis } from "./eventOrganiz
     return getEventPhase(event, now, manilaEventBoundaryMillis);
   }
 
+  function isCurrentlyLivePublishedEvent(event, now = Date.now()) {
+    return getCurrentlyLivePublishedEvents([event], now).length > 0;
+  }
+
   function isApprovedUpcomingEvent(event) {
     const statusValues = [
       event.status,
@@ -269,7 +277,7 @@ import { eventBoundaryMillis as manilaEventBoundaryMillis } from "./eventOrganiz
     return null;
   }
 
-  function matches(event) {
+  function matches(event, ignoreStatusFilter = false) {
     const query = search.value.trim().toLowerCase();
     const date = eventDateObject(event);
     const categoryValues = categoryMatches[state.category] || [];
@@ -300,13 +308,13 @@ import { eventBoundaryMillis as manilaEventBoundaryMillis } from "./eventOrganiz
       return false;
     }
     const isCancelled = phase === "cancelled";
-    const isRescheduled =
+    const isRescheduled = phase === "rescheduled" ||
       event.rescheduled === true || eventStatus === "rescheduled";
     const isCompleted = phase === "completed";
-    const isHappening = phase === "ongoing" && !isCancelled && !isRescheduled;
+    const isHappening = isCurrentlyLivePublishedEvent(event);
     const isUpcoming = phase === "upcoming" && !isCancelled && !isRescheduled &&
       isApprovedUpcomingEvent(event);
-    const statusMatches =
+    const statusMatches = ignoreStatusFilter ||
       state.status === "all" ||
       (state.status === "ongoing" && isHappening) ||
       (state.status === "upcoming" && isUpcoming) ||
@@ -316,7 +324,7 @@ import { eventBoundaryMillis as manilaEventBoundaryMillis } from "./eventOrganiz
 
     return (
       (state.view === "all" ||
-        String(event.organizerId || "") === String(organizerId)) &&
+        eventBelongsToCurrentAccount(event, auth?.currentUser)) &&
       (state.source === "All Sources" ||
         sourceGroups(event).includes(state.source === "CSC" ? "Organizational" : state.source)) &&
       (state.category === "all" ||
@@ -389,14 +397,17 @@ import { eventBoundaryMillis as manilaEventBoundaryMillis } from "./eventOrganiz
   }
 
   function render() {
+    const sortByCreatedAt = (first, second) =>
+      new Date(second.createdAt || 0).getTime() -
+      new Date(first.createdAt || 0).getTime();
     const visible = events
       .filter(matches)
-      .sort(
-        (first, second) =>
-          new Date(second.createdAt || 0).getTime() -
-          new Date(first.createdAt || 0).getTime(),
-      );
-    const happeningNow = visible.filter((event) => eventPhase(event) === "ongoing");
+      .sort(sortByCreatedAt);
+    const happeningNow = events
+      .filter((event) =>
+        matches(event, true) && isCurrentlyLivePublishedEvent(event),
+      )
+      .sort(sortByCreatedAt);
     const completed = visible
       .filter((event) => eventPhase(event) === "completed")
       .sort((first, second) => {
@@ -409,6 +420,11 @@ import { eventBoundaryMillis as manilaEventBoundaryMillis } from "./eventOrganiz
     const cancelled = visible.filter((event) => eventPhase(event) === "cancelled");
     const upcoming = visible.filter((event) =>
       isApprovedUpcomingEvent(event) &&
+      (
+        eventPhase(event) === "upcoming" ||
+        (eventPhase(event) === "rescheduled" &&
+          (manilaEventBoundaryMillis(event) ?? 0) > Date.now())
+      ) &&
       !happeningNow.includes(event) &&
       !completed.includes(event) &&
       !cancelled.includes(event),
@@ -488,7 +504,7 @@ import { eventBoundaryMillis as manilaEventBoundaryMillis } from "./eventOrganiz
     );
     if (!event) return;
     event.source = normalizeSource(eventSourceText(event));
-    const canReview = String(event.organizerId) === String(organizerId);
+    const canReview = eventBelongsToCurrentAccount(event, auth?.currentUser);
     window.RecovibeEventDetails?.open(
       event,
       canReview
@@ -961,9 +977,9 @@ import { eventBoundaryMillis as manilaEventBoundaryMillis } from "./eventOrganiz
     const dateRangeHost = document.createElement("div");
     dateRangeHost.className = "filter-dropdown filter-dropdown--date";
     filterBar.append(
-      createDropdown("events", "All Events", [
-        { value: "all", label: "All Events" },
+      createDropdown("events", "My Events", [
         { value: "mine", label: "My Events" },
+        { value: "all", label: "All Events" },
       ]),
       createDropdown("sources", "All Sources", [
         "All Sources",
@@ -981,7 +997,6 @@ import { eventBoundaryMillis as manilaEventBoundaryMillis } from "./eventOrganiz
       dateRangeHost,
       createDropdown("status", "Event Status", [
         { value: "all", label: "All Statuses" },
-        { value: "ongoing", label: "Ongoing" },
         { value: "upcoming", label: "Upcoming" },
         { value: "canceled", label: "Canceled" },
         { value: "completed", label: "Completed" },
@@ -1049,7 +1064,7 @@ import { eventBoundaryMillis as manilaEventBoundaryMillis } from "./eventOrganiz
       );
       if (
         !selectedEvent ||
-        String(selectedEvent.organizerId) !== String(organizerId)
+        !eventBelongsToCurrentAccount(selectedEvent, auth?.currentUser)
       ) {
         document.getElementById("modalReviewNotice").textContent =
           "Only the organizer who created this event can review its documents.";
@@ -1177,7 +1192,8 @@ import { eventBoundaryMillis as manilaEventBoundaryMillis } from "./eventOrganiz
               ) ||
               data.published === true ||
               data.isPublished === true ||
-              data.isApproved === true;
+              data.isApproved === true ||
+              isApprovedUpcomingEvent(data);
             if (!isDisplayable) return null;
             const eventDate = data.eventDate || data.dateISO || data.dateStart || data.date || "";
             const createdAt = data.createdAt?.toDate

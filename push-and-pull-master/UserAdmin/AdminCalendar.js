@@ -567,7 +567,6 @@ import { isOsasProfile } from "../correctionAccess.js";
       source.includes("campus student council") ||
       source.includes("central student council"),
     )) return "Organizational";
-    if (sources.some((source) => source.includes("binan"))) return "Others/External";
     if (sources.some((source) =>
       source.includes("organization") ||
       source.includes("organizational") ||
@@ -575,6 +574,12 @@ import { isOsasProfile } from "../correctionAccess.js";
       source.includes("orgs & student acts") ||
       /(^|[^a-z0-9])(ibits|aces|jpcs|pice|iie|piie|hrss|sms|yes|jma|jphia|pasoa|chrms|cites)(?=$|[^a-z0-9])/.test(source),
     )) return "Organizational";
+    if (
+      event.organizerId ||
+      Array.isArray(event.targetOrgs) && event.targetOrgs.length > 0 ||
+      Array.isArray(event.targetOrganizations) && event.targetOrganizations.length > 0
+    ) return "Organizational";
+    if (sources.some((source) => source.includes("binan"))) return "PUP Official";
     if (sources.some((source) =>
       source.includes("pup") ||
       source.includes("official") ||
@@ -582,25 +587,12 @@ import { isOsasProfile } from "../correctionAccess.js";
       source.includes("teacher") ||
       source.includes("faculty"),
     )) return "PUP Official";
-    if (
-      event.organizerId ||
-      event.organization ||
-      Array.isArray(event.targetOrgs) && event.targetOrgs.length > 0 ||
-      Array.isArray(event.targetOrganizations) && event.targetOrganizations.length > 0
-    ) return "Organizational";
-    return "Others/External";
+    if (event.organization) return "Organizational";
+    return null;
   }
   function eventCategoryGroups(event) {
     const category = eventCategory(event);
-    if (category !== "Organizational") return [category];
-    const sourceValues = [
-      event.category, event.categories, event.eventSource, event.source,
-      event.organization, event.organizer, event.organizerName, event.tag,
-      event.title, event.eventName, event.name,
-    ].flatMap((value) => Array.isArray(value) ? value : [value])
-      .map((value) => String(value || "").normalize("NFD")
-        .replace(/[\u0300-\u036f]/g, "").trim().toLowerCase());
-    return ["Organizational", "Others/External"];
+    return category ? [category] : [];
   }
   function visibleEvents() {
     const calendarEvents = [
@@ -680,11 +672,10 @@ import { isOsasProfile } from "../correctionAccess.js";
     const categoryClasses = {
       "PUP Official": "pup-official",
       Organizational: "organizational",
-      "Others/External": "others-external",
       Holiday: "holiday",
     };
     const visibleBars = dayEvents.slice(0, 2).map((event) => {
-      const categoryClass = categoryClasses[eventCategory(event)] || "others-external";
+      const categoryClass = categoryClasses[eventCategory(event)] || "";
       const title = esc(event.title || "Untitled event");
       return `<span class="admin-event-bar category-${categoryClass}" title="${title}">${title}</span>`;
     }).join("");
@@ -714,9 +705,8 @@ import { isOsasProfile } from "../correctionAccess.js";
             const categoryClass = {
               "PUP Official": "pup-official",
               Organizational: "organizational",
-              "Others/External": "others-external",
               Holiday: "holiday",
-            }[category] || "others-external";
+            }[category] || "";
             const id = esc(event.eventId || event.id);
             const holiday = isHolidayEvent(event);
             return `<div class="admin-upcoming-item${holiday ? " admin-upcoming-item--holiday" : ""}" ${holiday ? 'aria-disabled="true"' : `data-iso="${dateOf(event)}" data-event-id="${id}" role="button" tabindex="0"}`}><span class="admin-upcoming-date category-${categoryClass}"><strong>${date.getDate()}</strong><small>${date.toLocaleDateString("en-US", { month: "short" }).toUpperCase()}</small></span><span class="admin-upcoming-copy"><strong title="${esc(event.title || "Untitled event")}">${esc(event.title || "Untitled event")}</strong><small>${esc(category)}</small></span></div>`;
@@ -864,7 +854,6 @@ import { isOsasProfile } from "../correctionAccess.js";
     return {
       "PUP Official": "#8f2536",
       Organizational: "#7c5cc4",
-      "Others/External": "#64748b",
       Holiday: "#d97706",
     }[category] || "#64748b";
   }

@@ -109,3 +109,39 @@ test("includes live published events across organizations and excludes unpublish
     ["other-org-approved-published", "other-org-published"],
   );
 });
+
+test("excludes live-window events blocked by cancellation, rejection, draft, or pending flags", () => {
+  const now = Date.parse("2026-04-15T11:00:00+08:00");
+  const events = [
+    {
+      eventId: "cancelled-flag",
+      published: true,
+      isCancelled: true,
+      dateISO: "2026-04-15",
+      time: "10 AM - 12 PM",
+    },
+    {
+      eventId: "rejected-flag",
+      published: true,
+      rejected: true,
+      dateISO: "2026-04-15",
+      time: "10 AM - 12 PM",
+    },
+    {
+      eventId: "draft-flag",
+      published: true,
+      isDraft: true,
+      dateISO: "2026-04-15",
+      time: "10 AM - 12 PM",
+    },
+    {
+      eventId: "pending-flag",
+      published: true,
+      isPending: true,
+      dateISO: "2026-04-15",
+      time: "10 AM - 12 PM",
+    },
+  ];
+
+  assert.deepEqual(getCurrentlyLivePublishedEvents(events, now), []);
+});

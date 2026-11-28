@@ -273,11 +273,12 @@ import {
         source.includes("faculty"),
       )
     ) return "PUP Official";
-    return "Organizational";
+    return null;
   }
 
   function eventSourceGroups(event) {
-    return [eventSource(event)];
+    const category = eventSource(event);
+    return category ? [category] : [];
   }
 
   function isHolidayEvent(event) {
@@ -301,9 +302,8 @@ import {
         "PUP Official": "official",
         "PUP Biñan Campus": "binan",
         Organizational: "organizational",
-        "Others/External": "external",
         Holiday: "holiday",
-      }[src] || "external"
+      }[src] || ""
     );
   }
 

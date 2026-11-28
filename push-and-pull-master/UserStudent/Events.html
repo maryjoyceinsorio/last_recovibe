@@ -3578,7 +3578,6 @@
             "CSC",
             "Central Student Council",
             "College Student Council",
-            "Campus Student Council",
           ],
         },
         {
@@ -3755,7 +3754,9 @@
         const dynamicOptions = [];
 
         rawEventsMap.forEach((event) => {
-          const values = eventOrganizationValues(event);
+          const values = eventOrganizationValues(event).filter(
+            (value) => normalizeOrganizationIdentifier(value) !== "campusstudentcouncil",
+          );
           const aliasKeys = new Set(values.map(normalizeOrganizationIdentifier).filter(Boolean));
           if (!aliasKeys.size) return;
 
@@ -4149,7 +4150,9 @@
           const canonical = CANONICAL_ORGANIZATIONS.find((organization) =>
             organizationAliasKeys(organization).has(normalized),
           );
-          filterState.organization = canonical?.value || requestedOrganization;
+          filterState.organization = normalized === "campusstudentcouncil"
+            ? "All Organizations"
+            : canonical?.value || requestedOrganization;
         }
         if (params.has("category")) filterState.category = params.get("category").trim();
         if (params.has("from")) filterState.from = params.get("from").trim();

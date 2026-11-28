@@ -20,20 +20,17 @@
       ["official", "PUP Official"],
       ["binan", "PUP Biñan"],
       ["organizational", "Organizational"],
-      ["external", "Others/External"],
       ["holiday", "Holiday"],
     ],
     teacher: [
       ["pup", "PUP Official"],
       ["faculty", "Teachers/Faculty"],
       ["org", "Organizational"],
-      ["other", "Others/External"],
       ["holiday", "Holiday"],
     ],
     organizer: [
       ["pup", "PUP Official"],
       ["org", "Organizational"],
-      ["other", "Others/External"],
       ["holiday", "Holiday"],
     ],
   };
@@ -726,7 +723,7 @@
           : bar.dataset.academicCategory === "holiday"
             ? "dot-holiday"
             : `dot-academic-${bar.dataset.academicCategory || "other"}`
-        : [...bar.classList].find((className) => className.startsWith("dot-")) || "dot-external";
+        : [...bar.classList].find((className) => className.startsWith("dot-")) || "";
       const dot = document.createElement("span");
       dot.className = `dot ${categoryClass}`;
       dot.title = bar.title || bar.textContent;

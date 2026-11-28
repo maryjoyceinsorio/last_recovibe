@@ -30,6 +30,7 @@ import {
   getDocCached,
   getDocsCached,
 } from "../firestoreReadCache.js";
+import { eventBoundaryMillis } from "./eventOrganizerDashboardDates.js";
 
 // DOM Element References
 const organizerTodayDate = document.getElementById("organizerTodayDate");
@@ -259,9 +260,16 @@ async function getOrganizerOrganizationFromProfile(user) {
 
 function eventIsScanReady(data) {
   const status = String(data.status || "").trim().toLowerCase().replace(/[ _-]+/g, " ");
+  const statuses = [
+    data.status, data.eventStatus, data.event_status,
+    data.publicationStatus, data.publication_status,
+  ].map((value) => String(value || "").trim().toLowerCase().replace(/[ _-]+/g, " "));
+  const endAt = eventBoundaryMillis(data, true);
   if (
-    ["cancelled", "canceled", "rejected", "disapproved", "completed", "ended", "archived", "expired"]
-      .includes(status) ||
+    statuses.some((value) =>
+      ["cancelled", "canceled", "rejected", "disapproved", "completed", "complete",
+        "ended", "finished", "archived", "expired"].includes(value),
+    ) ||
     data.cancelled === true ||
     data.canceled === true ||
     data.rejected === true ||
@@ -270,7 +278,8 @@ function eventIsScanReady(data) {
     data.isCompleted === true ||
     data.ended === true ||
     data.archived === true ||
-    data.isArchived === true
+    data.isArchived === true ||
+    (endAt !== null && endAt <= Date.now())
   ) {
     return false;
   }

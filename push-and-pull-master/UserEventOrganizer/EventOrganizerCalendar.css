@@ -637,11 +637,6 @@
   color: #5b21b6;
 }
 
-.upcoming-date.date-other {
-  background: rgba(100, 116, 139, 0.12);
-  color: #334155;
-}
-
 .upcoming-date.date-holiday {
   background: rgba(217, 119, 6, 0.12);
   color: #9a5700;
@@ -1184,10 +1179,6 @@
   background-color: #8B5CF6;
 }
 
-.filter-option--other input[type="checkbox"]:checked {
-  background-color: #64748B;
-}
-
 .filter-option--holiday input[type="checkbox"]:checked {
   background-color: #D97706;
 }
@@ -1242,7 +1233,6 @@
 
 .swatch-pup { background: #7A1F2E; }
 .swatch-org { background: #8B5CF6; }
-.swatch-other { background: #64748B; }
 .swatch-holiday { background: #D97706; }
 
 /* Calendar Month Heading */
@@ -1351,7 +1341,6 @@
 
 .cal-day-bar.bar-pup { background: #7A1F2E; color: #ffffff; --bar-c: #7A1F2E; }
 .cal-day-bar.bar-org { background: #8B5CF6; color: #ffffff; --bar-c: #8B5CF6; }
-.cal-day-bar.bar-other { background: #64748B; color: #ffffff; --bar-c: #64748B; }
 .cal-day-bar.bar-holiday { background: #D97706; color: #ffffff; --bar-c: #D97706; }
 
 /* Multi-day styling */
@@ -1454,7 +1443,6 @@
 }
 .day-modal-row-card.card-pup { border-left: 4px solid #7A1F2E; }
 .day-modal-row-card.card-org { border-left: 4px solid #8B5CF6; }
-.day-modal-row-card.card-other { border-left: 4px solid #64748B; }
 .day-modal-row-card.card-holiday { border-left: 4px solid #D97706; }
 
 .dm-row-header {

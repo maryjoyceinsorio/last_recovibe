@@ -37,7 +37,6 @@ import { isFullyApproved as isEventFullyApproved } from "../eventWorkflow.js";
   const CATEGORY_DEFS = [
     { key: "pup", label: "PUP Official", color: "#7A1F2E" },
     { key: "org", label: "Organizational", color: "#8B5CF6" },
-    { key: "other", label: "Others/External", color: "#64748B" },
     { key: "holiday", label: "Holiday", color: "#D97706" },
   ];
 
@@ -220,7 +219,7 @@ import { isFullyApproved as isEventFullyApproved } from "../eventWorkflow.js";
 
   // --- Source to Category Mapping ---
   function getCategoryKey(event) {
-    if (!event) return "other";
+    if (!event) return null;
     if (
       event.isHoliday === true ||
       String(event.id || event.eventId || "").startsWith("holiday:") ||
@@ -252,7 +251,7 @@ import { isFullyApproved as isEventFullyApproved } from "../eventWorkflow.js";
       .replace(/[\u0300-\u036f]/g, "")
       .toLowerCase();
 
-    if (!norm) return "other";
+    if (!norm) return null;
 
     if (
       /\bcsc\b/.test(norm) ||
@@ -282,10 +281,6 @@ import { isFullyApproved as isEventFullyApproved } from "../eventWorkflow.js";
       return "pup";
     }
 
-    if (norm.includes("external") || norm.includes("other")) {
-      return "other";
-    }
-
     function sourceText(value) {
       if (value && typeof value === "object") {
         return [
@@ -303,13 +298,12 @@ import { isFullyApproved as isEventFullyApproved } from "../eventWorkflow.js";
       return "pup";
     }
 
-    return "other";
+    return null;
   }
 
   function getCategoryFilterKeys(event) {
     const categoryKey = getCategoryKey(event);
-    if (categoryKey !== "org") return [categoryKey];
-    return ["org", "other"];
+    return categoryKey ? [categoryKey] : [];
   }
 
   function isOwnOrganizerEvent(event) {
@@ -430,7 +424,7 @@ import { isFullyApproved as isEventFullyApproved } from "../eventWorkflow.js";
 
     const title = String(data.name || data.eventName || data.title || "Untitled event");
     const venue = data.venue || data.location || data.venueOther || "-";
-    const source = data.source || data.eventSource || data.organizerName || "Others / External";
+    const source = data.source || data.eventSource || data.organizerName || "";
     const organization = 
       data.organization || 
       data.department || 
@@ -1314,7 +1308,9 @@ import { isFullyApproved as isEventFullyApproved } from "../eventWorkflow.js";
         .toLowerCase()
         .split(",")
         .map((k) => k.trim())
-        .filter(Boolean);
+        .filter((key) =>
+          CATEGORY_DEFS.some((category) => category.key === key),
+        );
       state.hiddenCategories = new Set(keys);
     } else {
       state.hiddenCategories.clear();
@@ -1324,6 +1320,7 @@ import { isFullyApproved as isEventFullyApproved } from "../eventWorkflow.js";
       const key = cb.dataset.categoryKey;
       cb.checked = !state.hiddenCategories.has(key);
     });
+    updateFilterURL();
   }
 
   function updateFilterURL() {

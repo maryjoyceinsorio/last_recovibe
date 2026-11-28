@@ -45,7 +45,6 @@ import { teacherEventReadFilters, teacherEventsQuery } from "./TeacherEventQuery
     { key: "pup", label: "PUP Official", color: "#7A1F2E" },
     { key: "faculty", label: "Teachers/Faculty", color: "#10B981" },
     { key: "org", label: "Organizational", color: "#8B5CF6" },
-    { key: "other", label: "Others/External", color: "#64748B" },
     { key: "holiday", label: "Holiday", color: "#D97706" },
   ];
 
@@ -192,7 +191,7 @@ import { teacherEventReadFilters, teacherEventsQuery } from "./TeacherEventQuery
 
   // --- Source to Category Mapping ---
   function getCategoryKey(event) {
-    if (!event) return "other";
+    if (!event) return null;
     if (
       event.isHoliday === true ||
       String(event.id || event.eventId || "").startsWith("holiday:") ||
@@ -215,7 +214,7 @@ import { teacherEventReadFilters, teacherEventsQuery } from "./TeacherEventQuery
       .replace(/[\u0300-\u036f]/g, "")
       .toLowerCase();
 
-    if (!norm) return "other";
+    if (!norm) return null;
 
     if (
       norm.includes("teacher") ||
@@ -251,28 +250,16 @@ import { teacherEventReadFilters, teacherEventsQuery } from "./TeacherEventQuery
       return "pup";
     }
 
-    if (norm.includes("external") || norm.includes("other")) {
-      return "other";
-    }
-
     if (norm.startsWith("pup")) {
       return "pup";
     }
 
-    return "other";
+    return null;
   }
 
   function getCategoryFilterKeys(event) {
     const categoryKey = getCategoryKey(event);
-    if (categoryKey !== "org") return [categoryKey];
-    const sourceValues = [
-      event.source,
-      event.eventSource,
-      event.organization,
-      event.organizerName,
-    ].map((value) => String(value || "").normalize("NFD")
-      .replace(/[\u0300-\u036f]/g, "").toLowerCase());
-    return ["org", "other"];
+    return categoryKey ? [categoryKey] : [];
   }
 
   function isOwnOrganizerEvent(event) {
@@ -334,7 +321,7 @@ import { teacherEventReadFilters, teacherEventsQuery } from "./TeacherEventQuery
 
     const title = data.name || data.eventName || data.title || "Untitled event";
     const venue = data.venue || data.location || data.venueOther || "—";
-    const source = data.source || data.eventSource || data.organizerName || "Others / External";
+    const source = data.source || data.eventSource || data.organizerName || "";
     const organization =
       data.organization ||
       data.department ||
@@ -1239,7 +1226,9 @@ import { teacherEventReadFilters, teacherEventsQuery } from "./TeacherEventQuery
         .toLowerCase()
         .split(",")
         .map((k) => k.trim())
-        .filter(Boolean);
+        .filter((key) =>
+          CATEGORY_DEFS.some((category) => category.key === key),
+        );
       state.hiddenCategories = new Set(keys);
     } else {
       state.hiddenCategories.clear();
@@ -1249,6 +1238,7 @@ import { teacherEventReadFilters, teacherEventsQuery } from "./TeacherEventQuery
       const key = cb.dataset.categoryKey;
       cb.checked = !state.hiddenCategories.has(key);
     });
+    updateFilterURL();
   }
 
   function updateFilterURL() {

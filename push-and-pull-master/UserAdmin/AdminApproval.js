@@ -917,6 +917,34 @@ import {
     });
   }
 
+  function reviewTimestampMillis(value) {
+    if (typeof value?.toMillis === "function") return value.toMillis();
+    if (typeof value?.toDate === "function") return value.toDate().getTime();
+    if (typeof value?.seconds === "number") return value.seconds * 1000;
+    if (value instanceof Date) return value.getTime();
+    if (typeof value === "number" && Number.isFinite(value)) return value;
+    if (typeof value === "string" && value.trim()) {
+      const numeric = Number(value);
+      if (Number.isFinite(numeric)) return numeric;
+      const parsed = Date.parse(value);
+      return Number.isFinite(parsed) ? parsed : 0;
+    }
+    return 0;
+  }
+
+  function reviewedEventTimestamp(event) {
+    const reviewTimestamps = getCurrentAdminReviewHistoryEntries(event)
+      .flatMap((entry) => [entry.timestamp, entry.at, entry.createdAt])
+      .map(reviewTimestampMillis)
+      .filter((timestamp) => timestamp > 0);
+    if (reviewTimestamps.length) return Math.max(...reviewTimestamps);
+    return (
+      reviewTimestampMillis(event.updatedAt) ||
+      reviewTimestampMillis(event.approvalSubmittedAt) ||
+      reviewTimestampMillis(event.createdAt)
+    );
+  }
+
   function getReviewHistoryBadge(event, entries) {
     const latestEntry = entries[entries.length - 1] || {};
     const decision = normalizeHistoryDecision(latestEntry.decision || latestEntry.action);
@@ -1831,6 +1859,72 @@ import {
         ? `<ul class="student-event-list">${list.map((item) => `<li>${esc(item)}</li>`).join("")}</ul>`
         : "<p>Not specified</p>";
     };
+    const firstDetailValue = (record, fields) => {
+      for (const field of fields) {
+        const value = record?.[field];
+        if (
+          value == null ||
+          value === "" ||
+          (Array.isArray(value) && value.length === 0) ||
+          (typeof value === "object" &&
+            !Array.isArray(value) &&
+            !(value instanceof Date) &&
+            Object.keys(value).length === 0)
+        ) continue;
+        return value;
+      }
+      return "";
+    };
+    const detailText = (value) => {
+      if (value == null || value === "") return "";
+      if (typeof value === "string") return value.trim();
+      if (typeof value === "number") return Number.isFinite(value) ? String(value) : "";
+      if (typeof value === "boolean") return value ? "Yes" : "No";
+      if (Array.isArray(value)) return value.map(detailText).filter(Boolean).join(", ");
+      if (typeof value !== "object") return "";
+      const preferred = [
+        "name", "fullName", "full_name", "displayName", "display_name",
+        "organizationName", "organization", "partnerName", "facultyName",
+        "title", "label", "text", "content", "role", "responsibility",
+        "notes", "note", "accessNeeds", "department", "college", "email",
+        "phone", "id",
+      ];
+      const fields = preferred.filter((field) => firstDetailValue(value, [field]));
+      return (fields.length ? fields : Object.keys(value))
+        .map((field) => detailText(value[field]))
+        .filter(Boolean)
+        .join(" · ");
+    };
+    const detailListMarkup = (value, fields) => {
+      const titleFields = [
+        "name", "fullName", "full_name", "displayName", "display_name",
+        "organizationName", "organization", "partnerName", "facultyName",
+        "title", "label", "id",
+      ];
+      const renderItems = (item) => {
+        if (item == null || item === "") return "";
+        if (Array.isArray(item)) return item.map(renderItems).join("");
+        if (typeof item === "string") {
+          return item.split(/\r?\n/).map((part) => part.trim()).filter(Boolean)
+            .map((part) => `<li>${esc(part)}</li>`).join("");
+        }
+        if (typeof item !== "object") {
+          const text = detailText(item);
+          return text ? `<li>${esc(text)}</li>` : "";
+        }
+        const title = detailText(firstDetailValue(item, titleFields));
+        const details = fields.map(([label, aliases]) => {
+          const text = detailText(firstDetailValue(item, aliases));
+          return text ? `<p><strong>${esc(label)}:</strong> ${esc(text)}</p>` : "";
+        }).join("");
+        if (title || details) {
+          return `<li>${title ? `<strong>${esc(title)}</strong>` : ""}${details}</li>`;
+        }
+        return Object.values(item).map(renderItems).join("");
+      };
+      const items = renderItems(value);
+      return items ? `<ul class="student-event-list">${items}</ul>` : "";
+    };
     const dateText = (value) => {
       const text = String(value || "").trim();
       const datePart = text.match(/\d{4}-\d{2}-\d{2}/)?.[0] || text;
@@ -1927,6 +2021,55 @@ import {
       ...values(event.reminders),
       ...requirements,
     ];
+    const partners = firstDetailValue(event, [
+      "partnerOrganizations", "partnerOrgs", "partner_organizations",
+    ]);
+    const guests = firstDetailValue(event, [
+      "externalGuests", "external_guests", "guests", "guestSpeakers",
+    ]);
+    const participatingFaculty = firstDetailValue(event, [
+      "participatingFaculty", "participating_faculty", "participatingFacultyMembers",
+      "participating_faculty_members",
+    ]);
+    const roleNotes = firstDetailValue(event, [
+      "rolesAndNotes", "rolesNotes", "roleNotes", "roles_and_notes", "roles_notes",
+    ]);
+    const roles = firstDetailValue(event, [
+      "roles", "eventRoles", "participantRoles", "rolesAndResponsibilities",
+      "roles_and_responsibilities",
+    ]) || firstDetailValue(roleNotes, ["roles", "role", "responsibilities"]) ||
+      values(partners).map((item) =>
+        firstDetailValue(item, ["role", "roles", "responsibility"]),
+      ).filter(Boolean);
+    const notes = firstDetailValue(event, [
+      "collaborationNotes", "collaboration_notes", "eventNotes", "event_notes",
+      "notes", "additionalNotes", "additional_notes",
+    ]) || firstDetailValue(roleNotes, ["notes", "note", "description"]) ||
+      (typeof roleNotes === "string" ? roleNotes : "") ||
+      [...values(partners).map((item) => firstDetailValue(item, ["notes", "note"])),
+        ...values(guests).map((item) => firstDetailValue(item, ["accessNeeds", "notes", "note"]))]
+        .filter(Boolean);
+    const partnerMarkup = detailListMarkup(partners, [
+      ["Department", ["department"]],
+      ["Details", ["subtitle", "description"]],
+      ["Role", ["role", "roles", "responsibility"]],
+      ["Notes", ["notes", "note"]],
+    ]);
+    const rolesNotesMarkup = [
+      detailText(roles) ? `<p><strong>Roles:</strong> ${esc(detailText(roles))}</p>` : "",
+      detailText(notes) ? `<p><strong>Notes:</strong> ${esc(detailText(notes))}</p>` : "",
+    ].filter(Boolean).join("");
+    const guestsMarkup = detailListMarkup(guests, [
+      ["Organization", ["organization", "organizationName", "affiliation"]],
+      ["Contact", ["email", "phone", "contact"]],
+      ["Role", ["role", "topic"]],
+      ["Notes", ["accessNeeds", "notes", "note"]],
+    ]);
+    const participatingFacultyMarkup = detailListMarkup(participatingFaculty, [
+      ["Department", ["department", "college"]],
+      ["Email", ["email"]],
+      ["Role", ["role", "title"]],
+    ]);
     const adminDocuments = collectDriveDocuments(
       [event.adminDocuments, event.adminDocsLink, event.approvalDocuments, event.approvalDocs, event.organizerDocuments, approvalFiles],
       "Admin review document",
@@ -1983,6 +2126,10 @@ import {
       <section class="student-event-section"><h3>Rationale</h3><p>${esc(event.rationale || "Not specified")}</p></section>
       <section class="student-event-section"><h3>Objectives</h3>${listMarkup(objectives)}</section>
       <section class="student-event-section"><h3>Rules &amp; Reminders</h3>${listMarkup(rules)}</section>
+      ${partnerMarkup ? `<section class="student-event-section"><h3>Partner Orgs</h3>${partnerMarkup}</section>` : ""}
+      ${rolesNotesMarkup ? `<section class="student-event-section"><h3>Roles, and Notes</h3>${rolesNotesMarkup}</section>` : ""}
+      ${guestsMarkup ? `<section class="student-event-section"><h3>Mga guests</h3>${guestsMarkup}</section>` : ""}
+      ${participatingFacultyMarkup ? `<section class="student-event-section"><h3>Participating Faculty Members</h3>${participatingFacultyMarkup}</section>` : ""}
       <section class="student-event-section student-event-documents"><h3>Documents for Admin Review</h3><p>Open the Google Drive links to review the submitted requirements.</p>${documentLinks(adminDocuments)}</section>
       <div class="student-event-bottom-grid">
         <section class="student-event-section student-event-contact"><h3>Faculty In Charge</h3><p>${esc(facultyInChargeName)}</p></section>
@@ -2110,7 +2257,14 @@ import {
         previewOnly: true,
       });
     });
-    const displayedReviewedEvents = [...reviewedEventsById.values()];
+    const displayedReviewedEvents = [...reviewedEventsById.values()]
+      .map((event, index) => ({
+        event,
+        index,
+        timestamp: reviewedEventTimestamp(event),
+      }))
+      .sort((a, b) => b.timestamp - a.timestamp || a.index - b.index)
+      .map(({ event }) => event);
     const renderProposalCards = (events, section) => {
       const cards = [];
       events.forEach((event) => {
@@ -2340,9 +2494,9 @@ import {
     });
     root.querySelectorAll('[data-action="review-firestore"]').forEach((btn) => {
       btn.addEventListener("click", () => {
-        const event = firestorePendingEvents.find((item) => item.id === btn.dataset.id);
-        if (event) {
-          openFirestoreProposalReview(event.id, {
+        const eventId = btn.dataset.id;
+        if (eventId) {
+          openFirestoreProposalReview(eventId, {
             readOnly: btn.dataset.readOnly === "true",
           });
         }

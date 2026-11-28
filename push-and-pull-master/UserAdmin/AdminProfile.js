@@ -326,10 +326,9 @@ import {
   let position = (isOsasAccount && profile.position) ? String(profile.position).trim() : stageLabels[currentStageKey] ||
     String(profile.position || profile.title || profile.role_title || profile.approver_role || profile.approverRole || "").trim();
   const role = String(profile.role || profile.userRole || "").trim();
-  let campus = String(profile.campus || "PUP Biñan Campus").trim();
   document.querySelector("[data-role]").textContent = position;
   document.querySelector("[data-role]").title = position;
-  root.innerHTML = `<section class="content-container"><header class="hero-banner"><div class="hero-left"><div class="hero-avatar" id="heroAvatar" aria-hidden="true"></div><div class="hero-info"><h1 class="hero-name" id="heroUserName"></h1><div class="hero-badges"><span class="hero-badge" id="heroRoleBadge"></span></div></div></div><div class="hero-actions"><button type="button" class="btn-outlined-hero" id="changePassword">Change password</button></div></header><section class="profile-cards-grid"><article class="profile-card"><div class="card-header-flex"><h2 class="card-title">Name</h2><button type="button" class="btn-outlined-card" id="editProfile" data-edit-profile>Edit</button></div><div class="card-view-mode" id="profileSummary"><div class="fields-grid cols-3"><div class="field-item"><span class="field-label">First Name</span><span class="field-value" id="viewFirstName"></span></div><div class="field-item"><span class="field-label">Middle Name</span><span class="field-value" id="viewMiddleName"></span></div><div class="field-item"><span class="field-label">Last Name</span><span class="field-value" id="viewLastName"></span></div></div></div><form class="admin-profile-form card-edit-mode" id="profileForm" hidden novalidate><div class="admin-field"><label for="firstName">First Name</label><input id="firstName" autocomplete="given-name"></div><div class="admin-field"><label for="middleName">Middle Name</label><input id="middleName" autocomplete="additional-name"></div><label class="admin-checkbox"><input id="noMiddleName" type="checkbox"> I don't have a middle name</label><div class="admin-field"><label for="lastName">Last Name</label><input id="lastName" autocomplete="family-name"></div><p class="admin-error-text" id="profileError" role="alert"></p><div class="admin-profile-actions"><button class="admin-button green" type="submit">Save</button><button class="admin-button" id="cancelEdit" type="button">Cancel</button></div></form></article><article class="profile-card"><div class="card-header-flex"><h2 class="card-title">Contact</h2><button type="button" class="btn-outlined-card" data-edit-profile>Edit</button></div><div class="card-view-mode" id="contactSummary"><div class="fields-grid cols-2"><div class="field-item"><span class="field-label">Email Address</span><span class="field-value" id="viewEmail"></span></div><div class="field-item"><span class="field-label">Contact Number</span><span class="field-value" id="viewContact"></span></div></div></div></article><article class="profile-card full-width-card"><div class="card-header-flex card-title-locked-row"><h2 class="card-title">Admin details</h2><span class="badge-locked"><svg class="label-lock" viewBox="0 0 20 20" fill="currentColor" width="12" height="12" aria-hidden="true"><path fill-rule="evenodd" d="M5 9V7a5 5 0 0110 0v2a2 2 0 012 2v5a2 2 0 01-2 2H5a2 2 0 01-2-2v-5a2 2 0 012-2zm8-2v2H7V7a3 3 0 016 0z" clip-rule="evenodd" /></svg> Locked</span></div><div class="fields-grid cols-4-responsive"><div class="field-item"><span class="field-label"><svg class="label-lock" viewBox="0 0 20 20" fill="currentColor" width="11" height="11" aria-hidden="true"><path fill-rule="evenodd" d="M5 9V7a5 5 0 0110 0v2a2 2 0 012 2v5a2 2 0 01-2 2H5a2 2 0 01-2-2v-5a2 2 0 012-2zm8-2v2H7V7a3 3 0 016 0z" clip-rule="evenodd"/></svg> Admin ID</span><span class="field-value" id="viewAdminId"></span></div><div class="field-item"><span class="field-label"><svg class="label-lock" viewBox="0 0 20 20" fill="currentColor" width="11" height="11" aria-hidden="true"><path fill-rule="evenodd" d="M5 9V7a5 5 0 0110 0v2a2 2 0 012 2v5a2 2 0 01-2 2H5a2 2 0 01-2-2v-5a2 2 0 012-2zm8-2v2H7V7a3 3 0 016 0z" clip-rule="evenodd"/></svg> Position</span><span class="field-value" id="viewPosition"></span></div><div class="field-item"><span class="field-label"><svg class="label-lock" viewBox="0 0 20 20" fill="currentColor" width="11" height="11" aria-hidden="true"><path fill-rule="evenodd" d="M5 9V7a5 5 0 0110 0v2a2 2 0 012 2v5a2 2 0 01-2 2H5a2 2 0 01-2-2v-5a2 2 0 0 1 2 -2zm8-2v2H7V7a3 3 0 016 0z" clip-rule="evenodd"/></svg> Role</span><span class="field-value" id="viewRole"></span></div><div class="field-item"><span class="field-label"><svg class="label-lock" viewBox="0 0 20 20" fill="currentColor" width="11" height="11" aria-hidden="true"><path fill-rule="evenodd" d="M5 9V7a5 5 0 0110 0v2a2 2 0 012 2v5a2 2 0 01-2 2H5a2 2 0 01-2-2v-5a2 2 0 0 1 2 -2zm8-2v2H7V7a3 3 0 016 0z" clip-rule="evenodd"/></svg> Campus</span><span class="field-value" id="viewCampus"></span></div></div><div class="locked-note-box"><p class="locked-note-text">These details come from school records, so you cannot change them here. If something is wrong, ask OSAS to correct it.</p><button type="button" class="btn-outlined-card" id="btnRequestCorrection">Request a correction</button></div></article></section></section>${passwordLayerMarkup}`;
+  root.innerHTML = `<section class="content-container"><header class="hero-banner"><div class="hero-left"><div class="hero-avatar" id="heroAvatar" aria-hidden="true"></div><div class="hero-info"><h1 class="hero-name" id="heroUserName"></h1><div class="hero-badges"><span class="hero-badge" id="heroRoleBadge"></span></div></div></div><div class="hero-actions"><button type="button" class="btn-outlined-hero" id="changePassword">Change password</button></div></header><section class="profile-cards-grid"><article class="profile-card"><div class="card-header-flex"><h2 class="card-title">Name</h2><button type="button" class="btn-outlined-card" id="editProfile" data-edit-profile>Edit</button></div><div class="card-view-mode" id="profileSummary"><div class="fields-grid cols-3"><div class="field-item"><span class="field-label">First Name</span><span class="field-value" id="viewFirstName"></span></div><div class="field-item"><span class="field-label">Middle Name</span><span class="field-value" id="viewMiddleName"></span></div><div class="field-item"><span class="field-label">Last Name</span><span class="field-value" id="viewLastName"></span></div></div></div><form class="admin-profile-form card-edit-mode" id="profileForm" hidden novalidate><div class="admin-field"><label for="firstName">First Name</label><input id="firstName" autocomplete="given-name"></div><div class="admin-field"><label for="middleName">Middle Name</label><input id="middleName" autocomplete="additional-name"></div><label class="admin-checkbox"><input id="noMiddleName" type="checkbox"> I don't have a middle name</label><div class="admin-field"><label for="lastName">Last Name</label><input id="lastName" autocomplete="family-name"></div><p class="admin-error-text" id="profileError" role="alert"></p><div class="admin-profile-actions"><button class="admin-button green" type="submit">Save</button><button class="admin-button" id="cancelEdit" type="button">Cancel</button></div></form></article><article class="profile-card"><div class="card-header-flex"><h2 class="card-title">Contact</h2><button type="button" class="btn-outlined-card" data-edit-profile>Edit</button></div><div class="card-view-mode" id="contactSummary"><div class="fields-grid cols-2"><div class="field-item"><span class="field-label">Email Address</span><span class="field-value" id="viewEmail"></span></div><div class="field-item"><span class="field-label">Contact Number</span><span class="field-value" id="viewContact"></span></div></div></div></article><article class="profile-card full-width-card"><div class="card-header-flex card-title-locked-row"><h2 class="card-title">Admin details</h2><span class="badge-locked"><svg class="label-lock" viewBox="0 0 20 20" fill="currentColor" width="12" height="12" aria-hidden="true"><path fill-rule="evenodd" d="M5 9V7a5 5 0 0110 0v2a2 2 0 012 2v5a2 2 0 01-2 2H5a2 2 0 01-2-2v-5a2 2 0 012-2zm8-2v2H7V7a3 3 0 016 0z" clip-rule="evenodd" /></svg> Locked</span></div><div class="fields-grid cols-3"><div class="field-item"><span class="field-label"><svg class="label-lock" viewBox="0 0 20 20" fill="currentColor" width="11" height="11" aria-hidden="true"><path fill-rule="evenodd" d="M5 9V7a5 5 0 0110 0v2a2 2 0 012 2v5a2 2 0 01-2 2H5a2 2 0 01-2-2v-5a2 2 0 012-2zm8-2v2H7V7a3 3 0 016 0z" clip-rule="evenodd"/></svg> Admin ID</span><span class="field-value" id="viewAdminId"></span></div><div class="field-item"><span class="field-label"><svg class="label-lock" viewBox="0 0 20 20" fill="currentColor" width="11" height="11" aria-hidden="true"><path fill-rule="evenodd" d="M5 9V7a5 5 0 0110 0v2a2 2 0 012 2v5a2 2 0 01-2 2H5a2 2 0 01-2-2v-5a2 2 0 012-2zm8-2v2H7V7a3 3 0 016 0z" clip-rule="evenodd"/></svg> Position</span><span class="field-value" id="viewPosition"></span></div><div class="field-item"><span class="field-label"><svg class="label-lock" viewBox="0 0 20 20" fill="currentColor" width="11" height="11" aria-hidden="true"><path fill-rule="evenodd" d="M5 9V7a5 5 0 0110 0v2a2 2 0 012 2v5a2 2 0 01-2 2H5a2 2 0 01-2-2v-5a2 2 0 0 1 2 -2zm8-2v2H7V7a3 3 0 016 0z" clip-rule="evenodd"/></svg> Role</span><span class="field-value" id="viewRole"></span></div></div><div class="locked-note-box"><p class="locked-note-text">These details come from school records, so you cannot change them here. If something is wrong, ask OSAS to correct it.</p><button type="button" class="btn-outlined-card" id="btnRequestCorrection">Request a correction</button></div></article></section></section>${passwordLayerMarkup}`;
   root.querySelector(".hero-banner")?.insertAdjacentHTML(
     "afterend",
     '<div class="profile-feedback-alert" id="profileFeedbackAlert" role="status" aria-live="polite" hidden><div class="alert-content"><span id="profileFeedbackText"></span></div><button type="button" class="alert-dismiss-btn" id="btnDismissProfileFeedback" aria-label="Dismiss">&times;</button></div>',
@@ -344,13 +343,11 @@ import {
   root.querySelector("#viewAdminId").textContent = adminId || "Not set";
   root.querySelector("#viewPosition").textContent = position || "Not set";
   root.querySelector("#viewRole").textContent = role || "Not set";
-  root.querySelector("#viewCampus").textContent = campus || "Not set";
   const adminDetailsCard = root.querySelector(".full-width-card");
   const adminDetailsSummary = adminDetailsCard.querySelector(".fields-grid");
   let adminDetailsForm = null;
   let adminDetailsEditButton = null;
   let adminDetailsPosition = null;
-  let adminDetailsCampus = null;
   let adminDetailsAdminId = null;
   let adminDetailsError = null;
   let adminDetailsSaveButton = null;
@@ -359,7 +356,6 @@ import {
     adminDetailsCard.querySelector(".badge-locked").remove();
     const editableDetailLabels = new Set([
       "Position",
-      "Campus",
       ...(canEditAdminId ? ["Admin ID"] : []),
     ]);
     adminDetailsCard.querySelectorAll(".field-item").forEach((field) => {
@@ -378,16 +374,15 @@ import {
     adminDetailsForm.id = "adminDetailsForm";
     adminDetailsForm.hidden = true;
     adminDetailsForm.noValidate = true;
-    adminDetailsForm.innerHTML = `<div class="fields-grid ${canEditAdminId ? "cols-3" : "cols-2"}" style="grid-column:1/-1"><div class="admin-field"><label for="adminDetailsPosition">Position</label><input id="adminDetailsPosition" type="text" maxlength="150" required></div><div class="admin-field"><label for="adminDetailsCampus">Campus</label><input id="adminDetailsCampus" type="text" maxlength="150" required></div>${canEditAdminId ? '<div class="admin-field"><label for="adminDetailsAdminId">Admin ID</label><input id="adminDetailsAdminId" type="text" maxlength="100" required></div>' : ""}</div><p class="admin-error-text" id="adminDetailsError" role="alert"></p><div class="admin-profile-actions"><button class="admin-button green" id="saveAdminDetails" type="submit">Save</button><button class="admin-button" id="cancelAdminDetails" type="button">Cancel</button></div>`;
+    adminDetailsForm.innerHTML = `<div class="fields-grid ${canEditAdminId ? "cols-2" : ""}" style="grid-column:1/-1"><div class="admin-field"><label for="adminDetailsPosition">Position</label><input id="adminDetailsPosition" type="text" maxlength="150" required></div>${canEditAdminId ? '<div class="admin-field"><label for="adminDetailsAdminId">Admin ID</label><input id="adminDetailsAdminId" type="text" maxlength="100" required></div>' : ""}</div><p class="admin-error-text" id="adminDetailsError" role="alert"></p><div class="admin-profile-actions"><button class="admin-button green" id="saveAdminDetails" type="submit">Save</button><button class="admin-button" id="cancelAdminDetails" type="button">Cancel</button></div>`;
     adminDetailsSummary.insertAdjacentElement("afterend", adminDetailsForm);
     adminDetailsPosition = adminDetailsForm.querySelector("#adminDetailsPosition");
-    adminDetailsCampus = adminDetailsForm.querySelector("#adminDetailsCampus");
     adminDetailsAdminId = adminDetailsForm.querySelector("#adminDetailsAdminId");
     adminDetailsError = adminDetailsForm.querySelector("#adminDetailsError");
     adminDetailsSaveButton = adminDetailsForm.querySelector("#saveAdminDetails");
   }
   root.querySelector("#contactSummary").insertAdjacentHTML("afterend", '<form class="admin-profile-form card-edit-mode" id="contactForm" hidden novalidate><div class="admin-field"><label for="emailAddress">Email Address</label><input id="emailAddress" type="email" autocomplete="email" required></div><div class="admin-field"><label for="contactNumber">Contact Number</label><input id="contactNumber" type="tel" inputmode="numeric" autocomplete="tel" maxlength="13" placeholder="09XXXXXXXXX" required></div><p class="admin-error-text" id="contactError" role="alert"></p><div class="admin-profile-actions"><button class="admin-button green" id="saveContact" type="submit">Save</button><button class="admin-button" id="cancelContact" type="button">Cancel</button></div></form>');
-  root.insertAdjacentHTML("beforeend", '<div class="admin-correction-overlay" id="correctionModal" hidden><div class="admin-correction-dialog" role="dialog" aria-modal="true" aria-labelledby="correctionTitle"><button type="button" class="admin-close" id="closeCorrection" aria-label="Close dialog">×</button><h2 id="correctionTitle">Request a correction</h2><p>Tell OSAS which admin record detail needs to be updated and what it should say.</p><form id="correctionForm"><div class="admin-field"><label for="correctionField">Which detail is wrong?</label><select id="correctionField" required><option value="">Select a detail</option><option>Admin ID</option><option>Position</option><option>Role</option><option>Campus</option></select></div><div class="admin-field"><label for="correctionMessage">Tell OSAS what it should say</label><textarea id="correctionMessage" required minlength="10" rows="4"></textarea></div><p class="admin-error-text" id="correctionError" role="alert"></p><div class="admin-dialog-actions"><button class="admin-button" id="cancelCorrection" type="button">Cancel</button><button class="admin-button green" type="submit">Send request</button></div></form></div></div>');
+  root.insertAdjacentHTML("beforeend", '<div class="admin-correction-overlay" id="correctionModal" hidden><div class="admin-correction-dialog" role="dialog" aria-modal="true" aria-labelledby="correctionTitle"><button type="button" class="admin-close" id="closeCorrection" aria-label="Close dialog">×</button><h2 id="correctionTitle">Request a correction</h2><p>Tell OSAS which admin record detail needs to be updated and what it should say.</p><form id="correctionForm"><div class="admin-field"><label for="correctionField">Which detail is wrong?</label><select id="correctionField" required><option value="">Select a detail</option><option>Admin ID</option><option>Position</option><option>Role</option></select></div><div class="admin-field"><label for="correctionMessage">Tell OSAS what it should say</label><textarea id="correctionMessage" required minlength="10" rows="4"></textarea></div><p class="admin-error-text" id="correctionError" role="alert"></p><div class="admin-dialog-actions"><button class="admin-button" id="cancelCorrection" type="button">Cancel</button><button class="admin-button green" type="submit">Send request</button></div></form></div></div>');
   const correctionModal = root.querySelector("#correctionModal");
   const requestCorrectionButton = root.querySelector("#btnRequestCorrection");
   if (isOsasAccount) {
@@ -633,28 +628,24 @@ import {
   function updateAdminDetailsState() {
     if (!adminDetailsForm) return;
     const nextPosition = adminDetailsPosition.value.trim();
-    const nextCampus = adminDetailsCampus.value.trim();
     const nextAdminId = adminDetailsAdminId?.value.trim() || "";
     const positionIsValid = isValidAdminDetailText(nextPosition);
-    const campusIsValid = isValidAdminDetailText(nextCampus);
     const positionPreservesOsas =
       !positionMustRetainOsasMarker || normalizeStageValue(nextPosition).includes("osas");
     const valid =
       positionIsValid &&
-      campusIsValid &&
       positionPreservesOsas &&
       (!canEditAdminId || (nextAdminId.length > 0 && nextAdminId.length <= 100));
     adminDetailsDirty =
       nextPosition !== position ||
-      nextCampus !== campus ||
       (canEditAdminId && nextAdminId !== adminId);
     if (adminDetailsInputFeedback) {
       adminDetailsError.textContent = adminDetailsInputFeedback;
-    } else if (/\d/.test(nextPosition) || /\d/.test(nextCampus)) {
+    } else if (/\d/.test(nextPosition)) {
       adminDetailsError.textContent = numberNameError;
-    } else if (!positionIsValid || !campusIsValid) {
+    } else if (!positionIsValid) {
       adminDetailsError.textContent =
-        "Enter a non-empty Position and Campus of 150 characters or fewer using letters, spaces, hyphens, periods, and apostrophes only.";
+        "Enter a non-empty Position of 150 characters or fewer using letters, spaces, hyphens, periods, and apostrophes only.";
     } else if (!positionPreservesOsas) {
       adminDetailsError.textContent =
         "Keep OSAS in the Position value because it is the only OSAS account marker.";
@@ -678,12 +669,10 @@ import {
     adminDetailsInputFeedback = "";
     if (value) {
       adminDetailsPosition.value = position;
-      adminDetailsCampus.value = campus;
       if (adminDetailsAdminId) adminDetailsAdminId.value = adminId;
       adminDetailsPosition.focus();
     } else {
       adminDetailsPosition.value = position;
-      adminDetailsCampus.value = campus;
       if (adminDetailsAdminId) adminDetailsAdminId.value = adminId;
     }
     adminDetailsDirty = false;
@@ -875,7 +864,7 @@ import {
   };
   if (adminDetailsForm) {
     adminDetailsEditButton.onclick = () => setAdminDetailsEditing(true);
-    [adminDetailsPosition, adminDetailsCampus].forEach((input) => {
+    [adminDetailsPosition].forEach((input) => {
       input.addEventListener("keydown", (event) => {
         if (!/^[0-9]$/.test(event.key)) return;
         event.preventDefault();
@@ -902,7 +891,7 @@ import {
       });
     });
     adminDetailsForm.addEventListener("input", (event) => {
-      if (event.target === adminDetailsPosition || event.target === adminDetailsCampus) return;
+      if (event.target === adminDetailsPosition) return;
       adminDetailsError.textContent = "";
       adminDetailsInputFeedback = "";
       updateAdminDetailsState();
@@ -914,18 +903,17 @@ import {
     adminDetailsForm.onsubmit = async (event) => {
       event.preventDefault();
       const nextPosition = adminDetailsPosition.value.trim().normalize("NFC");
-      const nextCampus = adminDetailsCampus.value.trim().normalize("NFC");
       const nextAdminId = adminDetailsAdminId?.value.trim() || "";
       const positionPreservesOsas =
         !positionMustRetainOsasMarker || normalizeStageValue(nextPosition).includes("osas");
-      if (adminDetailsInputFeedback || /\d/.test(nextPosition) || /\d/.test(nextCampus) ||
-        !isValidAdminDetailText(nextPosition) || !isValidAdminDetailText(nextCampus) ||
+      if (adminDetailsInputFeedback || /\d/.test(nextPosition) ||
+        !isValidAdminDetailText(nextPosition) ||
         !positionPreservesOsas || (canEditAdminId && (!nextAdminId || nextAdminId.length > 100))) {
         adminDetailsError.textContent = adminDetailsInputFeedback ||
-          (/\d/.test(nextPosition) || /\d/.test(nextCampus)
+          (/\d/.test(nextPosition)
             ? numberNameError
-            : !isValidAdminDetailText(nextPosition) || !isValidAdminDetailText(nextCampus)
-              ? "Enter a non-empty Position and Campus of 150 characters or fewer using letters, spaces, hyphens, periods, and apostrophes only."
+            : !isValidAdminDetailText(nextPosition)
+              ? "Enter a non-empty Position of 150 characters or fewer using letters, spaces, hyphens, periods, and apostrophes only."
               : !positionPreservesOsas
                 ? "Keep OSAS in the Position value because it is the only OSAS account marker."
                 : "Enter a valid Admin ID of 100 characters or fewer.");
@@ -937,7 +925,6 @@ import {
       }
       const updatedAdminDetails = {
         position: nextPosition,
-        campus: nextCampus,
       };
       if (canEditAdminId) updatedAdminDetails.adminId = nextAdminId;
       adminDetailsSaveButton.disabled = true;
@@ -949,12 +936,10 @@ import {
         });
         profile = { ...profile, ...updatedAdminDetails };
         position = nextPosition;
-        campus = nextCampus;
         if (canEditAdminId) adminId = nextAdminId;
         localStorage.setItem("recovibeAdminProfile", JSON.stringify(profile));
         root.querySelector("#viewAdminId").textContent = adminId || "Not set";
         root.querySelector("#viewPosition").textContent = position || "Not set";
-        root.querySelector("#viewCampus").textContent = campus || "Not set";
         document.querySelector("[data-role]").textContent = position;
         document.querySelector("[data-role]").title = position;
         setAdminDetailsEditing(false);
