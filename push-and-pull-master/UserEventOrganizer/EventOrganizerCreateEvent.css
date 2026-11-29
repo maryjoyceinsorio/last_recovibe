@@ -3626,6 +3626,13 @@ input[readonly].ce-input--readonly {
   border-color: #dc2626 !important;
 }
 
+.ce-dropzone-group input[aria-invalid="true"],
+.ce-dropzone-group input.has-error {
+  border-color: #dc2626 !important;
+  background-color: #fff8f8;
+  box-shadow: 0 0 0 1px #dc2626;
+}
+
 .ce-input--readonly,
 input[readonly].ce-input--readonly {
   background-color: #f4efe4 !important;

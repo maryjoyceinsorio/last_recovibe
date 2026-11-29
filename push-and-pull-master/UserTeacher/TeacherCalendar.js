@@ -19,6 +19,7 @@ import {
   isRtdbConfigured,
 } from "../UserStudent/firebaseConfig.js";
 import { fetchMonthHolidays } from "../holidayService.js";
+import { normalizeVenueName } from "../venueNames.js";
 import {
   CALENDAR_EVENT_OVERRIDES_KEY,
   isCalendarEventActive,
@@ -325,7 +326,7 @@ import { teacherEventReadFilters, teacherEventsQuery } from "./TeacherEventQuery
     const endDay = toPhDateStr(endMs || data.endAt || startMs);
 
     const title = data.name || data.eventName || data.title || "Untitled event";
-    const venue = data.venue || data.location || data.venueOther || "—";
+    const venue = normalizeVenueName(data.venue || data.location || data.venueOther || "—");
     const source = data.source || data.eventSource || data.organizerName || "";
     const organization =
       data.organization ||

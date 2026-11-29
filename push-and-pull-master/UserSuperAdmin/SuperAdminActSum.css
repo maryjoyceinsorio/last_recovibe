@@ -58,6 +58,26 @@ body {
   font-weight: 500;
 }
 
+.activity-summary-guide {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 0 0 16px;
+  padding: 12px 15px;
+  border: 1px solid #e8dfd8;
+  border-left: 4px solid var(--report-maroon);
+  border-radius: 9px;
+  background: #fff;
+  color: #554c46;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.activity-summary-guide strong {
+  flex: 0 0 auto;
+  color: var(--report-maroon);
+}
+
 .date-range-picker {
   position: relative;
   z-index: 20;

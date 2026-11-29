@@ -20,9 +20,7 @@
 
 .my-events-toolbar {
   display: grid;
-  grid-template-columns:
-    minmax(220px, 1.7fr) minmax(160px, 1fr) minmax(160px, 1fr)
-    auto;
+  grid-template-columns: minmax(220px, 1.7fr) minmax(160px, 1fr);
   gap: 12px;
   align-items: center;
 }

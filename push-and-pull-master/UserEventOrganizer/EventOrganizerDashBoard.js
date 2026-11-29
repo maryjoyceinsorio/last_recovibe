@@ -277,46 +277,8 @@
     return checkCount === 3 ? "Approved" : "Pending";
   }
 
-  function hasEventEnded(event) {
-    const endDateValue = event.endDateISO || event.dateEnd || event.endDate || event.dateISO || event.date;
-    if (!endDateValue) return false;
-    const dateText = String(endDateValue).trim().slice(0, 10);
-    const dateMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateText);
-    if (!dateMatch) return false;
-    const endDate = new Date(
-      Number(dateMatch[1]),
-      Number(dateMatch[2]) - 1,
-      Number(dateMatch[3]),
-    );
-    if (Number.isNaN(endDate.getTime())) return false;
-
-    const endTime = String(event.endTime || event.timeEnd || "").trim();
-    if (!endTime) {
-      endDate.setHours(23, 59, 59, 999);
-    } else {
-      const timeMatch = /^(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(AM|PM)?$/i.exec(endTime);
-      if (!timeMatch) return false;
-      let hours = Number(timeMatch[1]);
-      const minutes = Number(timeMatch[2]);
-      const seconds = Number(timeMatch[3] || 0);
-      const meridiem = String(timeMatch[4] || "").toUpperCase();
-      if (meridiem) {
-        if (hours < 1 || hours > 12) return false;
-        if (hours === 12) hours = 0;
-        if (meridiem === "PM") hours += 12;
-      } else if (hours > 23) {
-        return false;
-      }
-      if (minutes > 59 || seconds > 59) return false;
-      endDate.setHours(hours, minutes, seconds, 0);
-    }
-
-    return endDate.getTime() <= Date.now();
-  }
-
   function getStatus(event) {
-    const status = getApprovalStatus(event);
-    return status === "Published" && hasEventEnded(event) ? "Completed" : status;
+    return getApprovalStatus(event);
   }
 
   function getStatusClass(status) {
@@ -361,9 +323,6 @@
       approved: organizerEvents.filter(
         (event) => getStatus(event) === "Approved",
       ).length,
-      completed: organizerEvents.filter(
-        (event) => getStatus(event) === "Completed",
-      ).length,
     };
   }
 
@@ -375,8 +334,6 @@
       counts.pending;
     document.getElementById("approvedEventsCount").textContent =
       counts.approved;
-    document.getElementById("completedEventsCount").textContent =
-      counts.completed;
   }
 
   function renderActionRequired() {
@@ -386,8 +343,7 @@
           [event.completed, event.isCompleted, event.ended, event.isEnded, event.cancelled, event.canceled]
             .some((value) => value === true || value === 1 || ["true", "yes", "1"].includes(String(value ?? "").trim().toLowerCase())) ||
           ["completed", "complete", "ended", "finished", "cancelled", "canceled"]
-            .includes(String(event.status || event.approvalStatus || event.eventStatus || "").trim().toLowerCase().replace(/[\s_-]+/g, " ")) ||
-          hasEventEnded(event)
+            .includes(String(event.status || event.approvalStatus || event.eventStatus || "").trim().toLowerCase().replace(/[\s_-]+/g, " "))
         ) &&
         ["Draft", "Pending", "Needs Revision", "Rejected", "Approved"].includes(getStatus(event)),
       )

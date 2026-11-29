@@ -79,9 +79,12 @@ const manualWalkInError = document.getElementById("manualWalkInError");
 const btnManualWalkInSubmit = document.getElementById("btnManualWalkInSubmit");
 
 const btnCompleteEvent = document.getElementById("btnCompleteEvent");
+const btnDownloadAttendance = document.getElementById("btnDownloadAttendance");
+const scanStatusToast = document.getElementById("scanStatusToast");
+const scanStatusToastMessage = document.getElementById("scanStatusToastMessage");
+const btnDismissScanStatusToast = document.getElementById("btnDismissScanStatusToast");
 const scanEmptyEventsBox = document.getElementById("scanEmptyEventsBox");
-const scanCompletedBanner = document.getElementById("scanCompletedBanner");
-const completedBannerSummary = document.getElementById("completedBannerSummary");
+const attendanceReadOnlyNotice = document.getElementById("attendanceReadOnlyNotice");
 
 const completeConfirmModalOverlay = document.getElementById("completeConfirmModalOverlay");
 const btnCancelCompleteModal = document.getElementById("btnCancelCompleteModal");
@@ -104,11 +107,6 @@ const manualConfirmWalkInNotice = document.getElementById("manualConfirmWalkInNo
 const btnCancelManualConfirm = document.getElementById("btnCancelManualConfirm");
 const btnAcceptManualConfirm = document.getElementById("btnAcceptManualConfirm");
 
-const rosterTabsRow = document.getElementById("rosterTabsRow");
-const tabCheckedIn = document.getElementById("tabCheckedIn");
-const tabAbsent = document.getElementById("tabAbsent");
-const tabCountCheckedIn = document.getElementById("tabCountCheckedIn");
-const tabCountAbsent = document.getElementById("tabCountAbsent");
 const rosterCountSubtitle = document.getElementById("rosterCountSubtitle");
 const rosterTableHead = document.getElementById("rosterTableHead");
 const rosterTableBody = document.getElementById("rosterTableBody");
@@ -117,11 +115,17 @@ const btnExportCsv = document.getElementById("btnExportCsv");
 // Application State
 let currentEvents = [];
 let currentEventId = null;
+let currentEventReadOnly = false;
+const locallyCompletedEventIds = new Set();
+const locallyDownloadedEventIds = new Set();
+let downloadedStorageOwnerUid = "";
+let completedStorageOwnerUid = "";
 let organizerUid = "";
 let organizerOrganizationCode = "";
 let authContextVersion = 0;
 let organizerDisplayName = "";
 let eventsRefreshTimer = null;
+let scanStatusToastTimer = null;
 let eventLoadInProgress = false;
 let eventLoadPending = false;
 let scanPageLoadSignaled = false;
@@ -148,6 +152,10 @@ function showEventLoadFailure(error) {
     };
   }
   if (btnCompleteEvent) btnCompleteEvent.disabled = true;
+  if (btnDownloadAttendance) {
+    btnDownloadAttendance.disabled = true;
+    btnDownloadAttendance.hidden = true;
+  }
   if (scanEmptyEventsBox) {
     scanEmptyEventsBox.hidden = false;
     scanEmptyEventsBox.querySelector("h3")?.replaceChildren(document.createTextNode("Failed to load events"));
@@ -163,15 +171,11 @@ function withTimeout(operation, timeoutMs, message) {
   });
   return Promise.race([operation, timeout]).finally(() => window.clearTimeout(timeoutId));
 }
-const scanUrlParams = new URLSearchParams(window.location.search);
-const requestedEventId = scanUrlParams.get("eventId")?.trim() || "";
-console.log("[Scan Attendance] URL eventId:", requestedEventId || "(none)");
 let activeAttendanceRef = null;
 let activeEventAttendanceRef = null;
 let activeEventAttendanceV2Ref = null;
 let currentAttendanceRows = [];
 let currentAbsentRows = [];
-let currentRosterTab = "checkedIn"; // "checkedIn" | "absent"
 let html5QrCodeInstance = null;
 let cameraStatus = "uninitialized"; // 'uninitialized' | 'running' | 'paused' | 'stopped'
 let currentFacingMode = "environment"; // 'environment' | 'user'
@@ -201,8 +205,14 @@ function normalizeEventTime(value) {
 }
 
 function eventIsOwnedByOrganizer(data) {
-  return [data.createdBy, data.organizerId, data.organizerUid]
+  const accountOwned = [data.createdBy, data.organizerId, data.organizerUid]
     .some((id) => String(id || "") === String(organizerUid));
+  const eventOrganizationCode = normalizeOrganizationCode(
+    data.organizationCode || data.orgCode || data.organizationId || data.orgId,
+  );
+  return accountOwned ||
+    Boolean(organizerOrganizationCode) &&
+      eventOrganizationCode === organizerOrganizationCode;
 }
 
 function normalizeOrganizationCode(value) {
@@ -258,32 +268,211 @@ async function getOrganizerOrganizationFromProfile(user) {
   return organizationCode;
 }
 
-function eventIsScanReady(data) {
-  const status = String(data.status || "").trim().toLowerCase().replace(/[ _-]+/g, " ");
+function eventIsScanReady(data, eventId = "") {
+  if (!data || typeof data !== "object") return false;
+  restoreLocalCompletedEventIds();
+  const resolvedEventId = String(eventId || data.id || "");
+  if (resolvedEventId && locallyCompletedEventIds.has(resolvedEventId)) return false;
   const statuses = [
-    data.status, data.eventStatus, data.event_status,
+    data.status, data.approvalStatus, data.eventStatus, data.event_status,
     data.publicationStatus, data.publication_status,
   ].map((value) => String(value || "").trim().toLowerCase().replace(/[ _-]+/g, " "));
-  const endAt = eventBoundaryMillis(data, true);
   if (
     statuses.some((value) =>
-      ["cancelled", "canceled", "rejected", "disapproved", "completed", "complete",
-        "ended", "finished", "archived", "expired"].includes(value),
+      ["cancelled", "canceled", "rejected", "disapproved", "archived", "expired", "deleted", "draft", "pending",
+        "submitted", "pending approval", "under review", "in review", "for revision"]
+        .includes(value),
     ) ||
     data.cancelled === true ||
     data.canceled === true ||
     data.rejected === true ||
     data.disapproved === true ||
-    data.completed === true ||
-    data.isCompleted === true ||
-    data.ended === true ||
+    data.isDeleted === true ||
+    data.draft === true ||
+    data.isDraft === true ||
     data.archived === true ||
-    data.isArchived === true ||
-    (endAt !== null && endAt <= Date.now())
+    data.isArchived === true
   ) {
     return false;
   }
-  return ["approved", "published", "rescheduled"].includes(status) || data.published === true;
+  const isReady = statuses.some((status) =>
+    ["approved", "published", "rescheduled", "completed", "complete", "ended", "finished"].includes(status),
+  ) || data.published === true || data.isPublished === true ||
+    data.completed === true || data.isCompleted === true || data.ended === true;
+  const event = eventId ? { ...data, id: String(eventId) } : data;
+  return isReady && !(hasStoredCompletedStatus(event) && isAttendanceDownloaded(event));
+}
+
+function restoreLocalCompletedEventIds() {
+  if (!organizerUid || completedStorageOwnerUid === organizerUid) return;
+  locallyCompletedEventIds.clear();
+  completedStorageOwnerUid = organizerUid;
+  try {
+    const stored = JSON.parse(
+      localStorage.getItem(`recovibe_scan_attendance_completed_${organizerUid}`) || "[]",
+    );
+    if (Array.isArray(stored)) {
+      stored.forEach((eventId) => {
+        if (typeof eventId === "string" && eventId) locallyCompletedEventIds.add(eventId);
+      });
+    }
+  } catch (error) {
+    console.warn("[Scan Attendance] Could not restore completed event state:", error);
+  }
+}
+
+function rememberLocallyCompletedEvent(eventId) {
+  const id = String(eventId || "");
+  if (!id) return;
+  restoreLocalCompletedEventIds();
+  locallyCompletedEventIds.add(id);
+  try {
+    localStorage.setItem(
+      `recovibe_scan_attendance_completed_${organizerUid}`,
+      JSON.stringify([...locallyCompletedEventIds]),
+    );
+  } catch (error) {
+    console.error("[Scan Attendance] Could not persist local event completion:", {
+      eventId: id,
+    }, error);
+  }
+}
+
+function hasStoredCompletedStatus(event) {
+  return String(event?.storedStatus ?? event?.status ?? "").trim().toLowerCase() === "completed";
+}
+
+function restoreLocalDownloadedEventIds() {
+  if (!organizerUid || downloadedStorageOwnerUid === organizerUid) return;
+  locallyDownloadedEventIds.clear();
+  downloadedStorageOwnerUid = organizerUid;
+  try {
+    const stored = JSON.parse(
+      sessionStorage.getItem(`recovibe_scan_attendance_downloaded_${organizerUid}`) || "[]",
+    );
+    if (Array.isArray(stored)) {
+      stored.forEach((eventId) => {
+        if (typeof eventId === "string" && eventId) locallyDownloadedEventIds.add(eventId);
+      });
+    }
+  } catch (error) {
+    console.warn("[Scan Attendance] Could not restore downloaded attendance state:", error);
+  }
+}
+
+function isAttendanceDownloaded(event) {
+  restoreLocalDownloadedEventIds();
+  return event?.attendanceDownloaded === true ||
+    locallyDownloadedEventIds.has(String(event?.id || ""));
+}
+
+function rememberAttendanceDownloaded(eventId) {
+  const id = String(eventId || "");
+  if (!id) return;
+  restoreLocalDownloadedEventIds();
+  locallyDownloadedEventIds.add(id);
+  try {
+    sessionStorage.setItem(
+      `recovibe_scan_attendance_downloaded_${organizerUid}`,
+      JSON.stringify([...locallyDownloadedEventIds]),
+    );
+  } catch (error) {
+    console.warn("[Scan Attendance] Could not persist downloaded attendance state locally:", {
+      eventId: id,
+    }, error);
+  }
+}
+
+function eventIsManuallyCompleted(event) {
+  if (!event || typeof event !== "object") return false;
+  const statuses = [
+    event.status, event.approvalStatus, event.eventStatus, event.event_status,
+    event.publicationStatus, event.publication_status,
+  ].map((value) => String(value || "").trim().toLowerCase().replace(/[ _-]+/g, " "));
+  return locallyCompletedEventIds.has(String(event.id || "")) ||
+    statuses.some((status) => ["completed", "complete"].includes(status)) ||
+    event.completed === true || event.isCompleted === true;
+}
+
+function eventHasEnded(event) {
+  if (!event || typeof event !== "object") return false;
+  try {
+    const schedule = event.schedule && typeof event.schedule === "object" ? event.schedule : {};
+    const directEnd = event.endAt || event.endsAt || event.endDateTime ||
+      schedule.endAt || schedule.endDateTime || schedule.end;
+    const timeOnlyEnd = typeof directEnd === "string" &&
+      /^\s*\d{1,2}(?::\d{2})?\s*(?:am|pm)?\s*$/i.test(directEnd);
+    const boundaryEvent = timeOnlyEnd
+      ? {
+        ...event,
+        endTime: event.endTime || event.timeEnd || schedule.endTime || schedule.timeEnd || directEnd,
+        endAt: null,
+        endsAt: null,
+        endDateTime: null,
+        schedule: { ...schedule, endAt: null, endDateTime: null, end: null },
+      }
+      : event;
+    const endAt = eventBoundaryMillis(boundaryEvent, true);
+    return endAt !== null && Date.now() >= endAt;
+  } catch (error) {
+    console.warn("[Scan Attendance] Could not determine event end time:", {
+      eventId: event?.id || "unknown",
+    }, error);
+    return false;
+  }
+}
+
+function eventIsReadOnly(event) {
+  const statuses = [
+    event?.status, event?.approvalStatus, event?.eventStatus, event?.event_status,
+    event?.publicationStatus, event?.publication_status,
+  ].map((value) => String(value || "").trim().toLowerCase().replace(/[ _-]+/g, " "));
+  return eventIsManuallyCompleted(event) ||
+    statuses.some((status) => ["ended", "finished"].includes(status)) ||
+    event?.ended === true ||
+    eventHasEnded(event);
+}
+
+function applyAttendanceMode(event) {
+  currentEventReadOnly = Boolean(event && eventIsReadOnly(event));
+  const completedInFirestore = Boolean(event && hasStoredCompletedStatus(event));
+  [
+    walkInToggle,
+    btnToggleCamera,
+    btnSwitchCamera,
+    btnResumePausedCamera,
+    btnRetryCamera,
+    manualStudentNo,
+    manualWalkInStudentNo,
+    btnConfirmWalkInModal,
+    btnAcceptManualConfirm,
+  ].forEach((control) => {
+    if (control) control.disabled = currentEventReadOnly || !currentEventId;
+  });
+  if (btnManualSubmit) {
+    btnManualSubmit.disabled = currentEventReadOnly || !currentEventId ||
+      !rtdb || !auth?.currentUser || !manualSelectedStudentUid || manualCheckInInProgress;
+  }
+  if (btnManualWalkInSubmit) {
+    btnManualWalkInSubmit.disabled = currentEventReadOnly || !currentEventId ||
+      !isWalkInAllowed || !rtdb || !auth?.currentUser;
+  }
+  if (btnCompleteEvent) {
+    btnCompleteEvent.hidden = !event || completedInFirestore;
+    btnCompleteEvent.disabled = completedInFirestore || !currentEventId;
+  }
+  if (btnDownloadAttendance) {
+    btnDownloadAttendance.hidden = !event || !currentEventReadOnly;
+    btnDownloadAttendance.disabled = !event || !currentEventReadOnly || !currentEventId;
+  }
+  if (btnExportCsv) btnExportCsv.disabled = !currentEventId;
+  if (btnWalkInConfirm) btnWalkInConfirm.disabled = currentEventReadOnly || !currentEventId;
+  if (attendanceReadOnlyNotice) attendanceReadOnlyNotice.hidden = !currentEventReadOnly;
+  if (manualSearchResult) {
+    manualSearchResult.querySelectorAll("button[data-manual-student-uid]").forEach((button) => {
+      button.disabled = currentEventReadOnly || button.disabled;
+    });
+  }
 }
 
 function normalizeAttendanceEvent(id, data) {
@@ -312,7 +501,10 @@ function normalizeAttendanceEvent(id, data) {
     startAt: normalizeEventTime(timeRange ? timeRange[1] : rawStart),
     endAt: normalizeEventTime(timeRange ? timeRange[2] : rawEnd),
     venue: data.venue || data.location || data.venueOther || "—",
-    status: status === "completed" ? "completed" : "published",
+    status: ["completed", "complete"].includes(status)
+      ? "completed"
+      : ["ended", "finished"].includes(status) ? status : "published",
+    storedStatus: status,
     allowWalkIn: Boolean(data.allowWalkIn),
   };
 }
@@ -449,6 +641,7 @@ withTimeout(authReady, 15000, "Timed out waiting for authentication to initializ
     currentAbsentRows = [];
     [
       btnCompleteEvent,
+      btnDownloadAttendance,
       walkInToggle,
       btnToggleCamera,
       btnSwitchCamera,
@@ -484,7 +677,7 @@ if (organizerLogout) {
       if (auth) await signOut(auth);
     } catch (error) {
       console.error("Could not sign out organizer:", error);
-      window.alert("Could not sign out. Your session is still active; please try again.");
+      showScanStatusToast("Could not sign out. Your session is still active; please try again.", "error");
       return;
     }
     for (const storage of [localStorage, sessionStorage]) {
@@ -579,6 +772,29 @@ function triggerVibration(pattern) {
   } catch {}
 }
 
+function dismissScanStatusToast() {
+  if (scanStatusToastTimer !== null) {
+    window.clearTimeout(scanStatusToastTimer);
+    scanStatusToastTimer = null;
+  }
+  if (scanStatusToast) scanStatusToast.hidden = true;
+}
+
+function showScanStatusToast(message, type = "info") {
+  if (!scanStatusToast || !scanStatusToastMessage) return;
+
+  const toastType = ["success", "warning", "error"].includes(type) ? type : "info";
+  dismissScanStatusToast();
+  scanStatusToast.className = `scan-status-toast is-${toastType}`;
+  scanStatusToastMessage.textContent = String(message);
+  scanStatusToast.hidden = false;
+  scanStatusToastTimer = window.setTimeout(dismissScanStatusToast, 6500);
+}
+
+if (btnDismissScanStatusToast) {
+  btnDismissScanStatusToast.addEventListener("click", dismissScanStatusToast);
+}
+
 // Task 4: Arm's-length Result Banner
 function showResultBanner({ type, title, name, meta, note, allowWalkInAction, token }) {
   if (!scanResultBanner) return;
@@ -665,7 +881,7 @@ if (btnDismissBanner) {
 
 if (btnWalkInConfirm) {
   btnWalkInConfirm.addEventListener("click", async () => {
-    if (!pendingWalkInToken || !currentEventId) return;
+    if (!pendingWalkInToken || !currentEventId || currentEventReadOnly) return;
     const tokenToProcess = pendingWalkInToken;
     const confirmed = window.confirm("Are you sure you want to check in this student as a walk-in attendee?");
     if (!confirmed) return;
@@ -691,7 +907,7 @@ async function loadEventsList() {
   let loadOrganizationCode = "";
   const isCurrentLoad = () =>
     loadContextVersion === authContextVersion && loadOrganizerUid === organizerUid;
-  console.log("[Scan Attendance] Starting published event load", { organizerUid });
+  console.log("[Scan Attendance] Starting attendance event load", { organizerUid });
   if (eventSelect) eventSelect.replaceChildren();
 
   try {
@@ -729,15 +945,23 @@ async function loadEventsList() {
         .toUpperCase();
       if (
         eventOrganizationCode === loadOrganizationCode &&
-        eventIsOwnedByOrganizer(data) &&
-        eventIsScanReady(data)
+        eventIsOwnedByOrganizer(data)
       ) {
-        const event = normalizeAttendanceEvent(eventDocument.id, data);
-        eventsMap.set(event.id, event);
+        if (eventIsScanReady(data, eventDocument.id)) {
+          try {
+            const event = normalizeAttendanceEvent(eventDocument.id, data);
+            if (locallyCompletedEventIds.has(event.id)) event.status = "completed";
+            eventsMap.set(event.id, event);
+          } catch (error) {
+            console.warn("[Scan Attendance] Skipping event with malformed schedule data:", {
+              eventId: eventDocument.id,
+            }, error);
+          }
+        }
       }
     });
     currentEvents = [...eventsMap.values()];
-    console.log("[Scan Attendance] Published events found:", currentEvents.length);
+    console.log("[Scan Attendance] Attendance events found:", currentEvents.length);
     await populateEventDropdown();
   } catch (error) {
     if (!isCurrentLoad()) return;
@@ -897,20 +1121,29 @@ async function populateEventDropdown() {
   }
 
   const setAttendanceControlsDisabled = (disabled) => {
-    [btnCompleteEvent, walkInToggle, btnToggleCamera, btnSwitchCamera, btnManualSubmit,
-      manualStudentNo, manualWalkInStudentNo,
-      btnManualWalkInSubmit, btnExportCsv].forEach((control) => {
+    [btnCompleteEvent, walkInToggle, btnToggleCamera, btnSwitchCamera,
+      btnResumePausedCamera, btnRetryCamera, btnManualSubmit, manualStudentNo, manualWalkInStudentNo,
+      btnManualWalkInSubmit, btnExportCsv, btnDownloadAttendance].forEach((control) => {
       if (control) control.disabled = disabled;
     });
   };
 
   if (currentEvents.length === 0) {
     currentEventId = null;
+    currentEventReadOnly = false;
     stopCameraScanner();
+    [activeAttendanceRef, activeEventAttendanceRef, activeEventAttendanceV2Ref].forEach((attendanceRef) => {
+      if (attendanceRef) off(attendanceRef);
+    });
+    activeAttendanceRef = null;
+    activeEventAttendanceRef = null;
+    activeEventAttendanceV2Ref = null;
     setAttendanceControlsDisabled(true);
+    applyAttendanceMode(null);
+    if (attendanceReadOnlyNotice) attendanceReadOnlyNotice.hidden = true;
     if (eventSelect) {
       eventSelect.disabled = false;
-      eventSelect.replaceChildren(new Option("No published events", ""));
+      eventSelect.replaceChildren(new Option("No events available", ""));
     }
     if (metaDateTime) metaDateTime.textContent = "—";
     if (metaVenue) metaVenue.textContent = "—";
@@ -918,9 +1151,9 @@ async function populateEventDropdown() {
     currentAttendanceRows = [];
     currentAbsentRows = [];
     updateRosterDisplay();
-    if (scanEmptyEventsBox) scanEmptyEventsBox.hidden = Boolean(requestedEventId);
-    if (scanEmptyEventsBox.querySelector("h3")) scanEmptyEventsBox.querySelector("h3").textContent = "No published events are available";
-    if (scanEmptyEventsBox.querySelector("p")) scanEmptyEventsBox.querySelector("p").textContent = "Published events will appear here when they are ready for attendance.";
+    if (scanEmptyEventsBox) scanEmptyEventsBox.hidden = false;
+    if (scanEmptyEventsBox.querySelector("h3")) scanEmptyEventsBox.querySelector("h3").textContent = "No events are available for attendance";
+    if (scanEmptyEventsBox.querySelector("p")) scanEmptyEventsBox.querySelector("p").textContent = "Published events will appear here when they are ready. Finished events remain available for roster review and export.";
     if (scanEventCard) scanEventCard.style.display = "";
     if (scanLayoutGrid) scanLayoutGrid.style.display = "";
     if (scanRosterSection) scanRosterSection.style.display = "";
@@ -942,12 +1175,8 @@ async function populateEventDropdown() {
     option.textContent = event.name;
     eventSelect.appendChild(option);
   });
-
   let bestMatchEvent = null;
 
-  if (requestedEventId) {
-    bestMatchEvent = currentEvents.find((e) => String(e.id) === requestedEventId);
-  }
   if (!bestMatchEvent && currentEventId) {
     bestMatchEvent = currentEvents.find((event) => String(event.id) === String(currentEventId));
   }
@@ -977,6 +1206,8 @@ async function populateEventDropdown() {
     eventSelect.value = bestMatchEvent.id;
     if (String(currentEventId) !== String(bestMatchEvent.id)) {
       await showEventDetails(bestMatchEvent.id);
+    } else {
+      applyAttendanceMode(bestMatchEvent);
     }
   }
 }
@@ -1007,12 +1238,13 @@ async function showEventDetails(eventId) {
     .toUpperCase();
   if (
     !eventIsOwnedByOrganizer(eventData) ||
-    !eventIsScanReady(eventData) ||
+    !eventIsScanReady(eventData, eventSnapshot.id) ||
     eventOrganizationCode !== organizerOrganizationCode
   ) {
     throw Object.assign(new Error("This event is not available for attendance."), { code: "permission-denied" });
   }
   const ev = normalizeAttendanceEvent(eventSnapshot.id, eventData);
+  if (locallyCompletedEventIds.has(ev.id)) ev.status = "completed";
   const existingIndex = currentEvents.findIndex((event) => String(event.id) === String(eventId));
   if (existingIndex >= 0) currentEvents[existingIndex] = ev;
   else currentEvents.push(ev);
@@ -1030,7 +1262,7 @@ async function showEventDetails(eventId) {
     if (!option) {
       option = new Option(ev.name, currentEventId);
       eventSelect.appendChild(option);
-    } else {
+    } else if (option) {
       option.textContent = ev.name;
     }
     eventSelect.disabled = false;
@@ -1043,11 +1275,12 @@ async function showEventDetails(eventId) {
   if (scanEventCard) scanEventCard.style.display = "";
   if (scanLayoutGrid) scanLayoutGrid.style.display = "";
   if (scanRosterSection) scanRosterSection.style.display = "";
-  [btnCompleteEvent, walkInToggle, btnToggleCamera, btnSwitchCamera, btnManualSubmit,
-    manualStudentNo, manualWalkInStudentNo,
-    btnManualWalkInSubmit, btnExportCsv].forEach((control) => {
+  [btnCompleteEvent, walkInToggle, btnToggleCamera, btnSwitchCamera,
+    btnResumePausedCamera, btnRetryCamera, btnManualSubmit, manualStudentNo,
+    manualWalkInStudentNo, btnManualWalkInSubmit, btnExportCsv, btnDownloadAttendance].forEach((control) => {
     if (control) control.disabled = false;
   });
+  applyAttendanceMode(ev);
   if (btnManualSubmit) btnManualSubmit.disabled = true;
 
   const dateFormatted = ev.dateISO || "Date TBA";
@@ -1056,31 +1289,7 @@ async function showEventDetails(eventId) {
   if (metaDateTime) metaDateTime.textContent = `${dateFormatted}${timeFormatted}`;
   if (metaVenue) metaVenue.textContent = ev.venue || "PUP Biñan Campus";
 
-  const isCompleted = ev.status === "completed";
-  if (isCompleted) {
-    if (btnCompleteEvent) btnCompleteEvent.hidden = true;
-    if (walkInToggle) walkInToggle.disabled = true;
-    if (btnManualWalkInSubmit) btnManualWalkInSubmit.disabled = true;
-
-    if (scanLayoutGrid) scanLayoutGrid.style.display = "none";
-    if (scanCompletedBanner) scanCompletedBanner.hidden = false;
-    if (rosterTabsRow) rosterTabsRow.hidden = false;
-
-    await stopCameraScanner();
-  } else {
-    if (btnCompleteEvent) btnCompleteEvent.hidden = false;
-    if (walkInToggle) walkInToggle.disabled = false;
-    if (btnManualWalkInSubmit) btnManualWalkInSubmit.disabled = false;
-    if (scanLayoutGrid) scanLayoutGrid.style.display = "";
-    if (scanCompletedBanner) scanCompletedBanner.hidden = true;
-    if (rosterTabsRow) rosterTabsRow.hidden = true;
-
-    // Reset tab to checked in
-    currentRosterTab = "checkedIn";
-    if (tabCheckedIn) tabCheckedIn.classList.add("is-active");
-    if (tabAbsent) tabAbsent.classList.remove("is-active");
-
-  }
+  if (scanLayoutGrid) scanLayoutGrid.style.display = "";
 
   // Restore walk-in policy for selected event
   const savedWalkIn = localStorage.getItem(`recovibe_walkin_${eventId}`);
@@ -1089,13 +1298,14 @@ async function showEventDetails(eventId) {
   } else {
     applyWalkInState(Boolean(ev.allowWalkIn));
   }
+  applyAttendanceMode(ev);
 
   // Subscribe to real-time attendance for selected event (Task 7 & 8)
-  subscribeAttendance(eventId, isCompleted);
+  subscribeAttendance(eventId);
 }
 
 // Tasks 7 & 8: Real-time Attendance Listener & Table
-function subscribeAttendance(eventId, isCompleted) {
+function subscribeAttendance(eventId) {
   if (activeAttendanceRef) {
     off(activeAttendanceRef);
     activeAttendanceRef = null;
@@ -1112,15 +1322,6 @@ function subscribeAttendance(eventId, isCompleted) {
   currentAttendanceRows = [];
   currentAbsentRows = [];
   updateRosterDisplay();
-
-  if (!rtdb) {
-    try {
-      const saved = JSON.parse(localStorage.getItem(`recovibe_attendance_${eventId}`) || "[]");
-      currentAttendanceRows = saved;
-      updateRosterDisplay();
-    } catch {}
-    return;
-  }
 
   const attendanceRowsBySource = new Map([
     ["firestore", []],
@@ -1196,6 +1397,19 @@ function subscribeAttendance(eventId, isCompleted) {
         code: error?.code || "unknown",
       }));
   }
+  if (!rtdb) {
+    try {
+      const saved = JSON.parse(localStorage.getItem(`recovibe_attendance_${eventId}`) || "[]");
+      const localRows = Array.isArray(saved)
+        ? saved.map((row, index) => normalizeAttendanceRecord(row?.uid || String(index), row)).filter(Boolean)
+        : normalizeAttendanceRows(saved);
+      attendanceRowsBySource.set("legacy", localRows);
+    } catch (error) {
+      console.warn("[Scan Attendance] Local attendance lookup failed:", { eventId }, error);
+    }
+    updateMergedAttendanceRows();
+    return;
+  }
   const handleAttendanceError = (error) => {
     console.error("[Scan Attendance] Realtime attendance listener failed:", {
       code: error?.code || "unknown",
@@ -1253,31 +1467,20 @@ async function refreshAbsentRows(eventId, checkedInRows) {
 
 function updateRosterDisplay() {
   const countCheckedIn = currentAttendanceRows.length;
-  const countWalkIns = currentAttendanceRows.filter((r) => r.walkIn).length;
-  const countAbsent = currentAbsentRows.length;
 
   if (metaCount) metaCount.textContent = `${countCheckedIn} checked in`;
-  if (btnExportCsv) btnExportCsv.disabled = !currentEventId || countCheckedIn === 0;
-  if (tabCountCheckedIn) tabCountCheckedIn.textContent = countCheckedIn;
-  if (tabCountAbsent) tabCountAbsent.textContent = countAbsent;
-
-  if (completedBannerSummary) {
-    completedBannerSummary.textContent = `Checked in: ${countCheckedIn} · Walk-ins: ${countWalkIns} · Absent: ${countAbsent}`;
+  if (btnExportCsv) {
+    btnExportCsv.disabled = !currentEventId;
   }
 
   if (rosterCountSubtitle) {
-    if (currentRosterTab === "checkedIn") {
-      rosterCountSubtitle.textContent = `${countCheckedIn} student${countCheckedIn === 1 ? "" : "s"} checked in`;
-    } else {
-      rosterCountSubtitle.textContent = `${countAbsent} student${countAbsent === 1 ? "" : "s"} absent`;
-    }
+    rosterCountSubtitle.textContent = `${countCheckedIn} student${countCheckedIn === 1 ? "" : "s"} checked in`;
   }
 
   if (!rosterTableBody) return;
 
-  if (currentRosterTab === "checkedIn") {
-    if (rosterTableHead) {
-      rosterTableHead.innerHTML = `
+  if (rosterTableHead) {
+    rosterTableHead.innerHTML = `
         <tr>
           <th scope="col">Time</th>
           <th scope="col">Student Name</th>
@@ -1287,9 +1490,9 @@ function updateRosterDisplay() {
           <th scope="col">Scanned By</th>
         </tr>
       `;
-    }
-    if (countCheckedIn === 0) {
-      rosterTableBody.innerHTML = `
+  }
+  if (countCheckedIn === 0) {
+    rosterTableBody.innerHTML = `
         <tr class="empty-state-row">
           <td colspan="6">
             <div class="empty-table-placeholder">
@@ -1302,20 +1505,20 @@ function updateRosterDisplay() {
           </td>
         </tr>
       `;
-      return;
-    }
+    return;
+  }
 
-    rosterTableBody.innerHTML = currentAttendanceRows
-      .map((row) => {
-        const date = new Date(row.scannedAt);
-        const timeStr = !Number.isNaN(date.getTime())
-          ? date.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", second: "2-digit" })
-          : "Just now";
-        const typeBadge = row.walkIn
-          ? `<span class="badge-tag badge-walkin">Walk-in</span>`
-          : `<span class="badge-tag badge-registered">Registered</span>`;
+  rosterTableBody.innerHTML = currentAttendanceRows
+    .map((row) => {
+      const date = new Date(row.scannedAt);
+      const timeStr = !Number.isNaN(date.getTime())
+        ? date.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", second: "2-digit" })
+        : "Just now";
+      const typeBadge = row.walkIn
+        ? `<span class="badge-tag badge-walkin">Walk-in</span>`
+        : `<span class="badge-tag badge-registered">Registered</span>`;
 
-        return `
+      return `
           <tr>
             <td><strong>${timeStr}</strong></td>
             <td>${escapeHtml(row.name)}</td>
@@ -1325,53 +1528,8 @@ function updateRosterDisplay() {
             <td><small>${escapeHtml(row.scannedBy)}</small></td>
           </tr>
         `;
-      })
-      .join("");
-  } else {
-    if (rosterTableHead) {
-      rosterTableHead.innerHTML = `
-        <tr>
-          <th scope="col">Time</th>
-          <th scope="col">Student Name</th>
-          <th scope="col">Student Number</th>
-          <th scope="col">Organization</th>
-          <th scope="col">Status</th>
-          <th scope="col">Scanned By</th>
-        </tr>
-      `;
-    }
-    if (countAbsent === 0) {
-      rosterTableBody.innerHTML = `
-        <tr class="empty-state-row">
-          <td colspan="6">
-            <div class="empty-table-placeholder">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" width="32" height="32" aria-hidden="true">
-                <circle cx="12" cy="12" r="10"/>
-                <path d="M12 8v4M12 16h.01"/>
-              </svg>
-              <p>No absent students recorded for this event.</p>
-            </div>
-          </td>
-        </tr>
-      `;
-      return;
-    }
-
-    rosterTableBody.innerHTML = currentAbsentRows
-      .map((row) => {
-        return `
-          <tr>
-            <td><strong>—</strong></td>
-            <td>${escapeHtml(row.name)}</td>
-            <td><code>${escapeHtml(row.studentNo)}</code></td>
-            <td>${escapeHtml(row.organization)}</td>
-            <td><span class="badge-tag" style="background:#fee2e2;color:#991b1b;border:1px solid #fca5a5;">Absent</span></td>
-            <td><small>—</small></td>
-          </tr>
-        `;
-      })
-      .join("");
-  }
+    })
+    .join("");
 }
 
 function escapeHtml(str) {
@@ -1384,44 +1542,24 @@ function escapeHtml(str) {
   }[m]));
 }
 
-// Roster Tabs
-if (tabCheckedIn) {
-  tabCheckedIn.addEventListener("click", () => {
-    currentRosterTab = "checkedIn";
-    tabCheckedIn.classList.add("is-active");
-    if (tabAbsent) tabAbsent.classList.remove("is-active");
-    updateRosterDisplay();
-  });
-}
-
-if (tabAbsent) {
-  tabAbsent.addEventListener("click", () => {
-    currentRosterTab = "absent";
-    tabAbsent.classList.add("is-active");
-    if (tabCheckedIn) tabCheckedIn.classList.remove("is-active");
-    updateRosterDisplay();
-  });
-}
-
 // Complete Event Button & Modal Validation
 if (btnCompleteEvent) {
   btnCompleteEvent.addEventListener("click", async () => {
     // 1. Validation: check if an event is selected
     if (!currentEventId) {
-      alert("Please select an active event first.");
+      showScanStatusToast("Please select an event first.", "warning");
       return;
     }
 
     const ev = currentEvents.find((e) => String(e.id) === String(currentEventId));
     if (!ev) {
-      alert("Selected event could not be found. Please choose an event from the list.");
+      showScanStatusToast("Selected event could not be found. Please choose an event from the list.", "error");
       return;
     }
-
-    // 2. Validation: check if event is already completed
-    if (ev.status === "completed") {
-      alert(`"${ev.name || "This event"}" has already been marked as completed.`);
-      btnCompleteEvent.hidden = true;
+    // 2. Validation: check only the stored Firestore status.
+    if (hasStoredCompletedStatus(ev)) {
+      showScanStatusToast(`"${ev.name || "This event"}" has already been marked as completed.`, "info");
+      applyAttendanceMode(ev);
       return;
     }
 
@@ -1513,8 +1651,10 @@ if (btnCompleteEvent) {
       if (completeConfirmModalOverlay) completeConfirmModalOverlay.hidden = false;
       btnCancelCompleteModal?.focus();
     } finally {
-      btnCompleteEvent.disabled = false;
       btnCompleteEvent.textContent = "Complete event";
+      const selectedEvent = currentEvents.find((event) => String(event.id) === String(currentEventId));
+      if (selectedEvent) applyAttendanceMode(selectedEvent);
+      else btnCompleteEvent.disabled = !currentEventId;
     }
   });
 }
@@ -1560,58 +1700,60 @@ if (btnConfirmCompleteModal) {
 
     const ev = currentEvents.find((e) => String(e.id) === String(currentEventId));
     if (!ev) return;
+    if (hasStoredCompletedStatus(ev)) {
+      showScanStatusToast(`"${ev.name || "This event"}" has already been marked as completed.`, "info");
+      closeCompleteModal();
+      applyAttendanceMode(ev);
+      return;
+    }
 
     btnConfirmCompleteModal.disabled = true;
     btnConfirmCompleteModal.textContent = "Completing...";
 
     try {
-      if (!db) {
-        throw new Error("Firestore must be configured to complete this event.");
-      }
+      const eventId = String(currentEventId);
+      const eventName = ev.name || ev.title || "Event";
       const completedAt = Date.now();
-      await updateDoc(doc(db, "events", currentEventId), {
-        status: "completed",
-        completedAt: serverTimestamp(),
-      });
-
-      ev.status = "completed";
-      ev.completedAt = completedAt;
-
-      // Keep only this page's organizer-side cache in sync; the authoritative status is saved above.
-      ["recovibeOrganizerEvents"].forEach((key) => {
+      const completionWrite = (async () => {
         try {
-          const list = JSON.parse(localStorage.getItem(key) || "[]");
-          if (Array.isArray(list)) {
-            let updated = false;
-            list.forEach((item) => {
-              if (String(item.id || item.eventId) === String(currentEventId)) {
-                item.status = "completed";
-                item.completedAt = Date.now();
-                updated = true;
-              }
-            });
-            if (updated) {
-              localStorage.setItem(key, JSON.stringify(list));
-            }
-          }
-        } catch (e) {}
-      });
+          if (!db) throw new Error("Firestore must be configured to complete this event.");
+          await updateDoc(doc(db, "events", eventId), {
+            status: "completed",
+            isCompleted: true,
+            completedAt: serverTimestamp(),
+          });
+          return true;
+        } catch (error) {
+          console.error("[Scan Attendance] Could not persist event completion:", error);
+          return false;
+        }
+      })();
 
-      try {
-        downloadAttendanceCsv(ev, { allowEmpty: true });
-      } catch (downloadError) {
-        console.error("Event completed, but the attendance CSV could not be downloaded:", downloadError);
-        alert(`Event completed, but the attendance CSV could not be downloaded: ${downloadError?.message || String(downloadError)}`);
-      }
-
-      const completedEventId = currentEventId;
-      await stopCameraScanner();
-      if (completeConfirmModalOverlay) completeConfirmModalOverlay.hidden = true;
-      currentEvents = currentEvents.filter((item) => String(item.id) !== String(completedEventId));
+      rememberLocallyCompletedEvent(eventId);
+      ev.status = "completed";
+      ev.storedStatus = "completed";
+      ev.isCompleted = true;
+      ev.completedAt = completedAt;
+      currentEvents = currentEvents.filter((item) => String(item.id) !== eventId);
       currentEventId = null;
-      populateEventDropdown();
-    } catch (err) {
-      alert("Could not complete event: " + (err.message || err));
+      currentAttendanceRows = [];
+      currentAbsentRows = [];
+      clearManualSearch(true);
+      dismissBanner();
+      updateRosterDisplay();
+      if (completeConfirmModalOverlay) completeConfirmModalOverlay.hidden = true;
+
+      const dropdownRefresh = populateEventDropdown().catch((error) => {
+        console.error("[Scan Attendance] Could not refresh events after completion:", error);
+      });
+      const cameraStop = stopCameraScanner();
+      showScanStatusToast(`"${eventName}" was removed from Scan Attendance. Saving completion...`);
+      const persisted = await completionWrite;
+      showScanStatusToast(persisted
+        ? `"${eventName}" was marked complete and removed from Scan Attendance.`
+        : `"${eventName}" was removed from this session's Scan Attendance list, but Firestore could not save the completion.`,
+      persisted ? "success" : "error");
+      await Promise.all([dropdownRefresh, cameraStop]);
     } finally {
       btnConfirmCompleteModal.disabled = false;
       btnConfirmCompleteModal.textContent = "Confirm & Complete";
@@ -1619,41 +1761,78 @@ if (btnConfirmCompleteModal) {
   });
 }
 
-// Task 9: CSV Export (Exports active tab: Checked in or Absent)
-if (btnExportCsv) {
-  btnExportCsv.addEventListener("click", () => {
-    const ev = currentEvents.find((e) => String(e.id) === String(currentEventId));
-    const eventTitle = ev ? ev.name : "Event";
-    const dateStamp = new Date().toISOString().slice(0, 10);
-    const safeName = eventTitle.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 30);
-
-    if (currentRosterTab === "checkedIn") {
-      downloadAttendanceCsv(ev);
-    } else {
-      if (!currentAbsentRows || currentAbsentRows.length === 0) {
-        alert("No absent records to export.");
-        return;
-      }
-      const headers = ["Event", "Student Name", "Student Number", "Organization", "Status"];
-      const csvLines = [headers.join(",")];
-      currentAbsentRows.forEach((row) => {
-        csvLines.push([
-          `"${eventTitle.replace(/"/g, '""')}"`,
-          `"${(row.name || "").replace(/"/g, '""')}"`,
-          `"${(row.studentNo || "").replace(/"/g, '""')}"`,
-          `"${(row.organization || "").replace(/"/g, '""')}"`,
-          `"Absent"`,
-        ].join(","));
-      });
-      downloadCsv(csvLines.join("\r\n"), `absent-${safeName}-${dateStamp}.csv`);
-    }
+// Task 9: CSV Export
+if (btnDownloadAttendance) {
+  btnDownloadAttendance.addEventListener("click", async () => {
+    const event = currentEvents.find((item) => String(item.id) === String(currentEventId));
+    await exportAttendanceForEvent(event);
   });
 }
 
-function downloadAttendanceCsv(event, { allowEmpty = false } = {}) {
+if (btnExportCsv) {
+  btnExportCsv.addEventListener("click", async () => {
+    const event = currentEvents.find((item) => String(item.id) === String(currentEventId));
+    await exportAttendanceForEvent(event);
+  });
+}
+
+async function exportAttendanceForEvent(event) {
+  if (!event) {
+    showScanStatusToast("Please select an event first.", "warning");
+    return false;
+  }
+
+  let downloaded = false;
+  try {
+    downloaded = downloadAttendanceCsv(event);
+  } catch (error) {
+    console.error("[Scan Attendance] Attendance CSV download failed:", error);
+    showScanStatusToast(error?.message || "Could not download attendance CSV.", "error");
+    return false;
+  }
+  if (!downloaded) return false;
+  if (!eventIsReadOnly(event)) {
+    showScanStatusToast("Attendance CSV downloaded.", "success");
+    return true;
+  }
+
+  const eventId = String(event.id || "");
+  if (!eventId) return downloaded;
+  const persistence = (async () => {
+    if (!db) {
+      console.error(
+        "[Scan Attendance] Could not mark attendance as downloaded in Firestore:",
+        new Error("Firestore is unavailable."),
+      );
+      return;
+    }
+    try {
+      await updateDoc(doc(db, "events", eventId), { attendanceDownloaded: true });
+    } catch (error) {
+      console.error("[Scan Attendance] Could not mark attendance as downloaded in Firestore:", error);
+    }
+  })();
+
+  rememberAttendanceDownloaded(eventId);
+  event.attendanceDownloaded = true;
+  if (hasStoredCompletedStatus(event)) {
+    currentEvents = currentEvents.filter((item) => String(item.id) !== eventId);
+    if (String(currentEventId) === eventId) currentEventId = null;
+    try {
+      await populateEventDropdown();
+    } catch (error) {
+      console.error("[Scan Attendance] Could not refresh events after attendance download:", error);
+    }
+  }
+  await persistence;
+  showScanStatusToast("Attendance CSV downloaded.", "success");
+  return downloaded;
+}
+
+function downloadAttendanceCsv(event) {
   const rows = Array.isArray(currentAttendanceRows) ? currentAttendanceRows : [];
-  if (!allowEmpty && rows.length === 0) {
-    alert("No attendance records to export yet.");
+  if (rows.length === 0) {
+    showScanStatusToast("No attendance records to export yet.", "warning");
     return false;
   }
 
@@ -1695,6 +1874,12 @@ function downloadCsv(content, filename) {
 // Task 3: Camera Scanner with html5-qrcode
 async function startCameraScanner() {
   if (!currentEventId) return;
+  const selectedEvent = currentEvents.find((event) => String(event.id) === String(currentEventId));
+  if (selectedEvent && eventIsReadOnly(selectedEvent)) {
+    applyAttendanceMode(selectedEvent);
+    await stopCameraScanner();
+    return;
+  }
   if (!window.isSecureContext && location.hostname !== "localhost" && location.hostname !== "127.0.0.1") {
     if (cameraErrorBox) cameraErrorBox.hidden = false;
     if (cameraErrorTitle) cameraErrorTitle.textContent = "Secure connection required";
@@ -1782,6 +1967,12 @@ async function pauseCameraScanner() {
 }
 
 async function resumeCameraScanner() {
+  const selectedEvent = currentEvents.find((event) => String(event.id) === String(currentEventId));
+  if (selectedEvent && eventIsReadOnly(selectedEvent)) {
+    applyAttendanceMode(selectedEvent);
+    await stopCameraScanner();
+    return;
+  }
   if (cameraPausedBox) cameraPausedBox.hidden = true;
   if (html5QrCodeInstance && cameraStatus === "paused") {
     try {
@@ -1858,7 +2049,7 @@ if (btnToggleCamera) {
 if (btnSwitchCamera) {
   btnSwitchCamera.addEventListener("click", async () => {
     if (cameraStatus !== "running" && cameraStatus !== "paused") {
-      alert("Please start the camera before switching camera views.");
+      showScanStatusToast("Please start the camera before switching camera views.", "warning");
       return;
     }
     currentFacingMode = currentFacingMode === "environment" ? "user" : "environment";
@@ -1950,6 +2141,7 @@ if (btnCancelWalkInModal) {
 
 if (btnConfirmWalkInModal) {
   btnConfirmWalkInModal.addEventListener("click", () => {
+    if (currentEventReadOnly) return;
     if (pendingWalkInState !== null) {
       applyWalkInState(pendingWalkInState);
     }
@@ -1967,6 +2159,12 @@ if (walkInConfirmModalOverlay) {
 
 // QR Code Scanned Callback
 async function onScanSuccess(decodedText) {
+  const selectedEvent = currentEvents.find((event) => String(event.id) === String(currentEventId));
+  if (selectedEvent && eventIsReadOnly(selectedEvent)) {
+    applyAttendanceMode(selectedEvent);
+    await stopCameraScanner();
+    return;
+  }
   if (isScanThrottled) return;
 
   const now = Date.now();
@@ -1998,8 +2196,21 @@ function onScanFailure() {
 
 // Attendance is processed in the client and stored in Realtime Database.
 async function processAttendance({ eventId, token, allowWalkIn }) {
-  if (!eventId) {
-    alert("Please select an active event first.");
+  if (!eventId || String(eventId) !== String(currentEventId)) {
+    showScanStatusToast("Please select an event first.", "warning");
+    return;
+  }
+  const selectedEvent = currentEvents.find((event) => String(event.id) === String(eventId));
+  if (selectedEvent && eventIsReadOnly(selectedEvent)) {
+    applyAttendanceMode(selectedEvent);
+    await stopCameraScanner();
+    showResultBanner({
+      type: "error",
+      title: "Event is read-only",
+      name: selectedEvent.name,
+      meta: "",
+      note: "This event has ended or was completed. Check-ins are disabled, but its attendance roster can still be exported.",
+    });
     return;
   }
 
@@ -2040,6 +2251,18 @@ async function processAttendance({ eventId, token, allowWalkIn }) {
 async function handleLocalAttendanceProcessing(eventId, token, allowWalkIn, registeredStudent = null) {
   if (!rtdb || !auth?.currentUser) {
     throw new Error("Sign in and connect to Firebase before recording attendance.");
+  }
+  const selectedEvent = currentEvents.find((event) => String(event.id) === String(eventId));
+  if (
+    String(eventId) !== String(currentEventId) ||
+    !selectedEvent ||
+    eventIsReadOnly(selectedEvent)
+  ) {
+    if (selectedEvent && String(eventId) === String(currentEventId)) {
+      applyAttendanceMode(selectedEvent);
+      void stopCameraScanner();
+    }
+    throw new Error("This event has ended or was completed and is now read-only.");
   }
 
   const rawToken = String(token || "").trim();
@@ -2244,6 +2467,18 @@ async function handleLocalAttendanceProcessing(eventId, token, allowWalkIn, regi
   }
 
   // Record attendance
+  const latestSelectedEvent = currentEvents.find((event) => String(event.id) === String(eventId));
+  if (
+    String(eventId) !== String(currentEventId) ||
+    !latestSelectedEvent ||
+    eventIsReadOnly(latestSelectedEvent)
+  ) {
+    if (latestSelectedEvent && String(eventId) === String(currentEventId)) {
+      applyAttendanceMode(latestSelectedEvent);
+      void stopCameraScanner();
+    }
+    throw new Error("This event has ended or was completed and is now read-only.");
+  }
   const now = Date.now();
   const scannedBy = organizerDisplayName || auth?.currentUser?.displayName || auth?.currentUser?.email || "Event Organizer";
 
@@ -2443,7 +2678,10 @@ function renderManualSearchResults(matches, term, eventId, preferredUid = "") {
       row.className = "manual-search-result-row";
       row.dataset.manualStudentUid = student.uid;
       row.setAttribute("aria-pressed", String(isSelected));
-      row.disabled = student.checkedIn || manualCheckInInProgress;
+      row.disabled = student.checkedIn || manualCheckInInProgress ||
+        currentEventReadOnly || eventIsReadOnly(
+          currentEvents.find((event) => String(event.id) === String(eventId)),
+        );
       const details = document.createElement("div");
       details.className = "manual-search-result-details";
       const name = document.createElement("span");
@@ -2488,7 +2726,8 @@ function renderManualSearchResults(matches, term, eventId, preferredUid = "") {
       !rtdb ||
       !auth?.currentUser ||
       String(currentEventId) !== String(eventId) ||
-      currentEvent?.status === "completed" ||
+      currentEventReadOnly ||
+      eventIsReadOnly(currentEvent) ||
       !selectedStudent;
   }
 }
@@ -2711,6 +2950,12 @@ async function searchManualStudents(term, eventId, requestId) {
 }
 
 function runManualSearch(immediate = false) {
+  const selectedEvent = currentEvents.find((event) => String(event.id) === String(currentEventId));
+  if (selectedEvent && eventIsReadOnly(selectedEvent)) {
+    applyAttendanceMode(selectedEvent);
+    void stopCameraScanner();
+    return;
+  }
   if (manualSearchTimer) {
     clearTimeout(manualSearchTimer);
     manualSearchTimer = null;
@@ -2756,7 +3001,10 @@ async function checkInManualSearchResult(student) {
 
   const eventId = currentEventId;
   const currentEvent = currentEvents.find((event) => String(event.id) === String(eventId));
-  if (currentEvent?.status === "completed") return;
+  if (currentEventReadOnly || eventIsReadOnly(currentEvent)) {
+    if (currentEvent) applyAttendanceMode(currentEvent);
+    return;
+  }
   manualCheckInInProgress = true;
   if (btnManualSubmit) {
     btnManualSubmit.textContent = "Checking in...";
@@ -2839,6 +3087,12 @@ if (manualStudentNo) {
 if (manualCheckInForm) {
   manualCheckInForm.addEventListener("submit", (event) => {
     event.preventDefault();
+    const selectedEvent = currentEvents.find((item) => String(item.id) === String(currentEventId));
+    if (selectedEvent && eventIsReadOnly(selectedEvent)) {
+      applyAttendanceMode(selectedEvent);
+      void stopCameraScanner();
+      return;
+    }
     const term = formatStudentNo(manualStudentNo?.value);
     const selectedStudent = manualSearchMatches.find((student) =>
       String(student.uid) === String(manualSelectedStudentUid) && !student.checkedIn,
@@ -2872,6 +3126,15 @@ if (manualWalkInForm) {
 
     const eventId = currentEventId;
     const currentEvent = currentEvents.find((item) => String(item.id) === String(eventId));
+    if (currentEvent && eventIsReadOnly(currentEvent)) {
+      applyAttendanceMode(currentEvent);
+      void stopCameraScanner();
+      if (manualWalkInError) {
+        manualWalkInError.textContent = "This event has ended or was completed and no longer accepts check-ins.";
+        manualWalkInError.hidden = false;
+      }
+      return;
+    }
     const studentNo = formatStudentNo(manualWalkInStudentNo?.value);
     if (!isWalkInAllowed) {
       if (manualWalkInError) {
@@ -2888,11 +3151,9 @@ if (manualWalkInForm) {
       manualWalkInStudentNo?.focus();
       return;
     }
-    if (!eventId || currentEvent?.status === "completed" || !rtdb || !auth?.currentUser) {
+    if (!eventId || !rtdb || !auth?.currentUser) {
       if (manualWalkInError) {
-        manualWalkInError.textContent = currentEvent?.status === "completed"
-          ? "This event is complete and no longer accepting check-ins."
-          : "Select an active event and sign in before recording attendance.";
+        manualWalkInError.textContent = "Select an active event and sign in before recording attendance.";
         manualWalkInError.hidden = false;
       }
       return;
@@ -2939,7 +3200,7 @@ if (manualWalkInForm) {
     } finally {
       manualCheckInInProgress = false;
       if (btnManualWalkInSubmit) {
-        btnManualWalkInSubmit.disabled = !isWalkInAllowed;
+        btnManualWalkInSubmit.disabled = currentEventReadOnly || !isWalkInAllowed;
         btnManualWalkInSubmit.textContent = "Check in walk-in";
       }
     }
@@ -2950,5 +3211,12 @@ if (manualWalkInForm) {
 async function initApp() {
   if (eventsRefreshTimer) clearInterval(eventsRefreshTimer);
   await loadEventsList();
-  eventsRefreshTimer = window.setInterval(() => loadEventsList(), 60000);
+  eventsRefreshTimer = window.setInterval(() => {
+    const selectedEvent = currentEvents.find((event) => String(event.id) === String(currentEventId));
+    if (selectedEvent && eventIsReadOnly(selectedEvent)) {
+      applyAttendanceMode(selectedEvent);
+      void stopCameraScanner();
+    }
+    loadEventsList();
+  }, 60000);
 }

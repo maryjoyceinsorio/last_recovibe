@@ -148,8 +148,8 @@
       : "";
     state.legacyBuildingName = "";
 
-    if (/^CITE$/i.test(strippedName) || /^PUP CITE$/i.test(strippedName)) {
-      state.campus.value = "CITE";
+    if (/^(?:PUP\s+)?(?:Biñan\s*[—-]\s*)?(?:CITE|Canlalay|Site)$/i.test(strippedName)) {
+      state.campus.value = "Canlalay";
       state.building.value = "";
     } else {
       state.campus.value = name || state.legacyAddress.value ? "PUP Biñan" : "";
@@ -172,8 +172,8 @@
     try {
       const campus = state.campus.value;
       const building = state.building.value || state.legacyBuildingName;
-      const location = campus === "CITE"
-        ? "CITE"
+      const location = campus === "Canlalay"
+        ? "Canlalay"
         : campus === "PUP Biñan"
           ? ["PUP Biñan", building].filter(Boolean).join(" — ")
           : "";
@@ -231,7 +231,7 @@
     let validationTarget = state.roomWrap;
     const missingBuilding = state.campus.value === "PUP Biñan" &&
       !state.building.value && !state.legacyBuildingName;
-    if (!state.campus.value) message = "Choose PUP Biñan or CITE.";
+    if (!state.campus.value) message = "Choose PUP Biñan or Canlalay.";
     else if (missingBuilding) {
       message = "Choose Old Building or New Building.";
       validationTarget = state.buildingWrap;
@@ -314,7 +314,7 @@
     const campusWrap = createVenueControl("div", "ce-field ce-field--full");
     const campus = createVenueControl("select", "");
     campus.id = "insidePupCampus";
-    campus.innerHTML = '<option value="">Choose location...</option><option value="PUP Biñan">PUP Biñan</option><option value="CITE">CITE</option>';
+    campus.innerHTML = '<option value="">Choose location...</option><option value="PUP Biñan">PUP Biñan</option><option value="Canlalay">Canlalay</option>';
     addVenueLabel(campusWrap, "Campus / Location", campus);
     campusWrap.append(campus);
 

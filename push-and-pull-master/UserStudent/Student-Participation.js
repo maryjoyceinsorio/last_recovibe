@@ -433,13 +433,124 @@ function normalizeEventData(id, raw) {
     if (endAt <= startAt && endTime) endAt += 24 * 3600 * 1000;
   }
 
-  const capacity = raw.capacity !== undefined ? raw.capacity : (raw.slotsOpen ?? 100);
-  const capacityMode = raw.capacityMode || (capacity === null || capacity === undefined ? "N/A" : "Limited");
-  const registeredCount = Number(raw.registeredCount || 0);
+  const capacityValues = [
+    raw.maxCapacity,
+    raw.max_capacity,
+    raw.capacity,
+    raw.maxSlots,
+    raw.max_slots,
+    raw.slots,
+  ];
+  const validCapacity = (value) =>
+    value !== undefined &&
+    value !== null &&
+    value !== "" &&
+    Number.isFinite(Number(value)) &&
+    Number(value) >= 0;
+  const capacityValue =
+    capacityValues.find((value) => validCapacity(value) && Number(value) > 0) ??
+    capacityValues.find(validCapacity);
+  const capacity = capacityValue === undefined || Number(capacityValue) <= 0
+    ? null
+    : Number(capacityValue);
+  const capacityMode = capacity === null
+    ? raw.capacityMode || "N/A"
+    : raw.capacityMode && raw.capacityMode !== "N/A"
+      ? raw.capacityMode
+      : "Limited";
+  const registeredValues = [
+    raw.registeredCount,
+    raw.registered_count,
+    raw.participantsCount,
+    raw.participants_count,
+    raw.attendeesCount,
+    raw.attendees_count,
+  ].filter((value) =>
+    value !== undefined &&
+    value !== null &&
+    value !== "" &&
+    Number.isFinite(Number(value)) &&
+    Number(value) >= 0,
+  ).map(Number);
+  const attendeeCount = Array.isArray(raw.attendees)
+    ? raw.attendees.length
+    : raw.attendees && typeof raw.attendees === "object"
+      ? Object.keys(raw.attendees).length
+      : 0;
+  const registeredCount = Math.max(0, attendeeCount, ...registeredValues);
+  const expectedValue = Number(raw.expectedParticipants ?? raw.expected_participants);
+  const expectedParticipants = Math.max(
+    registeredCount,
+    Number.isFinite(expectedValue) && expectedValue >= 0 ? expectedValue : 0,
+  );
+  const registrationStart =
+    raw.registrationStart ??
+    raw.registration_start ??
+    raw.registrationStartDate ??
+    raw.registration_start_date ??
+    "";
+  const registrationStartTime =
+    raw.registrationStartTime ?? raw.registration_start_time ?? "";
+  let registrationStartAt = NaN;
+  try {
+    const explicitStartAt =
+      raw.registrationStartAt != null && raw.registrationStartAt !== ""
+        ? Number(raw.registrationStartAt)
+        : NaN;
+    const registrationDate =
+      raw.registrationStart ?? raw.registration_start ??
+      raw.registrationStartDate ?? raw.registration_start_date;
+    if (Number.isFinite(explicitStartAt)) {
+      registrationStartAt = explicitStartAt;
+    } else if (raw.registrationStartAt != null && raw.registrationStartAt !== "") {
+      registrationStartAt = NaN;
+    } else if (
+      registrationDate != null && registrationDate !== "" ||
+      registrationStartTime != null && registrationStartTime !== ""
+    ) {
+      if (registrationDate instanceof Date) {
+        registrationStartAt = registrationDate.getTime();
+      } else if (typeof registrationDate?.toDate === "function") {
+        registrationStartAt = registrationDate.toDate().getTime();
+      } else if (typeof registrationDate?.toMillis === "function") {
+        registrationStartAt = registrationDate.toMillis();
+      } else if (Number.isFinite(registrationDate?.seconds)) {
+        registrationStartAt = registrationDate.seconds * 1000;
+      } else {
+        let registrationText = String(registrationDate).trim();
+        const timeText = String(registrationStartTime || "").trim();
+        if (/^\d{4}-\d{2}-\d{2}$/.test(registrationText)) {
+          if (timeText) {
+            const timeMatch = timeText.match(/^(\d{1,2})(?::(\d{2}))?\s*(AM|PM)?$/i);
+            if (timeMatch) {
+              let hours = Number(timeMatch[1]);
+              if (timeMatch[3]?.toUpperCase() === "PM" && hours < 12) hours += 12;
+              if (timeMatch[3]?.toUpperCase() === "AM" && hours === 12) hours = 0;
+              registrationText += `T${String(hours).padStart(2, "0")}:${String(Number(timeMatch[2] || 0)).padStart(2, "0")}:00+08:00`;
+            } else {
+              registrationText += `T${timeText}+08:00`;
+            }
+          } else {
+            registrationText += "T00:00:00+08:00";
+          }
+        } else if (
+          /^\d{4}-\d{2}-\d{2}[T ]\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?$/.test(registrationText)
+        ) {
+          registrationText = `${registrationText.replace(" ", "T")}+08:00`;
+        }
+        registrationStartAt = Date.parse(registrationText);
+      }
+    } else {
+      registrationStartAt = startAt;
+    }
+  } catch (error) {
+    console.warn("[My Participation] Could not parse registration start:", error);
+  }
 
   return {
     ...raw,
     id: String(id),
+    name: raw.name || raw.title || raw.eventName || "Untitled Event",
     title: raw.name || raw.title || raw.eventName || "Untitled Event",
     location: raw.venue || raw.location || raw.venueOther || "PUP Biñan Campus",
     room: raw.room || "",
@@ -448,8 +559,15 @@ function normalizeEventData(id, raw) {
     startAt,
     endAt,
     capacity,
+    maxCapacity: capacity,
     capacityMode,
     registeredCount,
+    expectedParticipants,
+    registrationStart,
+    registrationStartDate:
+      raw.registrationStartDate ?? raw.registration_start_date ?? "",
+    registrationStartTime,
+    registrationStartAt,
     status: raw.status || "published",
     description: raw.description || "",
     organizerUid: raw.organizerUid || "",
@@ -522,7 +640,7 @@ function isActiveRegistration(registration) {
 
 function getParticipationStatus(registration, event, now) {
   const eventId = String(event?.id || registration?.eventId || "unknown");
-  const eventStatus = String(event?.status || "")
+  const eventStatus = String(event?.status || event?.approvalStatus || "")
     .trim()
     .toLowerCase()
     .replace(/[\s_-]+/g, "");
@@ -542,12 +660,6 @@ function getParticipationStatus(registration, event, now) {
       registration.attended ||
       ["attended", "completed", "checkedin"].includes(registrationStatus),
     );
-  const eventMarkedCompleted = [
-    "completed",
-    "complete",
-    "ended",
-    "finished",
-  ].includes(eventStatus);
   let status;
   if (
     ["cancelled", "canceled"].includes(eventStatus) ||
@@ -555,8 +667,8 @@ function getParticipationStatus(registration, event, now) {
   ) {
     status = "cancelled";
   } else if (
-    eventMarkedCompleted ||
-    (Number(event?.endAt) > 0 && now > Number(event.endAt))
+    ["completed", "complete", "ended", "finished"].includes(eventStatus) ||
+    (Number(event?.endAt) > 0 && Number(event.endAt) <= now)
   ) {
     status = attended ? "completed" : "absent";
   } else {

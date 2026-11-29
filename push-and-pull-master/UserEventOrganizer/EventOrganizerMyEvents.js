@@ -32,6 +32,7 @@ import {
   isFullyApproved as isEventFullyApproved,
 } from "../eventWorkflow.js";
 import { eventBoundaryMillis } from "./eventOrganizerDashboardDates.js";
+import { eventBelongsToCurrentAccount } from "./eventOrganizerOwnership.js";
 import { recordCalendarEventOverride } from "../calendarEventVisibility.mjs";
 
 (() => {
@@ -68,6 +69,15 @@ import { recordCalendarEventOverride } from "../calendarEventVisibility.mjs";
     if (pageLoadSignaled) return;
     pageLoadSignaled = true;
     window.dispatchEvent(new Event("page-data-ready"));
+  }
+
+  function logMyEventsError(context, error, details = {}) {
+    console.error(`[My Events] ${context}`, {
+      ...details,
+      code: error?.code || "unknown",
+      message: error?.message || String(error),
+      stack: error?.stack || "",
+    }, error);
   }
 
   function recordCalendarEventChange(eventId, status, isDeleted = false) {
@@ -209,7 +219,8 @@ import { recordCalendarEventOverride } from "../calendarEventVisibility.mjs";
     if (["pending approval", "under review", "in review", "reviewing", "submitted"].includes(raw)) return "pending";
     if (["needs revision", "revision requested", "changes requested", "revision", "rev"].includes(raw)) return "revision";
     if (["rejected", "reject", "rej"].includes(raw)) return "rejected";
-    if (["approve", "fully approved", "ready to publish", "ok", "complete", "completed", "done"].includes(raw)) return "approved";
+    if (["complete", "completed"].includes(raw)) return "completed";
+    if (["approve", "fully approved", "ready to publish", "ok", "done"].includes(raw)) return "approved";
     if (["live", "published live"].includes(raw)) return "published";
     if (raw === "canceled") return "cancelled";
     return raw;
@@ -257,6 +268,318 @@ import { recordCalendarEventOverride } from "../calendarEventVisibility.mjs";
     ]
       .filter((status) => status !== null && status !== undefined && status !== "")
       .map(normalizeStatus);
+  }
+
+  function isPendingReviewStatus(status) {
+    const raw = String(status ?? "").trim().toLowerCase().replace(/[\s_-]+/g, " ");
+    return ["pending", "submitted", "pending approval", "under review", "in review", "for revision"]
+      .includes(raw) || normalizeStatus(raw) === "pending";
+  }
+
+  function parseScheduleDate(value) {
+    if (value instanceof Date) {
+      return Number.isNaN(value.getTime()) ? null : new Date(value.getTime());
+    }
+
+    if (value && typeof value.toDate === "function") {
+      const date = value.toDate();
+      return date instanceof Date && !Number.isNaN(date.getTime())
+        ? new Date(date.getTime())
+        : null;
+    }
+
+    if (typeof value === "number" && Number.isFinite(value)) {
+      const milliseconds = Math.abs(value) < 1e12 ? value * 1000 : value;
+      const date = new Date(milliseconds);
+      return Number.isNaN(date.getTime()) ? null : date;
+    }
+
+    if (value && typeof value === "object") {
+      const seconds = Number(value.seconds ?? value._seconds);
+      if (!Number.isFinite(seconds)) return null;
+      const nanoseconds = Number(value.nanoseconds ?? value._nanoseconds ?? 0);
+      const milliseconds = seconds * 1000 +
+        (Number.isFinite(nanoseconds) ? nanoseconds / 1e6 : 0);
+      const date = new Date(milliseconds);
+      return Number.isNaN(date.getTime()) ? null : date;
+    }
+
+    const text = String(value ?? "").trim();
+    if (!text) return null;
+    const dateOnly = /^(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?:$|[T\s])/.exec(text);
+    if (dateOnly) {
+      const date = new Date(Number(dateOnly[1]), Number(dateOnly[2]) - 1, Number(dateOnly[3]));
+      return date.getFullYear() === Number(dateOnly[1]) &&
+        date.getMonth() === Number(dateOnly[2]) - 1 &&
+        date.getDate() === Number(dateOnly[3])
+        ? date
+        : null;
+    }
+    if (/^\d{10,13}$/.test(text)) {
+      const numeric = Number(text);
+      const date = new Date(Math.abs(numeric) < 1e12 ? numeric * 1000 : numeric);
+      return Number.isNaN(date.getTime()) ? null : date;
+    }
+    const date = new Date(text);
+    return Number.isNaN(date.getTime()) ? null : date;
+  }
+
+  function parseScheduleTime(value) {
+    let date = null;
+    if (value instanceof Date || (value && typeof value.toDate === "function")) {
+      date = parseScheduleDate(value);
+    } else if (typeof value === "number" && Number.isFinite(value)) {
+      date = parseScheduleDate(value);
+    } else if (value && typeof value === "object") {
+      date = parseScheduleDate(value);
+    } else {
+      const text = String(value ?? "").trim();
+      const fullDateTime = /^\d{4}[-/]\d{1,2}[-/]\d{1,2}[T\s]/.test(text);
+      if (fullDateTime) {
+        const parsed = new Date(text);
+        date = Number.isNaN(parsed.getTime()) ? null : parsed;
+      }
+      if (!date) {
+        const match = /(\d{1,2})(?::(\d{1,2}))?(?::(\d{1,2}))?\s*(a\.?m\.?|p\.?m\.?)?/i.exec(text);
+        if (!match) return null;
+        let hours = Number(match[1]);
+        const minutes = Number(match[2] || 0);
+        const seconds = Number(match[3] || 0);
+        const meridiem = (match[4] || "").toLowerCase().replace(/\./g, "");
+        if (minutes > 59 || seconds > 59) return null;
+        if (meridiem) {
+          if (hours < 1 || hours > 12) return null;
+          hours = (hours % 12) + (meridiem === "pm" ? 12 : 0);
+        } else if (hours > 23) {
+          return null;
+        }
+        return { hours, minutes, seconds };
+      }
+    }
+    if (!date) return null;
+    return {
+      hours: date.getHours(),
+      minutes: date.getMinutes(),
+      seconds: date.getSeconds(),
+    };
+  }
+
+  function getEventBoundaryDateTimeMillis(event, boundary) {
+    try {
+      const schedule = event.schedule && typeof event.schedule === "object"
+        ? event.schedule
+        : {};
+      const isStart = boundary === "start";
+      const dateValues = isStart
+        ? [
+            event.startDate,
+            event.eventDate,
+            event.date,
+            event.dateISO,
+            event.dateStart,
+            schedule.startDate,
+            schedule.date,
+          ]
+        : [
+            event.endDate,
+            event.eventDate,
+            event.date,
+            event.dateISO,
+            event.dateEnd,
+            schedule.endDate,
+            schedule.date,
+          ];
+      let date = null;
+      for (const value of dateValues) {
+        if (value === null || value === undefined || value === "") continue;
+        try {
+          date = parseScheduleDate(value);
+        } catch (error) {
+          logMyEventsError(`Could not parse an event ${boundary} date candidate`, error, {
+            eventId: event.eventId || event.id || "unknown",
+          });
+        }
+        if (date) break;
+      }
+      if (!date) return null;
+
+      const times = isStart
+        ? [
+            event.startTime,
+            event.timeStart,
+            schedule.startTime,
+            schedule.timeStart,
+            schedule.start,
+          ]
+        : [
+            event.endTime,
+            event.timeEnd,
+            schedule.endTime,
+            schedule.timeEnd,
+            schedule.end,
+          ];
+      const availableTimes = times.filter((value) =>
+        value !== null && value !== undefined && value !== "",
+      );
+
+      if (!availableTimes.length) {
+        date.setHours(23, 59, 59, 0);
+      } else {
+        let time = null;
+        for (const value of availableTimes) {
+          try {
+            time = parseScheduleTime(value);
+          } catch (error) {
+            logMyEventsError(`Could not parse an event ${boundary} time candidate`, error, {
+              eventId: event.eventId || event.id || "unknown",
+            });
+          }
+          if (time) break;
+        }
+        if (!time) {
+          logMyEventsError(`Could not parse an event ${boundary} time`, new Error("Invalid time."), {
+            eventId: event.eventId || event.id || "unknown",
+            time: availableTimes[0],
+          });
+          return null;
+        }
+        date.setHours(time.hours, time.minutes, time.seconds, 0);
+      }
+
+      return Number.isNaN(date.getTime()) ? null : date.getTime();
+    } catch (error) {
+      logMyEventsError(`Could not parse an event ${boundary} date and time`, error, {
+        eventId: event?.eventId || event?.id || "unknown",
+      });
+      return null;
+    }
+  }
+
+  function getEventStartDateTimeMillis(event) {
+    return getEventBoundaryDateTimeMillis(event, "start");
+  }
+
+  function getEventEndDateTimeMillis(event) {
+    return getEventBoundaryDateTimeMillis(event, "end");
+  }
+
+  function hasPublishedEventMarker(event, statuses = getEventStatusValues(event)) {
+    return statuses.some((status) => ["published", "completed"].includes(status)) ||
+      event.isPublished === true ||
+      event.published === true;
+  }
+
+  function isEventExpired(event) {
+    try {
+      const statuses = getEventStatusValues(event);
+      if (statuses.includes("expired")) return true;
+
+      const hasPendingReviewStatus = statuses.some(isPendingReviewStatus);
+      const isFullyApprovedEvent = isFullyApproved(event);
+      const hasNonPendingStatus = statuses.some((status) =>
+        [
+          "approved",
+          "published",
+          "cancelled",
+          "rejected",
+          "disapproved",
+          "draft",
+          "completed",
+          "deleted",
+          "rescheduled",
+          "ongoing",
+          "active",
+          "live",
+        ]
+          .includes(status),
+      ) || [
+        event.approved,
+        event.isApproved,
+        event.published,
+        event.isPublished,
+        event.isLive,
+        event.deleted,
+        event.isDeleted,
+      ].some(hasTrueFlag) || isFullyApprovedEvent;
+
+      if (hasPendingReviewStatus && !hasNonPendingStatus) {
+        const eventStart = getEventStartDateTimeMillis(event);
+        if (eventStart !== null && Date.now() >= eventStart) return true;
+      }
+
+      const hasApprovedStatus = statuses.includes("approved") || isFullyApprovedEvent;
+      const hasConflictingStatus = statuses.some((status) =>
+        [
+          "published",
+          "cancelled",
+          "rejected",
+          "disapproved",
+          "draft",
+          "deleted",
+          "rescheduled",
+          "ongoing",
+          "active",
+          "live",
+        ]
+          .includes(status),
+      );
+      const isApprovedButUnpublished = hasApprovedStatus &&
+        (!hasPendingReviewStatus || isFullyApprovedEvent) &&
+        !hasConflictingStatus &&
+        !hasPublishedEventMarker(event, statuses) &&
+        event.isPublished !== true;
+      if (!isApprovedButUnpublished) return false;
+
+      const eventEnd = getEventEndDateTimeMillis(event);
+      return eventEnd !== null && Date.now() >= eventEnd;
+    } catch (error) {
+      logMyEventsError("Could not determine whether an event is expired", error, {
+        eventId: event?.eventId || event?.id || "unknown",
+      });
+      return false;
+    }
+  }
+
+  function isEventCompleted(event) {
+    try {
+      const statuses = getEventStatusValues(event);
+      const disallowedStatuses = [
+        "cancelled",
+        "rejected",
+        "disapproved",
+        "draft",
+        "pending",
+        "revision",
+        "expired",
+        "deleted",
+      ];
+      const hasDisallowedStatus = statuses.some((status) =>
+        disallowedStatuses.includes(status) || isPendingReviewStatus(status),
+      );
+      const hasDisallowedFlag = [
+        event.cancelled,
+        event.canceled,
+        event.deleted,
+        event.isDeleted,
+        event.isDraft,
+        event.draft,
+      ].some(hasTrueFlag);
+      if (hasDisallowedStatus || hasDisallowedFlag) return false;
+
+      const isApprovedWithoutPublishing = statuses.includes("approved") &&
+        !hasPublishedEventMarker(event, statuses);
+      if (isApprovedWithoutPublishing || !hasPublishedEventMarker(event, statuses)) {
+        return false;
+      }
+
+      const eventEnd = getEventEndDateTimeMillis(event);
+      return eventEnd !== null && Date.now() >= eventEnd;
+    } catch (error) {
+      logMyEventsError("Could not determine whether an event is completed", error, {
+        eventId: event?.eventId || event?.id || "unknown",
+      });
+      return false;
+    }
   }
 
   function buildFirestoreApproval(event) {
@@ -401,6 +724,7 @@ import { recordCalendarEventOverride } from "../calendarEventVisibility.mjs";
 
   function formatDisplayStatus(status) {
     const norm = normalizeStatus(status);
+    if (norm === "expired") return "Expired";
     if (norm === "pending") return "Pending";
     if (norm === "revision") return "Needs Revision";
     if (norm === "approved") return "Approved";
@@ -414,6 +738,7 @@ import { recordCalendarEventOverride } from "../calendarEventVisibility.mjs";
 
   function getStatusClass(status) {
     const norm = normalizeStatus(status);
+    if (norm === "expired") return "expired";
     if (norm === "pending") return "pending";
     if (norm === "revision") return "needs-revision";
     if (norm === "approved") return "approved";
@@ -425,8 +750,17 @@ import { recordCalendarEventOverride } from "../calendarEventVisibility.mjs";
   }
 
   function normalizeDateValue(value) {
-    if (value?.toDate) return value.toDate().toISOString();
-    if (value instanceof Date) return value.toISOString();
+    if (value?.toDate) {
+      try {
+        return value.toDate().toISOString();
+      } catch (error) {
+        logMyEventsError("Could not normalize a Firestore date value", error);
+        return "";
+      }
+    }
+    if (value instanceof Date) {
+      return Number.isNaN(value.getTime()) ? "" : value.toISOString();
+    }
     return value || "";
   }
 
@@ -553,16 +887,31 @@ import { recordCalendarEventOverride } from "../calendarEventVisibility.mjs";
   }
 
   function getEffectiveStatus(event) {
+    if (isEventExpired(event)) return "expired";
+    if (isEventCompleted(event)) return "completed";
+
     const firestoreStatuses = getEventStatusValues(event);
     const eventStatus = firestoreStatuses[0] || "";
-    if (eventStatus === "draft") return "draft";
+    if (firestoreStatuses.includes("draft") || hasTrueFlag(event.draft) || hasTrueFlag(event.isDraft)) {
+      return "draft";
+    }
+
+    const inactiveStatus = firestoreStatuses.find((status) =>
+      ["cancelled", "rejected", "disapproved", "deleted"].includes(status),
+    );
+    if (inactiveStatus) return inactiveStatus;
+
+    if (firestoreStatuses.some(isPendingReviewStatus)) return "pending";
 
     const approval = getApprovalForEvent(event);
 
-    const isPublished = ["published", "completed", "cancelled"].find((status) =>
+    const isPublished = ["published", "cancelled"].find((status) =>
       firestoreStatuses.includes(status),
     );
     if (isPublished) return isPublished;
+    if (firestoreStatuses.includes("completed") || hasPublishedEventMarker(event, firestoreStatuses)) {
+      return "published";
+    }
     if ([event.published, event.isPublished, event.isLive].some(hasTrueFlag)) {
       return "published";
     }
@@ -862,85 +1211,122 @@ import { recordCalendarEventOverride } from "../calendarEventVisibility.mjs";
     const currentDate = new Date(now);
     currentDate.setHours(0, 0, 0, 0);
 
-    const filteredEvents = organizerEvents.filter((event) => {
-      const searchableText = `${event.title || event.eventName || event.name || ""} ${event.location || event.venue || ""} ${event.category || ""}`.toLowerCase();
-      const eventDateValue = getEventDate(event);
-      const eventDate = eventDateValue
-        ? new Date(`${String(eventDateValue).substring(0, 10)}T00:00:00`)
-        : null;
-      const eventStatus = getEffectiveStatus(event);
-      const blockingFlags = [
-        event.pending,
-        event.isPending,
-        event.draft,
-        event.isDraft,
-        event.isRejected,
-        event.rejected,
-        event.revision,
-        event.isRevision,
-        event.revisionRequested,
-        event.needsRevision,
-        event.isCancelled,
-        event.cancelled,
-        event.canceled,
-        event.completed,
-        event.isCompleted,
-      ];
-      const hasIneligibleStatus = getEventStatusValues(event).some((status) =>
-        ["pending", "draft", "rejected", "revision", "cancelled", "completed"].includes(status),
-      ) || blockingFlags.some((value) =>
-        hasTrueFlag(value) ||
-        ["pending", "draft", "rejected", "revision", "cancelled", "completed"].includes(normalizeStatus(value)),
-      );
-      const hasExplicitApprovalStatus = getEventStatusValues(event).some((status) =>
-        ["approved", "published"].includes(status),
-      ) || [
-        event.approved,
-        event.isApproved,
-        event.published,
-        event.isPublished,
-        event.isLive,
-      ].some(hasTrueFlag);
-      const eligibleForUpcoming = !hasIneligibleStatus &&
-        (hasExplicitApprovalStatus ||
-          (isFullyApproved(event) && ["approved", "published"].includes(eventStatus)));
-      const eventStart = eventBoundaryMillis(event);
+    const filteredEvents = [];
+    organizerEvents.forEach((event) => {
+      try {
+        const searchableText = `${event.title || event.eventName || event.name || ""} ${event.location || event.venue || ""} ${event.category || ""}`.toLowerCase();
+        const eventDateValue = getEventDate(event);
+        const eventDate = eventDateValue
+          ? new Date(`${String(eventDateValue).substring(0, 10)}T00:00:00`)
+          : null;
+        const eventStatus = getEffectiveStatus(event);
+        const blockingFlags = [
+          event.pending,
+          event.isPending,
+          event.draft,
+          event.isDraft,
+          event.isRejected,
+          event.rejected,
+          event.revision,
+          event.isRevision,
+          event.revisionRequested,
+          event.needsRevision,
+          event.isCancelled,
+          event.cancelled,
+          event.canceled,
+          event.completed,
+          event.isCompleted,
+        ];
+        const hasIneligibleStatus = getEventStatusValues(event).some((status) =>
+          ["pending", "draft", "rejected", "revision", "cancelled", "completed"].includes(status),
+        ) || blockingFlags.some((value) =>
+          hasTrueFlag(value) ||
+          ["pending", "draft", "rejected", "revision", "cancelled", "completed"].includes(normalizeStatus(value)),
+        );
+        const hasExplicitApprovalStatus = getEventStatusValues(event).some((status) =>
+          ["approved", "published"].includes(status),
+        ) || [
+          event.approved,
+          event.isApproved,
+          event.published,
+          event.isPublished,
+          event.isLive,
+        ].some(hasTrueFlag);
+        const eligibleForUpcoming = !hasIneligibleStatus &&
+          (hasExplicitApprovalStatus ||
+            (isFullyApproved(event) && ["approved", "published"].includes(eventStatus)));
+        const eventStart = eventBoundaryMillis(event);
 
-      const matchesSearch = !query || searchableText.includes(query);
-      const validEventDate = eventDate && !Number.isNaN(eventDate.getTime());
-      const selectedRange = dateRangeBounds(selectedDate, currentDate);
-      const customRange = /^custom:(\d{4}-\d{2}-\d{2}):(\d{4}-\d{2}-\d{2})$/.exec(selectedDate);
-      const matchesDate =
-        selectedDate === "all" ||
-        (selectedDate === "upcoming" && eligibleForUpcoming && eventStart !== null && eventStart > now) ||
-        (validEventDate && selectedDate === "past" && eventDate < currentDate) ||
-        (validEventDate && selectedRange && eventDate >= selectedRange[0] && eventDate <= selectedRange[1]) ||
-        (validEventDate &&
-          customRange &&
-          eventDate >= new Date(`${customRange[1]}T00:00:00`) &&
-          eventDate <= new Date(`${customRange[2]}T00:00:00`));
+        const matchesSearch = !query || searchableText.includes(query);
+        const validEventDate = eventDate && !Number.isNaN(eventDate.getTime());
+        const selectedRange = dateRangeBounds(selectedDate, currentDate);
+        const customRange = /^custom:(\d{4}-\d{2}-\d{2}):(\d{4}-\d{2}-\d{2})$/.exec(selectedDate);
+        const matchesDate =
+          selectedDate === "all" ||
+          (selectedDate === "upcoming" && eligibleForUpcoming && eventStart !== null && eventStart > now) ||
+          (validEventDate && selectedDate === "past" && eventDate < currentDate) ||
+          (validEventDate && selectedRange && eventDate >= selectedRange[0] && eventDate <= selectedRange[1]) ||
+          (validEventDate &&
+            customRange &&
+            eventDate >= new Date(`${customRange[1]}T00:00:00`) &&
+            eventDate <= new Date(`${customRange[2]}T00:00:00`));
 
-      return matchesSearch && matchesDate;
+        if (matchesSearch && matchesDate) filteredEvents.push(event);
+      } catch (error) {
+        logMyEventsError("Could not filter an event", error, {
+          eventId: event?.eventId || event?.id || "unknown",
+        });
+      }
     });
 
-    if (selectedDate === "past") {
-      return filteredEvents.sort((first, second) => {
-        const firstStart = eventBoundaryMillis(first) ?? 0;
-        const secondStart = eventBoundaryMillis(second) ?? 0;
-        const firstEnd = eventBoundaryMillis(first, true) ?? firstStart;
-        const secondEnd = eventBoundaryMillis(second, true) ?? secondStart;
-        return secondEnd - firstEnd || secondStart - firstStart;
-      });
-    }
+    return filteredEvents.sort((first, second) => {
+      const firstIsDraft = [first.status, first.approvalStatus]
+        .some((status) => normalizeStatus(status) === "draft");
+      const secondIsDraft = [second.status, second.approvalStatus]
+        .some((status) => normalizeStatus(status) === "draft");
+      if (firstIsDraft !== secondIsDraft) return firstIsDraft ? -1 : 1;
+      return createdAtMillis(second) - createdAtMillis(first);
+    });
+  }
 
-    if (selectedDate === "upcoming") {
-      return filteredEvents.sort(
-        (first, second) =>
-          (eventBoundaryMillis(first) ?? 0) - (eventBoundaryMillis(second) ?? 0),
-      );
+  function createdAtMillis(event) {
+    for (const value of [event.createdAt, event.submittedAt, event.updatedAt]) {
+      try {
+        if (value == null || value === "") continue;
+        if (value instanceof Date && !Number.isNaN(value.getTime())) {
+          return value.getTime();
+        }
+        if (typeof value === "number" && Number.isFinite(value)) {
+          return Math.abs(value) < 100000000000 ? value * 1000 : value;
+        }
+        if (typeof value.toMillis === "function") {
+          const milliseconds = value.toMillis();
+          if (Number.isFinite(milliseconds)) return milliseconds;
+        }
+        if (typeof value.toDate === "function") {
+          const date = value.toDate();
+          if (date instanceof Date && !Number.isNaN(date.getTime())) {
+            return date.getTime();
+          }
+        }
+        const seconds = Number(value.seconds ?? value._seconds);
+        if (Number.isFinite(seconds)) {
+          const nanoseconds = Number(value.nanoseconds ?? value._nanoseconds ?? 0);
+          return seconds * 1000 + (Number.isFinite(nanoseconds) ? nanoseconds / 1000000 : 0);
+        }
+        const text = String(value).trim();
+        const numeric = /^\d+(?:\.\d+)?$/.test(text) ? Number(text) : NaN;
+        const milliseconds = Number.isFinite(numeric)
+          ? Math.abs(numeric) < 100000000000 ? numeric * 1000 : numeric
+          : Date.parse(text);
+        if (Number.isFinite(milliseconds)) return milliseconds;
+      } catch (error) {
+        logMyEventsError("Could not read event creation timestamp", error, {
+          eventId: event?.eventId || event?.id || "unknown",
+        });
+      }
     }
-
-    return filteredEvents;
+    return 0;
   }
 
   function renderStatistics(events) {
@@ -950,10 +1336,16 @@ import { recordCalendarEventOverride } from "../calendarEventVisibility.mjs";
     let needsRevision = 0;
 
     events.forEach((ev) => {
-      const st = normalizeStatus(getEffectiveStatus(ev));
-      if (st === "pending") pending++;
-      if (["approved", "published"].includes(st)) approved++;
-      if (st === "revision") needsRevision++;
+      try {
+        const st = normalizeStatus(getEffectiveStatus(ev));
+        if (st === "pending") pending++;
+        if (["approved", "published"].includes(st)) approved++;
+        if (st === "revision") needsRevision++;
+      } catch (error) {
+        logMyEventsError("Could not calculate event statistics", error, {
+          eventId: ev?.eventId || ev?.id || "unknown",
+        });
+      }
     });
 
     const totalEl = document.getElementById("totalEventsCount");
@@ -1055,21 +1447,24 @@ import { recordCalendarEventOverride } from "../calendarEventVisibility.mjs";
 
   function getAvailableActions(event) {
     const status = normalizeStatus(getEffectiveStatus(event));
+    if (status === "expired") {
+      return [{ type: "resubmit", label: "Resubmit" }];
+    }
     const actions = [{ type: "view", label: "View tracker" }];
 
-    if (isFullyApproved(event)) {
+    if (status === "approved" || isFullyApproved(event)) {
       actions.push({ type: "approval-receipt", label: "View Approval Receipt" });
     }
 
-    if (status === "approved" && isFullyApproved(event)) {
+    if (status === "approved") {
       actions.push({ type: "publish", label: "Publish" });
-    } else if (status === "published" || status === "completed") {
+    } else if (status === "published") {
       actions.push({
         type: "scan",
         label: "Scan attendance",
         href: getScanAttendanceHref(event),
       });
-    } else if (status === "rejected") {
+    } else if (["rejected", "revision"].includes(status)) {
       actions.push({ type: "resubmit", label: "Resubmit" });
     }
 
@@ -1078,7 +1473,8 @@ import { recordCalendarEventOverride } from "../calendarEventVisibility.mjs";
 
   function getScanAttendanceHref(event) {
     const eventId = String(event.id || event.eventId || "");
-    return `EventOrganizerScanAttendance.html?${new URLSearchParams({ eventId }).toString()}`;
+    const params = new URLSearchParams({ eventId });
+    return `EventOrganizerScanAttendance.html?${params.toString()}`;
   }
 
   function getActionMarkup(event, actions) {
@@ -1121,7 +1517,7 @@ import { recordCalendarEventOverride } from "../calendarEventVisibility.mjs";
       return;
     }
 
-    const loadingEvents = !firestoreEventsLoaded;
+    const loadingEvents = !firestoreEventsLoaded && organizerEvents.length === 0;
     if (loadingEvents && !loadErrorOccurred) {
       if (eventTableBody) {
         eventTableBody.innerHTML = `
@@ -1132,7 +1528,7 @@ import { recordCalendarEventOverride } from "../calendarEventVisibility.mjs";
       return;
     }
 
-    if (loadErrorOccurred) {
+    if (loadErrorOccurred && organizerEvents.length === 0) {
       if (eventTableBody) {
         eventTableBody.innerHTML = `
           <tr>
@@ -1173,33 +1569,24 @@ import { recordCalendarEventOverride } from "../calendarEventVisibility.mjs";
   function renderEvents() {
     const allEvents = organizerEvents;
     const filtered = getFilteredEvents();
+    const rows = [];
 
     renderStatistics(allEvents);
-    if (eventResultsCount) {
-      eventResultsCount.textContent = `Showing ${filtered.length} of ${allEvents.length} events`;
-    }
+    filtered.forEach((event) => {
+      try {
+        const eventId = escapeHtml(event.eventId || event.id);
+        const effStatus = getEffectiveStatus(event);
+        const statusDisplay = formatDisplayStatus(effStatus);
+        const statusClass = getStatusClass(effStatus);
+        const eventDate = getEventDate(event);
+        const schedule = getScheduleDisplay(event);
+        const category = event.category || "Academic & Learning";
+        const actions = getAvailableActions(event);
+        console.log({ id: eventId, displayStatus: statusDisplay, actions });
 
-    if (!filtered.length) {
-      renderEmptyState();
-      return;
-    }
-
-    if (eventTableBody) {
-      eventTableBody.innerHTML = filtered
-        .map((event) => {
-          const eventId = escapeHtml(event.eventId || event.id);
-          const effStatus = getEffectiveStatus(event);
-          const statusDisplay = formatDisplayStatus(effStatus);
-          const statusClass = getStatusClass(effStatus);
-          const eventDate = getEventDate(event);
-          const schedule = getScheduleDisplay(event);
-          const category = event.category || "Academic & Learning";
-          const actions = getAvailableActions(event);
-          console.log({ id: eventId, displayStatus: statusDisplay, actions });
-
-          const isDraft = [event.status, event.approvalStatus]
-            .some((status) => normalizeStatus(status) === "draft");
-          return `
+        const isDraft = [event.status, event.approvalStatus]
+          .some((status) => normalizeStatus(status) === "draft");
+        rows.push(`
             <tr data-event-id="${eventId}" data-draft="${String(isDraft)}"${new URLSearchParams(location.search).get("new") === String(eventId) ? ' class="new-event-highlight"' : ""}>
               <td data-label="Event">
                 <strong>${escapeHtml(event.title || event.eventName || event.name || "Untitled Event")}</strong>
@@ -1217,10 +1604,23 @@ import { recordCalendarEventOverride } from "../calendarEventVisibility.mjs";
                 </span>
               </td>
               <td data-label="Actions">${getActionMarkup(event, actions)}</td>
-            </tr>`;
-        })
-        .join("");
+            </tr>`);
+      } catch (error) {
+        logMyEventsError("Could not render an event row", error, {
+          eventId: event?.eventId || event?.id || "unknown",
+        });
+      }
+    });
+
+    if (eventResultsCount) {
+      eventResultsCount.textContent = `Showing ${rows.length} of ${allEvents.length} events`;
     }
+
+    if (!rows.length) {
+      renderEmptyState();
+      return;
+    }
+    if (eventTableBody) eventTableBody.innerHTML = rows.join("");
   }
 
   /* --------------------------------------------------------------------------
@@ -1266,13 +1666,242 @@ import { recordCalendarEventOverride } from "../calendarEventVisibility.mjs";
     }
   }
 
+  function getReviewOutcome(value) {
+    const raw = String(value ?? "").trim().toLowerCase().replace(/[\s_-]+/g, " ");
+    if (/reject|disapprov/.test(raw)) {
+      return {
+        kind: "rejected",
+        verb: /disapprov/.test(raw) ? "Disapproved" : "Rejected",
+      };
+    }
+    if (/revision|changes requested|request changes|revise/.test(raw)) {
+      return { kind: "revision", verb: "Changes requested" };
+    }
+    return null;
+  }
+
+  function getReviewText(value, visited = new Set()) {
+    if (typeof value === "string" || typeof value === "number") {
+      return String(value).trim();
+    }
+    if (!value || typeof value !== "object" || visited.has(value)) return "";
+    visited.add(value);
+    if (Array.isArray(value)) {
+      return value.map((entry) => getReviewText(entry, visited)).filter(Boolean).join("\n");
+    }
+    for (const key of [
+      "text", "message", "value", "reason", "note", "remarks", "comment",
+      "feedback", "name", "displayName", "fullName", "label", "email", "uid",
+    ]) {
+      const text = getReviewText(value[key], visited);
+      if (text) return text;
+    }
+    return "";
+  }
+
+  function getReviewFeedback(event, approval, membersList, effectiveStatus) {
+    try {
+      const specificReasonFields = [
+        "rejectionReason", "rejection_reason", "disapprovalReason", "disapproval_reason",
+        "rejectReason", "reject_reason", "disapproveReason", "disapprove_reason",
+        "statusReason", "status_reason", "reviewReason", "review_reason",
+        "decisionReason", "decision_reason", "rejectionComments", "rejection_comments",
+        "rejectionRemark", "rejectionRemarks", "rejection_remarks", "reasonForRejection",
+        "disapprovalNotes", "disapproval_notes", "disapprovalRemark", "disapprovalRemarks",
+        "reviewerNote", "reviewer_note", "reviewerRemarks", "reviewer_remarks",
+        "reviewerComments", "reviewer_comments", "reviewRemarks", "review_remarks",
+        "reviewNotes", "review_notes", "reviewComments", "review_comments",
+        "reviewNote", "review_note", "approvalNote", "approval_note", "approvalRemarks",
+        "approval_remarks", "approverRemarks", "approver_remarks", "decisionNotes",
+        "decision_notes", "adminNote", "admin_note", "adminRemarks", "admin_remarks",
+        "adminComment", "admin_comment", "adminFeedback", "admin_feedback",
+      ];
+      const noteFields = [
+        "reason", "remarks", "adminRemarks", "feedback", "comment", "comments",
+        "notes", "note", "reviewNote", "review_note", "reviewRemarks", "review_remarks",
+        "reviewerRemarks", "reviewer_remarks", "reviewerComments", "reviewer_comments",
+        "approverRemarks", "approver_remarks", "decisionNotes", "decision_notes",
+      ];
+      const statusFields = [
+        "status", "eventStatus", "event_status", "approvalStatus", "approval_status",
+        "adminApprovalStatus", "reviewStatus", "review_status", "decision", "action",
+        "approvalDecision", "approval_decision", "reviewDecision", "review_decision",
+        "moderationStatus", "moderation_status", "outcome", "result", "state",
+      ];
+      const queue = [{ value: event, isRoot: true }];
+      if (approval && approval !== event) queue.push({ value: approval, isRoot: false });
+      const visited = new Set();
+      const records = [];
+
+      while (queue.length) {
+        const { value, isRoot } = queue.shift();
+        if (!value || typeof value !== "object" || visited.has(value)) continue;
+        visited.add(value);
+
+        const outcomeValues = statusFields
+          .map((field) => getReviewOutcome(value[field]))
+          .filter(Boolean);
+        const recordOutcome = outcomeValues.find((item) => item.kind === "rejected") ||
+          outcomeValues.find((item) => item.kind === "revision") ||
+          null;
+        const specificReason = specificReasonFields
+          .map((field) => getReviewText(value[field]))
+          .find(Boolean) || "";
+        const note = noteFields.map((field) => getReviewText(value[field])).find(Boolean) || "";
+        const stageValue = [
+          value.stageLabel, value.stageName, value.stage, value.stageKey,
+          value.stageId, value.stage_label, value.stage_name, value.stage_key,
+          value.stage_id, value.approvalStage, value.approval_stage,
+        ].map((item) => getReviewText(item)).find(Boolean) || "";
+        const reviewer = [
+          value.rejectedByName, value.reviewedByName, value.decidedByName,
+          value.rejected_by_name, value.reviewed_by_name, value.decided_by_name,
+          value.reviewerName, value.reviewer_name, value.actorName, value.actor_name,
+          value.byName, value.by_name, value.rejectedBy, value.rejected_by,
+          value.reviewedBy, value.reviewed_by, value.decidedBy, value.decided_by,
+          value.reviewer, value.actor, value.by,
+        ].map((item) => getReviewText(item)).find(Boolean) || "";
+        const stepValue = [
+          value.step, value.stepNumber, value.step_number, value.stageNumber,
+          value.stage_number, value.approvalStep, value.approval_step,
+          value.approvalCurrentStep, value.currentStep,
+        ].map((item) => getReviewText(item)).find(Boolean) || "";
+
+        records.push({
+          isRoot,
+          outcome: recordOutcome,
+          reason: specificReason || note,
+          hasSpecificReason: Boolean(specificReason),
+          stageValue,
+          reviewer,
+          stepValue,
+          order: records.length,
+        });
+
+        for (const [key, nested] of Object.entries(value)) {
+          if (["members", "files"].includes(key)) continue;
+          if (!/approval|review|decision|moderation|stage|history|step/i.test(key)) continue;
+          const nestedValues = Array.isArray(nested) ? nested : [nested];
+          nestedValues.forEach((item) => {
+            if (item && typeof item === "object") {
+              queue.push({ value: item, isRoot: false });
+            }
+          });
+        }
+      }
+
+      const directStatuses = [
+        effectiveStatus,
+        event.status,
+        event.approvalStatus,
+        event.approval_status,
+        event.adminApprovalStatus,
+        event.reviewStatus,
+        event.review_status,
+      ].map((value) => getReviewOutcome(value)).filter(Boolean);
+      let outcome = directStatuses.find((item) => item.kind === "rejected") ||
+        directStatuses.find((item) => item.kind === "revision") ||
+        null;
+
+      const finalStatuses = [
+        effectiveStatus,
+        event.status,
+        event.approvalStatus,
+        event.approval_status,
+      ].map((value) => normalizeStatus(value));
+      const alreadyResolved = finalStatuses.some((status) =>
+        ["approved", "published", "completed", "cancelled", "draft", "expired"].includes(status),
+      );
+      if (!outcome && !alreadyResolved) {
+        const recordOutcomes = records.map((record) => record.outcome).filter(Boolean).reverse();
+        outcome = recordOutcomes.find((item) => item.kind === "rejected") ||
+          recordOutcomes.find((item) => item.kind === "revision") ||
+          null;
+      }
+      if (!outcome) return null;
+
+      const matchingRecords = records.filter((record) =>
+        record.outcome?.kind === outcome.kind ||
+        (!record.outcome && (record.reason || record.stageValue || record.reviewer)),
+      );
+      const byRelevance = (first, second) =>
+        Number(second.outcome?.kind === outcome.kind) - Number(first.outcome?.kind === outcome.kind) ||
+        Number(Boolean(second.stageValue || second.reviewer)) -
+          Number(Boolean(first.stageValue || first.reviewer)) ||
+        Number(second.hasSpecificReason) - Number(first.hasSpecificReason) ||
+        second.order - first.order;
+      const reasonRecord = matchingRecords.filter((record) => record.reason).sort(byRelevance)[0];
+      const contextRecord = matchingRecords
+        .filter((record) => record.stageValue || record.reviewer || record.stepValue)
+        .sort(byRelevance)[0] || reasonRecord || matchingRecords.sort(byRelevance)[0];
+      const normalizeStageValue = (value) =>
+        String(value ?? "").toLowerCase().replace(/[^a-z0-9]/g, "");
+      const stageToken = normalizeStageValue(contextRecord?.stageValue);
+      const stepFromStage = /^step(\d+)$/.exec(stageToken)?.[1] ||
+        (/^\d+$/.test(stageToken) ? stageToken : "");
+      const stepNumber = Number(contextRecord?.stepValue || stepFromStage);
+      const member = membersList.find((item) => {
+        const stageMatches = stageToken && [
+          item.key,
+          item.label,
+          item.name,
+        ].some((value) => normalizeStageValue(value) === stageToken);
+        return stageMatches ||
+          (Number.isFinite(stepNumber) && stepNumber > 0 && Number(item.step) === stepNumber);
+      }) || null;
+      const stageLabel = member?.label || contextRecord?.stageValue || "";
+      const step = member?.step || (Number.isFinite(stepNumber) && stepNumber > 0 ? stepNumber : "");
+      const approver = contextRecord?.reviewer || "";
+      const context = stageLabel
+        ? `${outcome.verb} at ${step ? `Step ${step} · ` : ""}${stageLabel}${approver ? ` · ${approver}` : ""}`
+        : approver
+          ? `${outcome.verb} by ${approver}`
+          : "";
+
+      return {
+        kind: outcome.kind,
+        title: outcome.kind === "rejected"
+          ? "Rejection / Disapproval Reason"
+          : "Reviewer Feedback / Reason",
+        context,
+        reason: reasonRecord?.reason || "No specific reason provided by the reviewer.",
+        member,
+      };
+    } catch (error) {
+      logMyEventsError("Could not read approval rejection or revision feedback", error, {
+        eventId: event?.eventId || event?.id || "unknown",
+      });
+      return null;
+    }
+  }
+
   function renderTrackerContent(event, approval) {
     const members = approval.members || {};
-    const membersList = Object.values(members).sort((a, b) => (a.step || 0) - (b.step || 0));
+    const membersList = Object.values(members)
+      .filter((member) => member && typeof member === "object")
+      .map((member) => ({ ...member }))
+      .sort((a, b) => (a.step || 0) - (b.step || 0));
     const files = approval.files || {};
     const history = Array.isArray(approval.history) ? approval.history : Object.values(approval.history || {});
     const effStatus = normalizeStatus(getEffectiveStatus(event));
     const submittedAt = resolveApprovalSubmittedAt(event, approval);
+    const reviewFeedback = getReviewFeedback(event, approval, membersList, effStatus);
+    if (reviewFeedback) {
+      const outcomeMember = reviewFeedback.member ||
+        membersList.find((member) => ["review", "rev"].includes(member.status)) ||
+        membersList.find((member) => member.status === "wait");
+      if (outcomeMember) {
+        outcomeMember.status = reviewFeedback.kind === "rejected" ? "rej" : "rev";
+        if (reviewFeedback.reason !== "No specific reason provided by the reviewer.") {
+          outcomeMember.note = reviewFeedback.reason;
+        }
+        membersList.forEach((member) => {
+          if (member !== outcomeMember && ["review", "rev"].includes(member.status)) {
+            member.status = "wait";
+          }
+        });
+      }
+    }
 
     // 1. Horizontal Timeline Track
     let hasEncounteredReview = false;
@@ -1443,13 +2072,25 @@ import { recordCalendarEventOverride } from "../calendarEventVisibility.mjs";
     }
 
     if (trackerNextLine) {
-      if (nextMember) {
+      if (reviewFeedback) {
+        trackerNextLine.hidden = false;
+        trackerNextLine.classList.add("tracker-rejection-callout");
+        trackerNextLine.innerHTML = `
+          <strong class="tracker-rejection-title">${escapeHtml(reviewFeedback.title)}</strong>
+          ${reviewFeedback.context
+            ? `<span class="tracker-rejection-context">${escapeHtml(reviewFeedback.context)}</span>`
+            : ""}
+          <p class="tracker-rejection-reason">${escapeHtml(reviewFeedback.reason)}</p>`;
+      } else if (nextMember) {
+        trackerNextLine.classList.remove("tracker-rejection-callout");
         trackerNextLine.hidden = false;
         trackerNextLine.textContent = `Next: ${nextMember.label}`;
       } else if (allFinished) {
+        trackerNextLine.classList.remove("tracker-rejection-callout");
         trackerNextLine.hidden = false;
         trackerNextLine.textContent = "All approvers have signed off. The event is ready to publish!";
       } else {
+        trackerNextLine.classList.remove("tracker-rejection-callout");
         trackerNextLine.hidden = true;
       }
     }
@@ -1509,7 +2150,8 @@ import { recordCalendarEventOverride } from "../calendarEventVisibility.mjs";
     }
 
     if (btnTrackerResubmit) {
-      const isRevisionState = ["revision", "rejected"].includes(effStatus) || anyChangesRequested;
+      const isRevisionState = ["revision", "rejected", "expired"].includes(effStatus) ||
+        anyChangesRequested || Boolean(reviewFeedback);
       btnTrackerResubmit.disabled = !isRevisionState || hasUnreplacedFiles;
       if (hasUnreplacedFiles) {
         btnTrackerResubmit.title = "Please replace every requested document before resubmitting.";
@@ -1529,21 +2171,28 @@ import { recordCalendarEventOverride } from "../calendarEventVisibility.mjs";
     }
 
     const isDraft = normalizeStatus(event.status) === "draft";
-    const isPublished = ["published", "completed"].includes(effStatus);
+    const isExpired = effStatus === "expired";
+    const isPublished = effStatus === "published";
     const isCancelled = effStatus === "cancelled";
-    const canDelete = !getEventStatusValues(event).some((value) =>
+    const isReviewOutcome = Boolean(reviewFeedback);
+    const canDelete = isExpired || isReviewOutcome || (!getEventStatusValues(event).some((value) =>
       ["pending", "published"].includes(value),
-    ) && !["pending", "published"].includes(effStatus);
+    ) && !["pending", "published"].includes(effStatus));
     if (btnTrackerEdit) {
-      btnTrackerEdit.hidden = !isDraft;
+      btnTrackerEdit.hidden = !isDraft || isExpired || isReviewOutcome;
       btnTrackerEdit.textContent = "Continue editing";
     }
     if (btnTrackerDelete) btnTrackerDelete.hidden = !canDelete;
     if (btnTrackerScan) {
-      btnTrackerScan.hidden = !isPublished;
+      btnTrackerScan.hidden = !isPublished || isReviewOutcome;
       btnTrackerScan.href = getScanAttendanceHref(event);
+      btnTrackerScan.textContent = "Scan attendance";
     }
-    if (btnTrackerCancel) btnTrackerCancel.hidden = isPublished || isCancelled;
+    if (btnTrackerRemind) btnTrackerRemind.hidden = isExpired || isReviewOutcome;
+    if (btnTrackerPublish) btnTrackerPublish.hidden = isExpired || isReviewOutcome;
+    if (btnTrackerCancel) {
+      btnTrackerCancel.hidden = isPublished || isCancelled || isExpired || isReviewOutcome;
+    }
   }
 
   /* --------------------------------------------------------------------------
@@ -2289,7 +2938,8 @@ import { recordCalendarEventOverride } from "../calendarEventVisibility.mjs";
       if (!btn) {
         if (e.target.closest("a")) return;
         const row = e.target.closest("tr[data-event-id]");
-        if (row) {
+        const event = row ? findOrganizerEvent(row.dataset.eventId) : null;
+        if (row && (!event || getEffectiveStatus(event) !== "completed")) {
           openApprovalTracker(row.dataset.eventId);
         }
         return;
@@ -2446,19 +3096,40 @@ import { recordCalendarEventOverride } from "../calendarEventVisibility.mjs";
   function subscribeEventApprovals(eventId) {
     if (activeApprovalListeners.has(eventId) || !realtimeDatabaseConfigured) return;
 
-    const approvalRef = ref(rtdb, `approvals/${eventId}`);
-    onValue(approvalRef, (snapshot) => {
-      if (snapshot.exists()) {
-        const data = snapshot.val();
-        approvalsMap.set(eventId, data);
-        renderEvents();
-        if (activeTrackingEventId === eventId) {
-          const event = organizerEvents.find((e) => String(e.eventId || e.id) === String(eventId));
-          if (event) renderTrackerContent(event, getHistoryBasedApproval(event));
-        }
-      }
-    });
-    activeApprovalListeners.set(eventId, approvalRef);
+    try {
+      const approvalRef = ref(rtdb, `approvals/${eventId}`);
+      onValue(
+        approvalRef,
+        (snapshot) => {
+          try {
+            if (snapshot.exists()) {
+              const data = snapshot.val();
+              approvalsMap.set(eventId, data);
+              renderEvents();
+              if (activeTrackingEventId === eventId) {
+                const event = organizerEvents.find((e) => String(e.eventId || e.id) === String(eventId));
+                if (event) renderTrackerContent(event, getHistoryBasedApproval(event));
+              }
+            }
+          } catch (error) {
+            logMyEventsError("Could not process event approval updates", error, {
+              eventId,
+              source: "realtime-database",
+            });
+          }
+        },
+        (error) => logMyEventsError("Could not load event approval updates", error, {
+          eventId,
+          source: "realtime-database",
+        }),
+      );
+      activeApprovalListeners.set(eventId, approvalRef);
+    } catch (error) {
+      logMyEventsError("Could not subscribe to event approval updates", error, {
+        eventId,
+        source: "realtime-database",
+      });
+    }
   }
 
   function getDashboardOwnedEvents() {
@@ -2467,11 +3138,15 @@ import { recordCalendarEventOverride } from "../calendarEventVisibility.mjs";
       const storedEvents = localStorage.getItem("recovibeOrganizerEvents");
       events = storedEvents ? JSON.parse(storedEvents) : null;
     } catch (error) {
-      console.error("Unable to read organizer event list:", error);
+      logMyEventsError("Unable to read organizer event list", error);
     }
 
     if (!Array.isArray(events) && typeof window.getOrganizerEvents === "function") {
-      events = window.getOrganizerEvents();
+      try {
+        events = window.getOrganizerEvents();
+      } catch (error) {
+        logMyEventsError("Unable to load organizer events from the local data helper", error);
+      }
     }
     if (!Array.isArray(events)) {
       console.error("Organizer event list must be an array.");
@@ -2483,22 +3158,22 @@ import { recordCalendarEventOverride } from "../calendarEventVisibility.mjs";
       return [];
     }
 
-    return events
-      .filter(
-        (event) =>
-          event &&
-          [
+    const ownedEvents = [];
+    events.forEach((event) => {
+      try {
+        if (
+          !event ||
+          ![
             event.organizerId,
             event.organizerUid,
             event.createdBy,
             event.createdByUid,
             event.authorId,
             event.uid,
-          ].some((owner) => isCurrentOwner(owner, ownerIdentifiers)),
-      )
-      .map((event) => {
+          ].some((owner) => isCurrentOwner(owner, ownerIdentifiers))
+        ) return;
         const eventId = String(event.eventId || event.id || "");
-        return {
+        ownedEvents.push({
           ...event,
           id: event.id || eventId,
           eventId: event.eventId || eventId,
@@ -2506,8 +3181,15 @@ import { recordCalendarEventOverride } from "../calendarEventVisibility.mjs";
           eventName:
             event.eventName || event.title || event.name || "Untitled Event",
           dateISO: getEventDate(event),
-        };
-      });
+        });
+      } catch (error) {
+        logMyEventsError("Could not normalize an organizer event", error, {
+          eventId: event?.eventId || event?.id || "unknown",
+          source: "local",
+        });
+      }
+    });
+    return ownedEvents;
   }
 
   function getCurrentOwnerIdentifiers(currentUserId = auth.currentUser?.uid) {
@@ -2575,6 +3257,11 @@ import { recordCalendarEventOverride } from "../calendarEventVisibility.mjs";
   function subscribeFirestoreEvents(userId = organizerId || auth.currentUser?.uid) {
     const currentUserId = userId || auth.currentUser?.uid;
     if (!db || !currentUserId) {
+      logMyEventsError(
+        "Cannot load Firestore event submissions",
+        new Error(!db ? "Firestore is not configured." : "The organizer UID is unavailable."),
+        { userId: currentUserId || "unknown" },
+      );
       loadErrorOccurred = true;
       firestoreEventsLoaded = true;
       renderOwnedEvents();
@@ -2597,6 +3284,7 @@ import { recordCalendarEventOverride } from "../calendarEventVisibility.mjs";
       });
       const events = new Map();
       eventSnapshots.forEach((eventSnapshot, eventId) => {
+        try {
         const eventData = eventSnapshot.data();
         const isOwnedByCurrentUser = ownerFields.some((field) => {
           const val = eventData[field];
@@ -2608,9 +3296,7 @@ import { recordCalendarEventOverride } from "../calendarEventVisibility.mjs";
           );
           return;
         }
-        const createdAt = eventData.createdAt?.toDate
-          ? eventData.createdAt.toDate().toISOString()
-          : eventData.createdAt || "";
+        const createdAt = normalizeDateValue(eventData.createdAt);
         const dateISO = normalizeDateValue(
           eventData.eventDate ||
             eventData.dateISO ||
@@ -2686,16 +3372,34 @@ import { recordCalendarEventOverride } from "../calendarEventVisibility.mjs";
           description: eventData.eventDescription || eventData.description || "",
           firestoreSubmission: true,
           createdAt,
-          updatedAt: eventData.updatedAt?.toDate
-            ? eventData.updatedAt.toDate().toISOString()
-            : eventData.updatedAt || "",
+          updatedAt: normalizeDateValue(eventData.updatedAt),
           approvalStatus,
           status: eventData.status || approvalStatus || "pending",
         };
         events.set(eventId, event);
-        firestoreApprovalsById.set(eventId, buildFirestoreApproval(event));
+        try {
+          firestoreApprovalsById.set(eventId, buildFirestoreApproval(event));
+        } catch (error) {
+          logMyEventsError("Could not build approval details for an event", error, {
+            eventId,
+            source: "firestore",
+          });
+        }
         if (activeTrackingEventId === eventId) {
-          renderTrackerContent(event, getHistoryBasedApproval(event));
+          try {
+            renderTrackerContent(event, getHistoryBasedApproval(event));
+          } catch (error) {
+            logMyEventsError("Could not render event approval details", error, {
+              eventId,
+              source: "firestore",
+            });
+          }
+        }
+        } catch (error) {
+          logMyEventsError("Could not process an event document", error, {
+            eventId,
+            source: "firestore",
+          });
         }
       });
 
@@ -2713,36 +3417,52 @@ import { recordCalendarEventOverride } from "../calendarEventVisibility.mjs";
       firestoreEventsLoaded = true;
       renderOwnedEvents();
     };
-    const subscribeToOwnedEvents = (field) => {
-      const eventsQuery = query(
-        collection(firestoreDb, "events"),
-        where(field, "==", currentUserId),
-      );
-      const unsubscribe = onSnapshot(
-        eventsQuery,
-        (snapshot) => {
-          console.log(
-            `[My Events] Firestore query (${field} == ${currentUserId}) returned ${snapshot.size} doc(s)`,
-          );
-          snapshotsBySource.set(field, new Map(
-            snapshot.docs.map((eventSnapshot) => [eventSnapshot.id, eventSnapshot]),
-          ));
-          successfulSources.add(field);
-          processSnapshots();
-        },
-        (error) => {
-          console.error(`Couldn't load Firestore events by ${field}:`, error);
-          failedSources.add(field);
-          if (successfulSources.size === 0 && failedSources.size === ownerFields.length) {
-            firestoreEventsLoaded = true;
-            loadErrorOccurred = true;
-            renderOwnedEvents();
-          }
-        },
-      );
-      firestoreEventUnsubscribers.push(unsubscribe);
+    const handleSourceFailure = (field, error) => {
+      logMyEventsError(`Firestore event query failed for ${field}`, error, {
+        field,
+        userId: currentUserId,
+      });
+      failedSources.add(field);
+      if (successfulSources.size === 0 && failedSources.size === ownerFields.length) {
+        firestoreEventsLoaded = true;
+        loadErrorOccurred = true;
+      }
+      renderOwnedEvents();
     };
-    ownerFields.forEach(subscribeToOwnedEvents);
+    ownerFields.forEach((field) => {
+      try {
+        const eventsQuery = query(
+          collection(firestoreDb, "events"),
+          where(field, "==", currentUserId),
+        );
+        const unsubscribe = onSnapshot(
+          eventsQuery,
+          (snapshot) => {
+            try {
+              console.log(
+                `[My Events] Firestore query (${field} == ${currentUserId}) returned ${snapshot.size} doc(s)`,
+              );
+              snapshotsBySource.set(field, new Map(
+                snapshot.docs.map((eventSnapshot) => [eventSnapshot.id, eventSnapshot]),
+              ));
+              successfulSources.add(field);
+              processSnapshots();
+            } catch (error) {
+              logMyEventsError(`Could not process Firestore query results for ${field}`, error, {
+                field,
+                userId: currentUserId,
+              });
+              firestoreEventsLoaded = true;
+              renderOwnedEvents();
+            }
+          },
+          (error) => handleSourceFailure(field, error),
+        );
+        firestoreEventUnsubscribers.push(unsubscribe);
+      } catch (error) {
+        handleSourceFailure(field, error);
+      }
+    });
   }
 
   function cleanupListeners() {
@@ -2795,96 +3515,150 @@ import { recordCalendarEventOverride } from "../calendarEventVisibility.mjs";
       return;
     }
 
-    activeIndexListenerRef = ref(rtdb, `organizerEvents/${uid}`);
-    activeEventsListenerRef = activeIndexListenerRef;
-    onValue(
-      activeEventsListenerRef,
-      (snapshot) => {
-        indexLoaded = true;
-        const ids = new Set(Object.keys(snapshot.val() || {}));
-        [...activeEventListeners.keys()].forEach((id) => {
-          if (!ids.has(id)) {
-            off(activeEventListeners.get(id));
-            activeEventListeners.delete(id);
-            eventDataById.delete(id);
-            approvalsMap.delete(id);
-          }
-        });
-        ids.forEach((id) => {
-          if (activeEventListeners.has(id)) return;
-          const eventRef = ref(rtdb, `events/${id}`);
-          onValue(
-            eventRef,
-            (eventSnapshot) => {
-              const event = eventSnapshot.val();
-              // Defense in depth: drop if event.organizerUid is not the signed-in uid
-              if (!event || event.organizerUid !== uid) {
-                eventDataById.delete(id);
+    try {
+      activeIndexListenerRef = ref(rtdb, `organizerEvents/${uid}`);
+      activeEventsListenerRef = activeIndexListenerRef;
+      onValue(
+        activeEventsListenerRef,
+        (snapshot) => {
+          indexLoaded = true;
+          try {
+            const ids = new Set(Object.keys(snapshot.val() || {}));
+            [...activeEventListeners.keys()].forEach((id) => {
+              if (!ids.has(id)) {
+                off(activeEventListeners.get(id));
                 activeEventListeners.delete(id);
-                off(eventRef);
-                renderOwnedEvents();
-                return;
+                eventDataById.delete(id);
+                approvalsMap.delete(id);
               }
-              eventDataById.set(id, {
-                ...event,
-                id,
-                eventId: id,
-                title: event.title || event.eventName || event.name || "Untitled Event",
-                eventName: event.eventName || event.title || event.name || "Untitled Event",
-                dateISO: getEventDate(event),
-              });
-              subscribeEventApprovals(id);
-              renderOwnedEvents();
-            },
-            (error) => {
-              console.error("Couldn't load an owned event:", error);
-              renderOwnedEvents();
-            },
-          );
-          activeEventListeners.set(id, eventRef);
-        });
-        renderOwnedEvents();
-      },
-      (error) => {
-        console.error("Couldn't load your event index:", error);
-        indexLoaded = true;
-        renderOwnedEvents();
-      },
-    );
+            });
+            ids.forEach((id) => {
+              if (activeEventListeners.has(id)) return;
+              try {
+                const eventRef = ref(rtdb, `events/${id}`);
+                onValue(
+                  eventRef,
+                  (eventSnapshot) => {
+                    try {
+                      const event = eventSnapshot.val();
+                      if (!event || event.organizerUid !== uid) {
+                        eventDataById.delete(id);
+                        activeEventListeners.delete(id);
+                        off(eventRef);
+                        renderOwnedEvents();
+                        return;
+                      }
+                      eventDataById.set(id, {
+                        ...event,
+                        id,
+                        eventId: id,
+                        title: event.title || event.eventName || event.name || "Untitled Event",
+                        eventName: event.eventName || event.title || event.name || "Untitled Event",
+                        dateISO: getEventDate(event),
+                      });
+                      subscribeEventApprovals(id);
+                      renderOwnedEvents();
+                    } catch (error) {
+                      logMyEventsError("Could not process an owned RTDB event", error, {
+                        eventId: id,
+                        source: "realtime-database",
+                      });
+                      renderOwnedEvents();
+                    }
+                  },
+                  (error) => {
+                    logMyEventsError("Could not load an owned RTDB event", error, {
+                      eventId: id,
+                      source: "realtime-database",
+                    });
+                    renderOwnedEvents();
+                  },
+                );
+                activeEventListeners.set(id, eventRef);
+              } catch (error) {
+                logMyEventsError("Could not subscribe to an owned RTDB event", error, {
+                  eventId: id,
+                  source: "realtime-database",
+                });
+              }
+            });
+            renderOwnedEvents();
+          } catch (error) {
+            logMyEventsError("Could not process the organizer RTDB event index", error, {
+              source: "realtime-database",
+            });
+            renderOwnedEvents();
+          }
+        },
+        (error) => {
+          logMyEventsError("Could not load the organizer RTDB event index", error, {
+            source: "realtime-database",
+          });
+          indexLoaded = true;
+          renderOwnedEvents();
+        },
+      );
+    } catch (error) {
+      logMyEventsError("Could not subscribe to the organizer RTDB event index", error, {
+        source: "realtime-database",
+      });
+      indexLoaded = true;
+      renderOwnedEvents();
+    }
 
-    activeDraftsListenerRef = ref(rtdb, `drafts/${uid}`);
-    onValue(
-      activeDraftsListenerRef,
-      (snapshot) => {
-        draftsLoaded = true;
-        draftsById = new Map(
-          Object.entries(snapshot.val() || {})
-            .filter(([, draft]) => {
-              // Defense in depth for drafts
-              if (!draft || draft.status !== "draft" || typeof draft.name !== "string") return false;
-              if (draft.organizerUid && draft.organizerUid !== uid) return false;
-              return true;
-            })
-            .map(([id, draft]) => [
-              id,
-              {
-                ...draft,
-                id,
-                eventId: id,
-                title: draft.eventName || draft.name,
-                status: "draft",
-                dateISO: draft.dateISO || draft.date || (draft.startAt ? String(draft.startAt).substring(0, 10) : ""),
-              },
-            ]),
-        );
-        renderOwnedEvents();
-      },
-      (error) => {
-        console.error("Couldn't load event drafts:", error);
-        draftsLoaded = true;
-        renderOwnedEvents();
-      },
-    );
+    try {
+      activeDraftsListenerRef = ref(rtdb, `drafts/${uid}`);
+      onValue(
+        activeDraftsListenerRef,
+        (snapshot) => {
+          const nextDrafts = new Map();
+          try {
+            const drafts = snapshot.val();
+            Object.entries(drafts && typeof drafts === "object" ? drafts : {})
+              .forEach(([id, draft]) => {
+                try {
+                  if (!draft || draft.status !== "draft" || typeof draft.name !== "string") return;
+                  if (draft.organizerUid && draft.organizerUid !== uid) return;
+                  nextDrafts.set(id, {
+                    ...draft,
+                    id,
+                    eventId: id,
+                    title: draft.eventName || draft.name,
+                    status: "draft",
+                    dateISO: draft.dateISO || draft.date ||
+                      (draft.startAt ? String(draft.startAt).substring(0, 10) : ""),
+                  });
+                } catch (error) {
+                  logMyEventsError("Could not process an RTDB event draft", error, {
+                    eventId: id,
+                    source: "realtime-database",
+                  });
+                }
+              });
+            draftsById = nextDrafts;
+          } catch (error) {
+            logMyEventsError("Could not process RTDB event drafts", error, {
+              source: "realtime-database",
+            });
+          }
+          draftsLoaded = true;
+          renderOwnedEvents();
+        },
+        (error) => {
+          logMyEventsError("Could not load RTDB event drafts", error, {
+            source: "realtime-database",
+          });
+          draftsLoaded = true;
+          renderOwnedEvents();
+        },
+      );
+    } catch (error) {
+      logMyEventsError("Could not subscribe to RTDB event drafts", error, {
+        source: "realtime-database",
+      });
+      draftsLoaded = true;
+      renderOwnedEvents();
+    }
   }
 
   // Fast Authentication & Realtime Load
@@ -2954,7 +3728,7 @@ import { recordCalendarEventOverride } from "../calendarEventVisibility.mjs";
       });
       firestoreEventUnsubscribers.push(unsubscribe);
     } catch (err) {
-      console.error("[My Events] Error attaching onAuthStateChanged:", err);
+      logMyEventsError("Could not attach the authentication listener", err);
       clearTimeout(authTimeout);
       handleFallbackAuth();
     }
@@ -2982,6 +3756,7 @@ import { recordCalendarEventOverride } from "../calendarEventVisibility.mjs";
       ...eventDataById.values(),
       ...firestoreEventsById.values(),
     ].forEach((event) => {
+      try {
       const eventIds = [event.sourceEventId, event.eventId, event.id]
         .filter((id) => id !== null && id !== undefined && String(id))
         .map(String);
@@ -3019,21 +3794,43 @@ import { recordCalendarEventOverride } from "../calendarEventVisibility.mjs";
         }
         mergedEvents.set(eventId, mergedEvent);
       }
+      } catch (error) {
+        logMyEventsError("Could not merge an event into the organizer list", error, {
+          eventId: event?.eventId || event?.id || "unknown",
+        });
+      }
     });
     organizerEvents = [...mergedEvents.entries()]
       .filter(([eventId]) => !deletedFirestoreEventIds.has(eventId))
       .map(([, event]) => event)
       .sort((a, b) => {
-        const aIsDraft = normalizeStatus(a.status) === "draft";
-        const bIsDraft = normalizeStatus(b.status) === "draft";
+        const aIsDraft = [a.status, a.approvalStatus]
+          .some((status) => normalizeStatus(status) === "draft");
+        const bIsDraft = [b.status, b.approvalStatus]
+          .some((status) => normalizeStatus(status) === "draft");
         if (aIsDraft !== bIsDraft) return aIsDraft ? -1 : 1;
-        return new Date(b.createdAt || b.updatedAt || 0).getTime() -
-          new Date(a.createdAt || a.updatedAt || 0).getTime();
+        return createdAtMillis(b) - createdAtMillis(a);
       });
-    renderEvents();
+    try {
+      renderEvents();
+    } catch (error) {
+      logMyEventsError("Could not render the organizer event list", error);
+      if (eventTableBody) {
+        eventTableBody.innerHTML = `
+          <tr>
+            <td colspan="5">
+              <div class="event-table-empty">
+                <strong>Couldn't display your events</strong>
+                <span>There was a problem displaying your event submissions.</span>
+                <button type="button" class="organizer-button" id="btnTryAgain">Try again</button>
+              </div>
+            </td>
+          </tr>`;
+      }
+    }
     if (
       !authResolving &&
-      (authUnauthenticated || firestoreEventsLoaded)
+      (authUnauthenticated || firestoreEventsLoaded || (indexLoaded && draftsLoaded))
     ) {
       signalMyEventsPageReady();
     }
@@ -3504,6 +4301,7 @@ import { recordCalendarEventOverride } from "../calendarEventVisibility.mjs";
 
     createDateRangePicker(dateFilter.parentElement, dateFilter);
     setupEventListeners();
+    window.setInterval(renderEvents, 60000);
     renderOwnedEvents();
   }
 

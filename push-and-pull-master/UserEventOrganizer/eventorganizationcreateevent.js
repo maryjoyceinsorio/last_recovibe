@@ -11,6 +11,7 @@ import { ref, onValue, off, update, get, push, set, remove } from "https://www.g
 import { addDoc, collection, doc, getDoc, getDocs, onSnapshot, serverTimestamp, setDoc, updateDoc } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 import { deleteObject, getDownloadURL, getStorage, ref as storageRef, uploadBytes } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-storage.js";
 import { getStages, resolveApprovalStages } from "../eventWorkflow.js";
+import { normalizeVenueName, VENUE_GROUPS } from "../venueNames.js";
 
 const FAVORITES_LIMIT = 5;
 const storage = app ? getStorage(app) : null;
@@ -763,6 +764,88 @@ loadCachedOrganizations();
     return `${eventDateStr}T${hours}:${minutes}`;
   }
 
+  function parseCreateEventDateTime(value) {
+    try {
+      const text = String(value || "").trim();
+      if (!text) return NaN;
+      const localDateTime =
+        /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2})(:\d{2})?$/.exec(text);
+      return Date.parse(
+        localDateTime
+          ? `${localDateTime[1]}${localDateTime[2] || ":00"}+08:00`
+          : text,
+      );
+    } catch (error) {
+      console.warn("[CreateEvent] Could not parse date and time:", error);
+      return NaN;
+    }
+  }
+
+  function getRegistrationWindowErrors(requiredFields = false) {
+    const form = document.getElementById("createEventMainForm");
+    const errors = {};
+    if (!form) return errors;
+    const isRequired = (field) =>
+      requiredFields === true || Boolean(requiredFields?.has?.(field));
+
+    const registrationStartValue = form.registrationStart?.value || "";
+    const registrationEndValue =
+      form.registrationEnd?.value ?? form.registrationDeadline?.value ?? "";
+    const eventDate = form.eventDate?.value || "";
+    const eventStartTime =
+      form.dailySchedule?.value === "Different time by day"
+        ? document.querySelector(
+            "#dailyScheduleList .ce-daily-schedule-row .ce-daily-start-input",
+          )?.value
+        : form.timeStart?.value;
+    const eventStartValue =
+      eventDate && eventStartTime
+        ? getEventStartDateTime(eventDate, eventStartTime)
+        : "";
+    const registrationStart = parseCreateEventDateTime(registrationStartValue);
+    const registrationEnd = parseCreateEventDateTime(registrationEndValue);
+    const eventStart = parseCreateEventDateTime(eventStartValue);
+
+    if (!registrationStartValue) {
+      if (isRequired("registrationStart")) {
+        errors.registrationStart = "Registration start date and time is required.";
+      }
+    } else if (!Number.isFinite(registrationStart)) {
+      errors.registrationStart = "Please enter a valid registration start date and time.";
+    } else if (registrationStart < Date.now()) {
+      errors.registrationStart =
+        "Registration cannot start in the past. Select a future date and time.";
+    } else if (
+      Number.isFinite(eventStart) &&
+      registrationStart >= eventStart
+    ) {
+      errors.registrationStart =
+        "Registration Start must be before the event begins.";
+    }
+
+    if (!registrationEndValue) {
+      if (isRequired("registrationEnd")) {
+        errors.registrationEnd = "Registration end date and time is required.";
+      }
+    } else if (!Number.isFinite(registrationEnd)) {
+      errors.registrationEnd = "Please enter a valid registration end date and time.";
+    } else if (
+      Number.isFinite(eventStart) &&
+      registrationEnd > eventStart
+    ) {
+      errors.registrationEnd =
+        "Registration End cannot exceed the actual event start time.";
+    } else if (
+      Number.isFinite(registrationStart) &&
+      registrationEnd < registrationStart
+    ) {
+      errors.registrationEnd =
+        "Registration End cannot be earlier than Registration Start.";
+    }
+
+    return errors;
+  }
+
   function calculateAutoRegistrationEnd(eventDateStr, eventStartTime) {
     return getEventStartDateTime(eventDateStr, eventStartTime);
   }
@@ -1005,43 +1088,7 @@ loadCachedOrganizations();
     return "";
   }
 
-  // Venue Records with explicit type (indoor, outdoor, online)
-  const VENUES_GROUPED = [
-    {
-      campus: "PUP Biñan",
-      venues: [
-        { name: "Open Field | PUP Biñan", maxCapacity: 500, type: "outdoor" },
-        { name: "AVR1 | PUP Biñan", maxCapacity: 150, type: "indoor" },
-        { name: "AVR2 | PUP Biñan", maxCapacity: 100, type: "indoor" },
-        { name: "AVR2-1Room | PUP Biñan", maxCapacity: 40, type: "indoor" },
-        { name: "AVR2-2Room | PUP Biñan", maxCapacity: 40, type: "indoor" },
-        { name: "AVR2-3Room | PUP Biñan", maxCapacity: 40, type: "indoor" },
-        { name: "Kiosk | PUP Biñan", maxCapacity: 50, type: "outdoor" },
-      ],
-    },
-    {
-      campus: "PUP CITE",
-      venues: [
-        { name: "Open Field | PUP CITE", maxCapacity: 500, type: "outdoor" },
-        { name: "4th Floor | PUP CITE", maxCapacity: 200, type: "indoor" },
-      ],
-    },
-    {
-      campus: "PUP Canlalay",
-      venues: [
-        { name: "Open Field | PUP Canlalay", maxCapacity: 500, type: "outdoor" },
-        { name: "AVR | PUP Canlalay", maxCapacity: 150, type: "indoor" },
-      ],
-    },
-    {
-      campus: "Other",
-      venues: [
-        { name: "Others | Inside PUP", maxCapacity: 100, type: "indoor" },
-        { name: "Others | Outside PUP", maxCapacity: 200, type: "outdoor" },
-        { name: "Online / Virtual", maxCapacity: 1000, type: "online" },
-      ],
-    },
-  ];
+  const VENUES_GROUPED = VENUE_GROUPS;
 
   const VENUES_FLAT_MAP = {};
   VENUES_GROUPED.forEach((group) => {
@@ -1049,6 +1096,20 @@ loadCachedOrganizations();
       VENUES_FLAT_MAP[v.name] = { maxCapacity: v.maxCapacity, type: v.type };
     });
   });
+
+  function selectedVenueCapacityLimit(selectedVenues, venueRecords, fallbackCapacity) {
+    if (selectedVenues.includes("Others | Outside PUP")) return null;
+    const multiVenueLimit = Number(window.createEventMultiVenue?.getCapacityLimit?.());
+    if (selectedVenues.length && Number.isFinite(multiVenueLimit) && multiVenueLimit > 0) {
+      return multiVenueLimit;
+    }
+    const limits = venueRecords
+      .map((record) => Number(record.maxCapacity))
+      .filter((limit) => Number.isFinite(limit) && limit > 0);
+    return limits.length
+      ? limits.reduce((total, limit) => total + limit, 0)
+      : fallbackCapacity;
+  }
 
   function getSelectedVenues() {
     const select = document.getElementById("venue");
@@ -2005,7 +2066,7 @@ loadCachedOrganizations();
     const id = String(ev.id || ev.eventId || "ev-" + Math.random());
     const title = ev.title || ev.eventName || "Untitled Event";
     const date = formatLastHeldDate(ev.date || ev.dateISO || ev.eventDate);
-    const venue = ev.venue || ev.location || "AVR1 | PUP Biñan";
+    const venue = normalizeVenueName(ev.venue || ev.location || "AVR1 | PUP Biñan");
 
     const isUndo = undoTimeouts.has(id);
     const isConfirmOpen = state.activeConfirm && state.activeConfirm.eventId === id;
@@ -2886,8 +2947,8 @@ loadCachedOrganizations();
                     ${VENUES_GROUPED.map((grp) => `
                       <optgroup label="${escapeHTML(grp.campus)}">
                         ${grp.venues.map((v) => `
-                          <option value="${escapeHTML(v.name)}" data-capacity="${v.maxCapacity}" data-type="${v.type || ""}">
-                            ${escapeHTML(v.name)} (Max: ${v.maxCapacity})
+                          <option value="${escapeHTML(v.name)}" data-capacity="${v.maxCapacity ?? ""}" data-type="${v.type || ""}">
+                            ${escapeHTML(v.name)}${v.maxCapacity == null ? "" : ` (Max: ${v.maxCapacity})`}
                           </option>
                         `).join("")}
                       </optgroup>
@@ -3153,9 +3214,8 @@ loadCachedOrganizations();
                          value="${escapeHTML(initialRegStart)}"
                          min="${escapeHTML(getManilaDateTimeString())}"
                          required
-                         aria-describedby="error-registrationStart">
-                  <small class="ce-hint">Date and time when registration opens.</small>
-                  <p class="ce-error" id="error-registrationStart" hidden></p>
+                         aria-describedby="hint-registrationStart">
+                  <small class="ce-hint" id="hint-registrationStart">Date and time when registration opens.</small>
                 </div>
 
                 <!-- Registration End (no later than the event start) -->
@@ -3171,10 +3231,9 @@ loadCachedOrganizations();
                          min="${escapeHTML(initialRegStart)}"
                          max="${escapeHTML(initialMaxRegEnd)}"
                          required
-                         aria-describedby="error-registrationEnd">
+                         aria-describedby="hint-registrationEnd">
                   <input type="hidden" id="registrationDeadline" name="registrationDeadline" value="${escapeHTML(initialRegEnd)}">
-                  <small class="ce-hint">Must be at or before the event start time.</small>
-                  <p class="ce-error" id="error-registrationEnd" hidden></p>
+                  <small class="ce-hint" id="hint-registrationEnd">Must be at or before the event start time.</small>
                 </div>
 
               </div>
@@ -3340,19 +3399,19 @@ loadCachedOrganizations();
                 </div>
               </div>
 
-              <!-- Participant Documents (Optional) -->
+              <!-- Audience Downloadable Documents (Optional) -->
               <div class="ce-dropzone-group" id="wrap-participantDocs" style="margin-top: 24px;">
                 <div class="ce-dropzone-title-bar">
-                  <h3 class="ce-dropzone-title">Participant Documents <small>(Optional)</small></h3>
+                  <h3 class="ce-dropzone-title">Audience Downloadable Documents <small>(Optional)</small></h3>
                 </div>
-                <label class="sr-only" for="participantDocsLinks">Participant document Google Drive link</label>
+                <label class="sr-only" for="participantDocsLinks">Audience downloadable documents Google Drive link</label>
                 <input id="participantDocsLinks"
                        name="participantDocsLinks"
                        type="url"
                        pattern="^https:\\/\\/(drive|docs)\\.google\\.com\\/.*$"
                        placeholder="https://drive.google.com/..."
                        aria-describedby="hint-participantDocsLinks error-participantDocs">
-                <small class="ce-hint" id="hint-participantDocsLinks">Set access to “Anyone with the link can view”.</small>
+                <small class="ce-hint" id="hint-participantDocsLinks">Provide downloadable documents that participants may need to access before or during the event.</small>
                 <p class="ce-error ce-dropzone-error" id="error-participantDocs" hidden></p>
               </div>
             </section>
@@ -4327,15 +4386,6 @@ loadCachedOrganizations();
               btnSubmit.setAttribute("aria-busy", "true");
               let submissionStage = "form validation";
               try {
-                const adminDocsValid = ADMIN_DOCUMENT_TYPES.every(({ key }) =>
-                  isGoogleDriveLink(document.getElementById(`adminDoc-${key}`)?.value || ""),
-                );
-                if (!adminDocsValid) {
-                  closeModal();
-                  showToast("Provide a valid Google Drive link for admin review.");
-                  document.querySelector("#adminDocsList input:not(:valid)")?.focus();
-                  return;
-                }
                 if (!validateForm()) {
                   closeModal();
                   const message = "Please resolve all marked errors before submitting.";
@@ -4642,6 +4692,15 @@ loadCachedOrganizations();
     const regStartInput = document.getElementById("registrationStart");
     const regEndInput = document.getElementById("registrationEnd");
     const deadlineInput = document.getElementById("registrationDeadline");
+    const registrationTouchedFields = new Set();
+    const refreshRegistrationWindowErrors = (fieldToTouch = "") => {
+      if (fieldToTouch) registrationTouchedFields.add(fieldToTouch);
+      const errors = getRegistrationWindowErrors(registrationTouchedFields);
+      ["registrationStart", "registrationEnd"].forEach((id) => {
+        clearFieldError(id);
+        if (errors[id]) setFieldError(id, errors[id]);
+      });
+    };
 
     function syncDeadlineWithEnd() {
       if (regEndInput && deadlineInput) {
@@ -4657,11 +4716,39 @@ loadCachedOrganizations();
       document.getElementById("timeStart")?.addEventListener("input", () => {
         syncRegistrationDeadlineWithEventStart();
       });
+      const eventStartTimeInput = document.getElementById("timeStart");
+      [dateInput, eventStartTimeInput].filter(Boolean).forEach((input) => {
+        ["input", "change"].forEach((eventName) => {
+          input.addEventListener(eventName, () => refreshRegistrationWindowErrors());
+        });
+      });
 
       regEndInput.addEventListener("input", () => {
         state.deadlineManuallyEdited = true;
         syncDeadlineWithEnd();
       });
+      ["input", "change"].forEach((eventName) => {
+        regEndInput.addEventListener(eventName, () =>
+          refreshRegistrationWindowErrors(),
+        );
+        regStartInput?.addEventListener(eventName, () =>
+          refreshRegistrationWindowErrors(),
+        );
+      });
+      regEndInput.addEventListener("blur", () =>
+        refreshRegistrationWindowErrors("registrationEnd"),
+      );
+      regStartInput?.addEventListener("blur", () =>
+        refreshRegistrationWindowErrors("registrationStart"),
+      );
+      document.getElementById("dailyScheduleList")?.addEventListener(
+        "input",
+        () => refreshRegistrationWindowErrors(),
+      );
+      document.getElementById("dailyScheduleList")?.addEventListener(
+        "change",
+        () => refreshRegistrationWindowErrors(),
+      );
 
       if (regStartInput) {
         regStartInput.addEventListener("input", () => {
@@ -4708,12 +4795,24 @@ loadCachedOrganizations();
     const participantDocsInput = document.getElementById("participantDocsLinks");
     if (participantDocsInput) {
       participantDocsInput.value = state.participantDocumentLink || "";
+      const validateParticipantDocumentLink = () => {
+        const participantUrl = participantDocsInput.value.trim();
+        clearFieldError("participantDocs");
+        if (participantUrl && !isGoogleDriveLink(participantUrl)) {
+          setFieldError(
+            "participantDocs",
+            "Enter a valid Google Drive link with viewing access enabled.",
+          );
+        }
+      };
       participantDocsInput.addEventListener("input", () => {
         syncParticipantDocumentLinks();
         state.dirty = true;
-        clearFieldError("participantDocs");
+        validateParticipantDocumentLink();
         updateAllReadinessChecks();
       });
+      participantDocsInput.addEventListener("change", validateParticipantDocumentLink);
+      participantDocsInput.addEventListener("blur", validateParticipantDocumentLink);
     }
     renderAdminDocuments();
 
@@ -6023,9 +6122,7 @@ loadCachedOrganizations();
     const chosenVenue = selectedVenues[0] || "";
     const venueRecords = selectedVenues.map((name) => VENUES_FLAT_MAP[name]).filter(Boolean);
     const venueRecord = venueRecords.length ? venueRecords[0] : null;
-    const maxVenueLimit = venueRecords.length
-      ? Math.min(...venueRecords.map((record) => record.maxCapacity))
-      : null;
+    const maxVenueLimit = selectedVenueCapacityLimit(selectedVenues, venueRecords, null);
 
     if (venueHint) {
       venueHint.textContent = selectedVenues.length
@@ -7381,8 +7478,7 @@ loadCachedOrganizations();
       const path = url.pathname;
       if (host === "drive.google.com") {
         return /\/(?:file\/d|folders)\/[^/]+/.test(path) ||
-          /\/drive\/(?:u\/\d+\/)?folders\/[^/]+/.test(path) ||
-          (/\/(?:open|uc)$/.test(path) && Boolean(url.searchParams.get("id")));
+          /\/drive\/(?:u\/\d+\/)?folders\/[^/]+/.test(path);
       }
       return host === "docs.google.com" &&
         (/\/(?:document|spreadsheets|presentation)\/(?:u\/\d+\/)?d\/[^/]+/.test(path) ||
@@ -7451,7 +7547,7 @@ loadCachedOrganizations();
                placeholder="https://drive.google.com/..."
                required
                aria-describedby="hint-adminDoc-${key} error-adminDoc-${key}">
-        <small class="ce-hint" id="hint-adminDoc-${key}">Use one folder/document link for the Concept Paper, Program Flow, and Permission to Conduct Activity. Access: “Anyone with the link can view”.</small>
+        <small class="ce-hint" id="hint-adminDoc-${key}">Provide the Google Drive folder or document link containing the event's supporting paperwork for administrative review.</small>
         <p class="ce-error" id="error-adminDoc-${key}" hidden></p>
       </div>
     `).join("");
@@ -7459,12 +7555,34 @@ loadCachedOrganizations();
       const input = document.getElementById(`adminDoc-${key}`);
       if (!input) return;
       input.value = state.adminDocumentLinks[key] || "";
+      const validateAdminDocumentLink = (showMissingError = false) => {
+        const value = input.value.trim();
+        clearFieldError(`adminDoc-${key}`);
+        if (!value && showMissingError) {
+          setFieldError(
+            `adminDoc-${key}`,
+            "Please provide a Google Drive folder or document link for administrative review.",
+          );
+        } else if (value && !isGoogleDriveLink(value)) {
+          setFieldError(
+            `adminDoc-${key}`,
+            "Invalid Google Drive link. Please provide a valid folder or document URL.",
+          );
+        }
+      };
       input.addEventListener("input", () => {
         state.adminDocumentLinks[key] = input.value.trim();
         state.adminDocsLink = state.adminDocumentLinks.adminReview;
         state.dirty = true;
-        clearFieldError(`adminDoc-${key}`);
+        validateAdminDocumentLink(input.dataset.validationTouched === "true");
         updateAllReadinessChecks();
+      });
+      input.addEventListener("change", () =>
+        validateAdminDocumentLink(input.dataset.validationTouched === "true"),
+      );
+      input.addEventListener("blur", () => {
+        input.dataset.validationTouched = "true";
+        validateAdminDocumentLink(true);
       });
     });
   }
@@ -8414,12 +8532,14 @@ loadCachedOrganizations();
     const capValue = form.maxCapacity?.value.trim() || "";
     const capVal = capValue ? Number(capValue) : NaN;
     const venueRecord = VENUES_FLAT_MAP[venueVal];
-    const selectedVenueRecords = getSelectedVenues()
+    const selectedVenueRecords = selectedVenueNames
       .map((name) => VENUES_FLAT_MAP[name])
       .filter(Boolean);
-    const maxVenueLimit = selectedVenueRecords.length
-      ? Math.min(...selectedVenueRecords.map((record) => record.maxCapacity))
-      : venueRecord?.maxCapacity;
+    const maxVenueLimit = selectedVenueCapacityLimit(
+      selectedVenueNames,
+      selectedVenueRecords,
+      venueRecord?.maxCapacity,
+    );
     capacityPass = Number.isInteger(capVal) && capVal > 0;
     if (capacityPass && maxVenueLimit) {
       capacityPass = capVal <= maxVenueLimit;
@@ -8727,12 +8847,15 @@ loadCachedOrganizations();
     }
 
     // 6. Capacity
-    const selectedVenueRecords = getSelectedVenues()
+    const selectedVenueNames = getSelectedVenues();
+    const selectedVenueRecords = selectedVenueNames
       .map((name) => VENUES_FLAT_MAP[name])
       .filter(Boolean);
-    const maxVenueLimit = selectedVenueRecords.length
-      ? Math.min(...selectedVenueRecords.map((record) => record.maxCapacity))
-      : venueRecord?.maxCapacity;
+    const maxVenueLimit = selectedVenueCapacityLimit(
+      selectedVenueNames,
+      selectedVenueRecords,
+      venueRecord?.maxCapacity,
+    );
     const capValue = form.maxCapacity?.value.trim() || "";
     const cap = capValue ? Number(capValue) : NaN;
     if (shouldValidateStep(2) && (!Number.isInteger(cap) || cap <= 0)) {
@@ -8747,47 +8870,10 @@ loadCachedOrganizations();
     }
 
     // 8. Registration Start & Registration End
-    const regStartVal = form.registrationStart?.value;
-    const regEndVal = form.registrationEnd?.value || form.registrationDeadline?.value;
-
-    if (shouldValidateStep(4) && !regStartVal) {
-      markError("registrationStart", "Registration start date and time is required.");
-    } else if (shouldValidateStep(4) && regStartVal < getManilaDateTimeString()) {
-      markError("registrationStart", "Registration start cannot be in the past.");
-    }
-
-    if (shouldValidateStep(4) && !regEndVal) {
-      markError("registrationEnd", "Registration end date and time is required.");
-    } else if (shouldValidateStep(4)) {
-      const regEndDate = new Date(regEndVal);
-      if (isNaN(regEndDate.getTime())) {
-        markError("registrationEnd", "Please enter a valid registration end date and time.");
-      } else if (regEndVal < getManilaDateTimeString()) {
-        markError("registrationEnd", "Registration end cannot be in the past.");
-      } else if (dateVal) {
-        const maxEndStr = calculateMaxRegistrationEnd(dateVal);
-        const eventStartDate = maxEndStr ? new Date(maxEndStr) : null;
-
-        if (
-          eventStartDate &&
-          !Number.isNaN(eventStartDate.getTime()) &&
-          regEndDate > eventStartDate
-        ) {
-          markError(
-            "registrationEnd",
-            "Registration end cannot be after event start time."
-          );
-        }
-      }
-    }
-
-    if (shouldValidateStep(4) && regStartVal && regEndVal) {
-      const sDate = new Date(regStartVal);
-      const eDate = new Date(regEndVal);
-      if (!isNaN(sDate.getTime()) && !isNaN(eDate.getTime()) && sDate >= eDate) {
-        markError("registrationStart", "Registration start must be earlier than Registration end.");
-        markError("registrationEnd", "Registration end must be after Registration start.");
-      }
+    if (shouldValidateStep(4)) {
+      Object.entries(getRegistrationWindowErrors(true)).forEach(([id, message]) => {
+        markError(id, message);
+      });
     }
 
     // 9. Required event detail text and structured lists
@@ -8836,8 +8922,16 @@ loadCachedOrganizations();
       state.adminDocumentLinks.adminReview = adminReviewLink;
       state.adminDocsLink = adminReviewLink;
     }
-    if (shouldValidateStep(5) && !isGoogleDriveLink(adminReviewLink)) {
-      markError("adminDoc-adminReview", "Provide a valid Google Drive folder or document link for admin review.");
+    if (shouldValidateStep(5) && !adminReviewLink) {
+      markError(
+        "adminDoc-adminReview",
+        "Please provide a Google Drive folder or document link for administrative review.",
+      );
+    } else if (shouldValidateStep(5) && !isGoogleDriveLink(adminReviewLink)) {
+      markError(
+        "adminDoc-adminReview",
+        "Invalid Google Drive link. Please provide a valid folder or document URL.",
+      );
     }
     if (shouldValidateStep(5)) syncParticipantDocumentLinks();
     const participantUrl = document.getElementById("participantDocsLinks")?.value.trim() || "";
@@ -9036,10 +9130,47 @@ loadCachedOrganizations();
       errEl.textContent = "";
       errEl.hidden = true;
     }
-    if (wrapEl) wrapEl.classList.remove("has-error");
+    if (wrapEl) {
+      wrapEl.classList.remove("has-error");
+      wrapEl.querySelectorAll(".ce-hint.ce-error-hint").forEach((hint) => {
+        if (hint.dataset.normalHelper !== undefined) {
+          hint.textContent = hint.dataset.normalHelper;
+        }
+        hint.classList.remove("ce-error-hint");
+      });
+    }
     if (inputEl) {
       inputEl.removeAttribute("aria-invalid");
       inputEl.classList.remove("has-error");
+    }
+  }
+
+  function setFieldError(id, message) {
+    clearFieldError(id);
+    const errEl = document.getElementById(`error-${id}`);
+    const wrapEl = document.getElementById(`wrap-${id}`);
+    let inputEl = document.getElementById(id);
+    if (!inputEl) {
+      if (id === "participantDocs") inputEl = document.getElementById("participantDocsLinks");
+      else if (id === "facultyInCharge") inputEl = document.getElementById("facultyInChargeSearchInput");
+    }
+    if (errEl) {
+      errEl.textContent = message;
+      errEl.hidden = false;
+    }
+    if (wrapEl) {
+      wrapEl.classList.add("has-error");
+      wrapEl.querySelectorAll(".ce-hint").forEach((hint) => {
+        if (hint.dataset.normalHelper === undefined) {
+          hint.dataset.normalHelper = hint.textContent.trim();
+        }
+        hint.textContent = message;
+        hint.classList.add("ce-error-hint");
+      });
+    }
+    if (inputEl) {
+      inputEl.setAttribute("aria-invalid", "true");
+      inputEl.classList.add("has-error");
     }
   }
 

@@ -1,4 +1,5 @@
 import { fetchMonthHolidays } from "../holidayService.js";
+import { normalizeVenueName } from "../venueNames.js";
 import { auth, db } from "./firebaseConfig.js";
 import {
   clearCachedStudentProfile,
@@ -107,6 +108,112 @@ import {
   function normalizeCalendarEvent(id, data) {
     const raw = data || {};
     const calendarDateRange = getEventDateRange(raw);
+    const capacityValues = [
+      raw.maxCapacity,
+      raw.max_capacity,
+      raw.capacity,
+      raw.maxSlots,
+      raw.max_slots,
+      raw.slots,
+    ];
+    const validCapacity = (value) =>
+      value !== undefined &&
+      value !== null &&
+      value !== "" &&
+      Number.isFinite(Number(value)) &&
+      Number(value) >= 0;
+    const capacityValue =
+      capacityValues.find((value) => validCapacity(value) && Number(value) > 0) ??
+      capacityValues.find(validCapacity);
+    const registeredValues = [
+      raw.registeredCount,
+      raw.registered_count,
+      raw.participantsCount,
+      raw.participants_count,
+      raw.attendeesCount,
+      raw.attendees_count,
+    ].filter((value) =>
+      value !== undefined &&
+      value !== null &&
+      value !== "" &&
+      Number.isFinite(Number(value)) &&
+      Number(value) >= 0,
+    ).map(Number);
+    const attendeeCount = Array.isArray(raw.attendees)
+      ? raw.attendees.length
+      : raw.attendees && typeof raw.attendees === "object"
+        ? Object.keys(raw.attendees).length
+        : 0;
+    const registeredCount = Math.max(0, attendeeCount, ...registeredValues);
+    const expectedValue = Number(raw.expectedParticipants ?? raw.expected_participants);
+    const expectedParticipants = Math.max(
+      registeredCount,
+      Number.isFinite(expectedValue) && expectedValue >= 0 ? expectedValue : 0,
+    );
+    const registrationStart =
+      raw.registrationStart ??
+      raw.registration_start ??
+      raw.registrationStartDate ??
+      raw.registration_start_date ??
+      "";
+    const registrationStartTime =
+      raw.registrationStartTime ?? raw.registration_start_time ?? "";
+    let registrationStartAt = NaN;
+    try {
+      const registrationDate =
+        raw.registrationStart ?? raw.registration_start ??
+        raw.registrationStartDate ?? raw.registration_start_date;
+      const registrationTime =
+        raw.registrationStartTime ?? raw.registration_start_time;
+      const explicitStartAt =
+        raw.registrationStartAt != null && raw.registrationStartAt !== ""
+          ? Number(raw.registrationStartAt)
+          : NaN;
+      const hasSeparateStart =
+        raw.registrationStartAt != null && raw.registrationStartAt !== "" ||
+        registrationDate != null && registrationDate !== "" ||
+        registrationTime != null && registrationTime !== "";
+      if (Number.isFinite(explicitStartAt)) {
+        registrationStartAt = explicitStartAt;
+      } else if (hasSeparateStart) {
+        if (registrationDate instanceof Date) {
+          registrationStartAt = registrationDate.getTime();
+        } else if (typeof registrationDate?.toDate === "function") {
+          registrationStartAt = registrationDate.toDate().getTime();
+        } else if (typeof registrationDate?.toMillis === "function") {
+          registrationStartAt = registrationDate.toMillis();
+        } else if (Number.isFinite(registrationDate?.seconds)) {
+          registrationStartAt = registrationDate.seconds * 1000;
+        } else {
+          let registrationText = String(registrationDate || "").trim();
+          const timeText = String(registrationTime || "").trim();
+          if (/^\d{4}-\d{2}-\d{2}$/.test(registrationText)) {
+            if (timeText) {
+              const timeMatch = timeText.match(/^(\d{1,2})(?::(\d{2}))?\s*(AM|PM)?$/i);
+              if (timeMatch) {
+                let hours = Number(timeMatch[1]);
+                if (timeMatch[3]?.toUpperCase() === "PM" && hours < 12) hours += 12;
+                if (timeMatch[3]?.toUpperCase() === "AM" && hours === 12) hours = 0;
+                registrationText += `T${String(hours).padStart(2, "0")}:${String(Number(timeMatch[2] || 0)).padStart(2, "0")}:00+08:00`;
+              } else {
+                registrationText += `T${timeText}+08:00`;
+              }
+            } else {
+              registrationText += "T00:00:00+08:00";
+            }
+          } else if (
+            /^\d{4}-\d{2}-\d{2}[T ]\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?$/.test(registrationText)
+          ) {
+            registrationText = `${registrationText.replace(" ", "T")}+08:00`;
+          }
+          registrationStartAt = Date.parse(registrationText);
+        }
+      } else {
+        registrationStartAt = calendarDateRange?.start?.getTime() ?? NaN;
+      }
+    } catch (error) {
+      console.warn("Could not parse calendar event registration start:", error);
+    }
     let start = calendarDateRange
       ? manilaDateKey(calendarDateRange.start)
       : "";
@@ -145,7 +252,26 @@ import {
           .filter(Boolean)
           .join(" - ") ||
         "Time TBA",
-      location: raw.location || raw.venue || raw.venueOther || "",
+      capacity: capacityValue === undefined || Number(capacityValue) <= 0
+        ? null
+        : Number(capacityValue),
+      maxCapacity: capacityValue === undefined || Number(capacityValue) <= 0
+        ? null
+        : Number(capacityValue),
+      capacityMode:
+        capacityValue === undefined || Number(capacityValue) <= 0
+          ? raw.capacityMode || "N/A"
+          : raw.capacityMode && raw.capacityMode !== "N/A"
+            ? raw.capacityMode
+            : "Limited",
+      registeredCount,
+      expectedParticipants,
+      registrationStart,
+      registrationStartDate:
+        raw.registrationStartDate ?? raw.registration_start_date ?? "",
+      registrationStartTime,
+      registrationStartAt,
+      location: normalizeVenueName(raw.location || raw.venue || raw.venueOther || ""),
     };
     return normalized;
   }

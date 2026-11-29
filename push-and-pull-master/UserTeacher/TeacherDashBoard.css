@@ -346,7 +346,7 @@ button {
 
 .dashboard-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1.3fr) minmax(320px, 0.9fr);
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1.15fr) minmax(280px, 340px);
   align-items: start;
   gap: 24px;
 }
@@ -403,7 +403,7 @@ button {
 
 .event-list {
   display: grid;
-  gap: 16px;
+  gap: 12px;
 }
 
 .event-group {
@@ -423,13 +423,60 @@ button {
 .event-row {
   display: grid;
   min-width: 0;
-  grid-template-columns: 58px minmax(0, 1fr);
-  align-items: start;
-  gap: 12px;
-  padding: 13px 12px;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  padding: 14px;
   border: 1px solid var(--line);
-  border-radius: 12px;
-  background: #fffdfa;
+  border-radius: 14px;
+  background: var(--paper);
+  box-shadow: 0 1px 2px rgba(36, 26, 23, 0.05);
+}
+
+.event-row-main {
+  display: grid;
+  min-width: 0;
+  min-height: 56px;
+  grid-template-columns: 56px minmax(0, 1fr);
+  align-items: start;
+  gap: 14px;
+  padding: 0;
+  border: 0;
+  color: inherit;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+
+.event-date {
+  display: flex;
+  width: 56px;
+  height: 56px;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  border-radius: 10px;
+  color: var(--maroon-700);
+  background: var(--cream-100);
+  font-weight: 700;
+}
+
+.event-date .mon {
+  font-size: 11px;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+}
+
+.event-date .day {
+  font-family: var(--font-display);
+  font-size: 19px;
+  line-height: 1.1;
+}
+
+.event-date .year {
+  margin-top: 1px;
+  color: var(--ink-500);
+  font-size: 10px;
 }
 
 .event-time {
@@ -446,6 +493,8 @@ button {
 }
 
 .event-info {
+  display: grid;
+  gap: 3px;
   min-width: 0;
 }
 
@@ -469,6 +518,34 @@ button {
 
 .event-title-line > a:hover {
   color: var(--maroon-700);
+}
+
+.event-row-main:hover .event-title {
+  color: var(--maroon-700);
+}
+
+.event-meta {
+  color: var(--ink-500);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.event-details-button {
+  min-height: 44px;
+  padding: 0 13px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--ink-700);
+  background: transparent;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.event-details-button:hover {
+  border-color: var(--maroon-700);
+  color: var(--maroon-700);
+  background: var(--cream-100);
 }
 
 .event-chip {
@@ -662,6 +739,9 @@ button {
 
 .calendar-day:focus-visible,
 .month-button:focus-visible,
+.event-row-main:focus-visible,
+.event-details-button:focus-visible,
+.selected-day-events button:focus-visible,
 .menu-toggle:focus-visible,
 .sidebar-close:focus-visible,
 .nav-link:focus-visible,
@@ -685,20 +765,23 @@ button {
   font-size: 12px;
 }
 
-.selected-day-events a {
+.selected-day-events button {
   display: flex;
+  width: 100%;
   min-height: 44px;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
   padding: 7px 9px;
+  border: 0;
   border-radius: 8px;
   color: var(--ink-700);
   background: #fffdfa;
   font-size: 12px;
+  text-align: left;
 }
 
-.selected-day-events a:hover {
+.selected-day-events button:hover {
   color: var(--maroon-700);
   background: var(--cream-100);
 }
@@ -856,17 +939,29 @@ button {
   display: none;
 }
 
-@media (max-width: 1050px) {
+@media (max-width: 1280px) {
   .teacher-main {
     padding-right: 28px;
     padding-left: 28px;
   }
 
   .dashboard-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .right-column {
+    grid-column: 1 / -1;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 850px) {
+  .dashboard-grid {
     grid-template-columns: minmax(0, 1fr);
   }
 
   .right-column {
+    grid-column: auto;
     grid-template-columns: minmax(0, 1fr);
   }
 }
@@ -908,6 +1003,14 @@ button {
 
   .right-column {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .event-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .event-details-button {
+    justify-self: end;
   }
 
   .page-header {
@@ -964,13 +1067,18 @@ button {
   }
 
   .event-row {
-    grid-template-columns: 49px minmax(0, 1fr);
-    gap: 8px;
+    gap: 9px;
     padding: 11px 9px;
   }
 
-  .event-time {
-    font-size: 10px;
+  .event-row-main {
+    grid-template-columns: 48px minmax(0, 1fr);
+    gap: 9px;
+  }
+
+  .event-date {
+    width: 48px;
+    height: 52px;
   }
 
   .event-title-line {
@@ -981,6 +1089,13 @@ button {
   .event-chip {
     min-height: 22px;
     font-size: 10px;
+  }
+
+  .event-details-button {
+    min-height: 44px;
+    padding-right: 11px;
+    padding-left: 11px;
+    font-size: 11px;
   }
 
   .calendar-controls {

@@ -412,10 +412,10 @@ loadCachedOrganizations();
       ],
     },
     {
-      campus: "PUP CITE",
+      campus: "Canlalay",
       venues: [
-        { name: "Open Field | PUP CITE", maxCapacity: 500, type: "outdoor" },
-        { name: "4th Floor | PUP CITE", maxCapacity: 200, type: "indoor" },
+        { name: "Open Field / Basketball Court | Canlalay", maxCapacity: 500, type: "outdoor" },
+        { name: "Student Lounge / Event Center - 4th Floor | Canlalay", maxCapacity: 200, type: "indoor" },
       ],
     },
     {

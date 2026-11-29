@@ -17,7 +17,6 @@ import {
   toEventDate,
 } from "./eventOrganizerDashboardDates.js";
 import { eventBelongsToCurrentAccount } from "./eventOrganizerOwnership.js";
-import { isExplicitlyCompletedEvent } from "./eventOrganizerAllEventsVisibility.mjs";
 import { isFullyApproved as isEventFullyApproved } from "../eventWorkflow.js";
 
 const { toMillis, formatCreatedDate } = window.RecovibeOrganizerDashboardDates;
@@ -84,7 +83,6 @@ const actionTable = document.getElementById("actionRequiredTable");
 const upcomingEventsList = document.getElementById("upcomingEventsList");
 const happeningNowList = document.getElementById("happeningNowList");
 const logoutButton = document.getElementById("organizerLogout");
-const dashboardStatus = document.getElementById("dashboardStatusMessage");
 let unsubscribeEvents = null;
 let unsubscribeHappeningNowEvents = [];
 let unsubscribeAuth = null;
@@ -100,7 +98,6 @@ let unsubscribeAcademicNotifications = null;
 let signingOut = false;
 let dashboardPageLoadSignaled = false;
 const pendingInitialDashboardSources = new Set(["events"]);
-const dashboardMessages = new Map();
 
 function signalDashboardPageReady() {
   if (dashboardPageLoadSignaled) return;
@@ -111,14 +108,6 @@ function signalDashboardPageReady() {
 function settleInitialDashboardSource(source) {
   pendingInitialDashboardSources.delete(source);
   if (pendingInitialDashboardSources.size === 0) signalDashboardPageReady();
-}
-
-function setDashboardMessage(source, message) {
-  if (!dashboardStatus) return;
-  if (message) dashboardMessages.set(source, message);
-  else dashboardMessages.delete(source);
-  dashboardStatus.textContent = [...dashboardMessages.values()].join(" ");
-  dashboardStatus.hidden = dashboardMessages.size === 0;
 }
 
 function renderAcademicCalendarAlerts() {
@@ -358,6 +347,7 @@ function hasTrueFlag(value) {
 }
 
 function getEventStatusValues(event) {
+  if (!event || typeof event !== "object") return [];
   return [
     event.status, event.approvalStatus, event.approval_status, event.adminStatus,
     event.admin_status, event.adminApprovalStatus, event.approvalState,
@@ -373,7 +363,12 @@ function getEventStatusValues(event) {
   ].filter((status) => status !== null && status !== undefined && status !== "").map(normalizeStatus);
 }
 
-function getEffectiveStatus(event) {
+function getEffectiveEventStatus(event) {
+  if (!event || typeof event !== "object") return "unknown";
+  return resolveEffectiveEventStatus(event);
+}
+
+function resolveEffectiveEventStatus(event) {
   const firestoreStatuses = getEventStatusValues(event);
   const eventStatus = firestoreStatuses[0] || "";
   if (eventStatus === "draft") return "draft";
@@ -406,27 +401,31 @@ function getEffectiveStatus(event) {
   return fallbackStatus === "completed" ? "unknown" : fallbackStatus;
 }
 
-function hasEventEnded(event, now = Date.now()) {
-  const end = eventBoundaryMillis(event, true);
-  return end !== null && end <= now;
+function getEffectiveStatus(event) {
+  return getEffectiveEventStatus(event);
 }
 
 function getDashboardStatus(event) {
-  return getEffectiveStatus(event);
+  return getEffectiveEventStatus(event);
 }
 
 function isTerminalActionEvent(event) {
+  if (!event || typeof event !== "object") return true;
   const statuses = getEventStatusValues(event);
   const terminalStatuses = ["completed", "complete", "ended", "finished", "cancelled"];
   return (
     [event.completed, event.isCompleted, event.ended, event.isEnded, event.cancelled, event.canceled]
       .some(hasTrueFlag) ||
-    statuses.some((status) => terminalStatuses.includes(status)) ||
-    hasEventEnded(event)
+    statuses.some((status) => terminalStatuses.includes(status))
   );
 }
 
 function getSummaryEventStatus(event) {
+  if (!event || typeof event !== "object") return "unknown";
+  return resolveSummaryEventStatus(event);
+}
+
+function resolveSummaryEventStatus(event) {
   const statuses = getEventStatusValues(event);
   const effectiveStatus = getEffectiveStatus(event);
   const flagStatuses = [
@@ -461,9 +460,70 @@ function getSummaryEventStatus(event) {
     statuses.some((status) => ["approved", "published"].includes(status)) ||
     [event.isApproved, event.approved, event.published, event.isPublished, event.isLive]
       .some(hasTrueFlag);
-  if (isExplicitlyCompletedEvent(event)) return "completed";
   if (explicitlyApproved) return "approved";
   return effectiveStatus === "pending" ? "unknown" : effectiveStatus;
+}
+
+function isEffectivelyCompleted(event) {
+  if (!event || typeof event !== "object") return false;
+
+  const statuses = getEventStatusValues(event);
+  if (
+    event.isCompleted === true ||
+    statuses.includes("completed") ||
+    normalizeStatus(event.status) === "completed"
+  ) {
+    return true;
+  }
+
+  const blockedStatuses = [
+    "cancelled",
+    "deleted",
+    "draft",
+    "expired",
+    "pending",
+    "rejected",
+    "revision",
+  ];
+  const hasBlockedFlag = [
+    event.cancelled,
+    event.canceled,
+    event.isCancelled,
+    event.deleted,
+    event.isDeleted,
+    event.draft,
+    event.isDraft,
+    event.expired,
+    event.isExpired,
+    event.pending,
+    event.isPending,
+    event.rejected,
+    event.isRejected,
+    event.disapproved,
+    event.revisionRequested,
+    event.needsRevision,
+  ].some(hasTrueFlag);
+  const isPublished =
+    statuses.includes("published") ||
+    [event.isPublished, event.published, event.isLive].some(hasTrueFlag);
+  if (
+    !isPublished ||
+    hasBlockedFlag ||
+    statuses.some((status) => blockedStatuses.includes(status))
+  ) {
+    return false;
+  }
+
+  try {
+    const endAt = eventBoundaryMillis(event, true);
+    return endAt !== null && Date.now() >= endAt;
+  } catch (error) {
+    console.warn("[OrganizerDashboard] Could not determine event completion:", {
+      eventId: event.eventId || event.id || "",
+      error,
+    });
+    return false;
+  }
 }
 
 function renderStatistics() {
@@ -473,19 +533,21 @@ function renderStatistics() {
   );
   setCount(
     "pendingApprovalCount",
-    organizerEvents.filter((event) => getSummaryEventStatus(event) === "pending").length,
+    organizerEvents.filter((event) =>
+      !isEffectivelyCompleted(event) &&
+      getSummaryEventStatus(event) === "pending",
+    ).length,
   );
   setCount(
     "approvedEventsCount",
     organizerEvents.filter((event) =>
-      ["approved", "published", "completed"].includes(getSummaryEventStatus(event)),
+      !isEffectivelyCompleted(event) &&
+      ["approved", "published"].includes(getSummaryEventStatus(event)),
     ).length,
   );
   setCount(
     "completedEventsCount",
-    organizerEvents.filter((event) =>
-      getSummaryEventStatus(event) === "completed",
-    ).length,
+    organizerEvents.filter(isEffectivelyCompleted).length,
   );
 }
 
@@ -493,12 +555,28 @@ function renderActionRows() {
   if (!actionRows) return;
   const actionableEvents = organizerEvents.filter((event) => {
     if (!eventBelongsToCurrentAccount(event, auth?.currentUser)) return false;
-    if (isTerminalActionEvent(event)) return false;
-    const workflowStatus = getEffectiveStatus(event);
-    const summaryStatus = getSummaryEventStatus(event);
-    return workflowStatus === "pending" ||
-      ["revision", "rejected", "draft"].includes(workflowStatus) ||
-      (workflowStatus === "approved" && summaryStatus === "approved");
+    if (isTerminalActionEvent(event) || isEffectivelyCompleted(event)) return false;
+    const excludedStatuses = [
+      "approved",
+      "cancelled",
+      "complete",
+      "completed",
+      "deleted",
+      "draft",
+      "ended",
+      "expired",
+      "finished",
+      "published",
+      "rejected",
+      "rescheduled",
+      "revision",
+    ];
+    const statuses = getEventStatusValues(event);
+    return (
+      getEffectiveEventStatus(event) === "pending" &&
+      getSummaryEventStatus(event) === "pending" &&
+      !statuses.some((status) => excludedStatuses.includes(status))
+    );
   }).sort((first, second) => {
     const firstCreated = toMillis(first.createdAt);
     const secondCreated = toMillis(second.createdAt);
@@ -529,10 +607,7 @@ function renderActionRows() {
 
 function renderHappeningNow() {
   if (!happeningNowList) return;
-  const happeningNow = getCurrentlyLivePublishedEvents(
-    getHappeningNowCandidates(),
-    Date.now(),
-  );
+  const happeningNow = getCurrentlyLivePublishedEvents(getHappeningNowCandidates());
   if (happeningNowEventsError && !happeningNow.length) {
     happeningNowList.innerHTML = `<div class="dashboard-empty-state compact"><strong>Could not load campus events</strong><span>${escapeHtml(happeningNowEventsError)}</span></div>`;
     return;
@@ -610,12 +685,16 @@ function renderUpcomingEvents() {
         hasTrueFlag(value) ||
         ["pending", "draft", "rejected", "revision", "cancelled", "completed"].includes(normalizeStatus(value)),
       );
+      const fullyApproved = isEventFullyApproved(event);
       return start !== null && start > now &&
         !hasIneligibleStatus &&
         (hasExplicitApprovalStatus ||
-          (isEventFullyApproved(event) && ["approved", "published"].includes(status)));
+          (fullyApproved && ["approved", "published"].includes(status)));
     })
-    .sort((first, second) => eventBoundaryMillis(first) - eventBoundaryMillis(second))
+    .sort((first, second) =>
+      (eventBoundaryMillis(first) ?? Number.MAX_SAFE_INTEGER) -
+      (eventBoundaryMillis(second) ?? Number.MAX_SAFE_INTEGER),
+    )
     .slice(0, 3);
 
   if (!upcoming.length) {
@@ -765,8 +844,6 @@ function startDashboardListeners(user) {
     }
 
     const pendingEventSources = new Set(eventQueries.map(([source]) => source));
-    const failedEventSources = new Set();
-    const eventSourcesAtLimit = new Set();
     const refreshEvents = () => {
       const documentsById = new Map();
       eventSnapshotsBySource.forEach((documents) => {
@@ -779,73 +856,77 @@ function startDashboardListeners(user) {
           }
         });
       });
-      organizerEvents = [...documentsById.values()]
-        .map(normalizeEvent)
-        .filter((event) => eventBelongsToCurrentAccount(event, user));
-      renderDashboard();
-      if (pendingEventSources.size === 0) {
-        if (failedEventSources.size === eventQueries.length) {
-          setDashboardMessage(
-            "events",
-            "Could not load your events. Check your connection and try again.",
-          );
-        } else {
-          setDashboardMessage(
-            "events",
-            eventSourcesAtLimit.size
-              ? "The dashboard event sample reached its 100-event source limit. Use All Events to browse the full paginated list."
-              : "",
-          );
+      organizerEvents = [];
+      documentsById.forEach((documentSnapshot) => {
+        const event = normalizeEvent(documentSnapshot);
+        if (eventBelongsToCurrentAccount(event, user)) {
+          organizerEvents.push(event);
         }
+      });
+      renderDashboard();
+      if (eventSnapshotsBySource.size > 0 || pendingEventSources.size === 0) {
         settleInitialDashboardSource("events");
       }
     };
 
-    unsubscribeEvents = eventQueries.map(([source, eventsQuery]) =>
-      onSnapshot(
-        query(eventsQuery, limit(100)),
-        (snapshot) => {
-          if (snapshot.size === 100) eventSourcesAtLimit.add(source);
-          else eventSourcesAtLimit.delete(source);
-          eventSnapshotsBySource.set(source, new Map(
-            snapshot.docs.map((documentSnapshot) => [documentSnapshot.id, documentSnapshot]),
-          ));
-          pendingEventSources.delete(source);
-          failedEventSources.delete(source);
-          refreshEvents();
-        },
-        (error) => {
-          console.error(`Unable to load organizer dashboard events (${source}):`, error.code, error.message);
-          pendingEventSources.delete(source);
-          failedEventSources.add(source);
-          refreshEvents();
-        },
-      ),
-    );
+    unsubscribeEvents = [];
+    eventQueries.forEach(([source, eventsQuery]) => {
+      try {
+        const unsubscribe = onSnapshot(
+          query(eventsQuery, limit(100)),
+          (snapshot) => {
+            eventSnapshotsBySource.set(source, new Map(
+              snapshot.docs.map((documentSnapshot) => [documentSnapshot.id, documentSnapshot]),
+            ));
+            pendingEventSources.delete(source);
+            refreshEvents();
+          },
+          (error) => {
+            console.error(`[OrganizerDashboard] Unable to load organizer dashboard events (${source}):`, error);
+            pendingEventSources.delete(source);
+            refreshEvents();
+          },
+        );
+        unsubscribeEvents.push(unsubscribe);
+      } catch (error) {
+        console.error(`[OrganizerDashboard] Unable to start event query (${source}):`, error);
+        pendingEventSources.delete(source);
+        refreshEvents();
+      }
+    });
 
-    const happeningNowQueries = [
-      [
-        "public-status",
-        query(eventsRef, where("status", "in", [
-          "approved", "Approved", "APPROVED",
-          "published", "Published", "PUBLISHED",
-          "completed", "Completed", "COMPLETED",
-          "ended", "Ended", "ENDED",
-          "rescheduled", "Rescheduled", "RESCHEDULED",
-          "ongoing", "Ongoing", "ONGOING",
-          "upcoming", "Upcoming", "UPCOMING",
-          "active", "Active", "ACTIVE",
-        ])),
-      ],
-      [
-        "public-publication-status",
-        query(eventsRef, where("publicationStatus", "in", [
-          "published", "Published", "PUBLISHED",
-        ])),
-      ],
-      ["public-published", query(eventsRef, where("published", "==", true))],
-      ["public-is-published", query(eventsRef, where("isPublished", "==", true))],
-    ];
+    let happeningNowQueries;
+    try {
+      happeningNowQueries = [
+        [
+          "public-status",
+          query(eventsRef, where("status", "in", [
+            "approved", "Approved", "APPROVED",
+            "published", "Published", "PUBLISHED",
+            "completed", "Completed", "COMPLETED",
+            "ended", "Ended", "ENDED",
+            "rescheduled", "Rescheduled", "RESCHEDULED",
+            "ongoing", "Ongoing", "ONGOING",
+            "upcoming", "Upcoming", "UPCOMING",
+            "active", "Active", "ACTIVE",
+          ])),
+        ],
+        [
+          "public-publication-status",
+          query(eventsRef, where("publicationStatus", "in", [
+            "published", "Published", "PUBLISHED",
+          ])),
+        ],
+        ["public-published", query(eventsRef, where("published", "==", true))],
+        ["public-is-published", query(eventsRef, where("isPublished", "==", true))],
+      ];
+    } catch (error) {
+      console.error("[OrganizerDashboard] Unable to create secondary Happening Now queries:", error);
+      happeningNowEventsLoading = false;
+      happeningNowEventsError = "Campus event sources are unavailable.";
+      renderHappeningNow();
+      return;
+    }
     const pendingHappeningNowSources = new Set(
       happeningNowQueries.map(([source]) => source),
     );
@@ -915,9 +996,9 @@ function startDashboardListeners(user) {
             refreshHappeningNowEvents();
           },
           (error) => {
-            console.warn(
-              `Unable to load EO dashboard Happening Now source (${source}):`,
-              { code: error?.code || "unknown" },
+            console.error(
+              `[OrganizerDashboard] Unable to load secondary Happening Now source (${source}):`,
+              error,
             );
             pendingHappeningNowSources.delete(source);
             failedHappeningNowSources.set(source, error);
@@ -939,14 +1020,12 @@ function startDashboardListeners(user) {
     }
   } catch (error) {
     console.error("Unable to start organizer event listener:", error.code, error.message);
-    setDashboardMessage("events", "Could not start loading your events. Please try again.");
     settleInitialDashboardSource("events");
   }
 
 }
 
 if (!isFirebaseConfigured || !auth || !db) {
-  setDashboardMessage("events", "Event data is unavailable. Please contact support.");
   pendingInitialDashboardSources.clear();
   signalDashboardPageReady();
 } else {
@@ -963,7 +1042,6 @@ if (!isFirebaseConfigured || !auth || !db) {
             return;
           }
           mountHelpBot({ role: "eventorganizer", ai: { firebaseConfig: app.options } });
-          setDashboardMessage("events", "Loading your dashboard...");
           startDashboardListeners(user);
           if (window.OrganizerNotificationData?.subscribe) {
             unsubscribeAcademicNotifications = window.OrganizerNotificationData.subscribe((state) => {
@@ -975,7 +1053,6 @@ if (!isFirebaseConfigured || !auth || !db) {
         },
         (error) => {
           console.error("Unable to observe organizer authentication state:", error.code, error.message);
-          setDashboardMessage("events", "Could not verify your session. Check your connection and try again.");
           pendingInitialDashboardSources.clear();
           signalDashboardPageReady();
         },
@@ -983,7 +1060,6 @@ if (!isFirebaseConfigured || !auth || !db) {
     })
     .catch((error) => {
       console.error("Unable to initialize organizer authentication state:", error.code, error.message);
-      setDashboardMessage("events", "Could not verify your session. Check your connection and try again.");
       pendingInitialDashboardSources.clear();
       signalDashboardPageReady();
     });
@@ -1010,7 +1086,6 @@ logoutButton?.addEventListener("click", async (event) => {
     window.location.replace(buildLogoutRedirectUrl(loginPath));
   } catch (error) {
     console.error("Unable to sign out organizer:", error);
-    setDashboardMessage("events", "Could not sign out. Your session is still active; please try again.");
     signingOut = false;
     logoutButton.disabled = false;
     if (auth?.currentUser) startDashboardListeners(auth.currentUser);

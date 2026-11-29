@@ -3829,6 +3829,119 @@
         );
       }
 
+      function parseStudentEventDateTime(dateValue, timeValue) {
+        try {
+          if (dateValue instanceof Date) return dateValue.getTime();
+          if (typeof dateValue?.toDate === "function") return dateValue.toDate().getTime();
+          if (typeof dateValue?.toMillis === "function") return dateValue.toMillis();
+          if (Number.isFinite(dateValue?.seconds)) return dateValue.seconds * 1000;
+          if (Number.isFinite(dateValue?._seconds)) return dateValue._seconds * 1000;
+          if (typeof dateValue === "number") return dateValue;
+          let text = String(dateValue || "").trim();
+          const time = String(timeValue || "").trim();
+          if (!text) return NaN;
+          if (/^\d{4}-\d{2}-\d{2}$/.test(text)) {
+            if (time) {
+              const match = time.match(/^(\d{1,2})(?::(\d{2}))?\s*(AM|PM)?$/i);
+              if (match) {
+                let hours = Number(match[1]);
+                const minutes = Number(match[2] || 0);
+                if (match[3]?.toUpperCase() === "PM" && hours < 12) hours += 12;
+                if (match[3]?.toUpperCase() === "AM" && hours === 12) hours = 0;
+                text += `T${String(hours).padStart(2, "0")}:${String(minutes).padStart(2, "0")}:00+08:00`;
+              } else {
+                text += `T${time}+08:00`;
+              }
+            } else {
+              text += "T00:00:00+08:00";
+            }
+          } else if (
+            /^\d{4}-\d{2}-\d{2}[T ]\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?$/.test(text)
+          ) {
+            text = `${text.replace(" ", "T")}+08:00`;
+          }
+          return Date.parse(text);
+        } catch (error) {
+          console.warn("[Student Events] Could not parse registration start:", error);
+          return NaN;
+        }
+      }
+
+      function getStudentRegistrationStart(data, eventStartAt) {
+        try {
+          const explicitStartAt =
+            data.registrationStartAt != null && data.registrationStartAt !== ""
+              ? Number(data.registrationStartAt)
+              : NaN;
+          if (Number.isFinite(explicitStartAt)) return explicitStartAt;
+          const registrationStart = data.registrationStart ?? data.registration_start;
+          const registrationDate =
+            data.registrationStartDate ?? data.registration_start_date;
+          const registrationTime =
+            data.registrationStartTime ?? data.registration_start_time;
+          const hasSeparateStart =
+            data.registrationStartAt != null && data.registrationStartAt !== "" ||
+            registrationStart != null && registrationStart !== "" ||
+            registrationDate != null && registrationDate !== "" ||
+            registrationTime != null && registrationTime !== "";
+          if (hasSeparateStart) {
+            return parseStudentEventDateTime(
+              registrationStart != null && registrationStart !== ""
+                ? registrationStart
+                : registrationDate,
+              registrationTime,
+            );
+          }
+          return Number.isFinite(Number(eventStartAt)) ? Number(eventStartAt) : NaN;
+        } catch (error) {
+          console.warn("[Student Events] Could not determine registration start:", error);
+          return NaN;
+        }
+      }
+
+      function getStudentEventCapacity(data) {
+        const values = [
+          data.maxCapacity,
+          data.max_capacity,
+          data.capacity,
+          data.maxSlots,
+          data.max_slots,
+          data.slots,
+        ];
+        const valid = (value) =>
+          value !== undefined &&
+          value !== null &&
+          value !== "" &&
+          Number.isFinite(Number(value)) &&
+          Number(value) >= 0;
+        const value = values.find((item) => valid(item) && Number(item) > 0) ??
+          values.find(valid);
+        return value === undefined || Number(value) <= 0 ? null : Number(value);
+      }
+
+      function getStudentRegisteredCount(data) {
+        const values = [
+          data.registeredCount,
+          data.registered_count,
+          data.participantsCount,
+          data.participants_count,
+          data.attendeesCount,
+          data.attendees_count,
+        ].filter((value) =>
+          value !== undefined &&
+          value !== null &&
+          value !== "" &&
+          Number.isFinite(Number(value)) &&
+          Number(value) >= 0,
+        ).map(Number);
+        const attendeeCount = Array.isArray(data.attendees)
+          ? data.attendees.length
+          : data.attendees && typeof data.attendees === "object"
+            ? Object.keys(data.attendees).length
+            : 0;
+        return Math.max(0, attendeeCount, ...values);
+      }
+
       function normalizeEvent(id, data) {
         const eventDateTimes = getEventDateRange(data);
         const startMs = eventDateTimes?.start.getTime() || 0;
@@ -3895,12 +4008,15 @@
                     )
                   : NaN;
 
-        const capacityVal = data.capacity !== undefined ? data.capacity : (data.maxCapacity || null);
-        const capacityNum = (capacityVal !== null && capacityVal !== undefined && !isNaN(Number(capacityVal)) && Number(capacityVal) > 0)
-          ? Number(capacityVal)
-          : null;
-
-        const regCount = typeof data.registeredCount === "number" ? data.registeredCount : (Number(data.registeredCount) || 0);
+        const capacityNum = getStudentEventCapacity(data);
+        const regCount = getStudentRegisteredCount(data);
+        const expectedParticipants = Math.max(
+          regCount,
+          Number.isFinite(Number(data.expectedParticipants ?? data.expected_participants))
+            ? Number(data.expectedParticipants ?? data.expected_participants)
+            : 0,
+        );
+        const registrationStartAt = getStudentRegistrationStart(data, startMs);
 
         return {
           id: String(id),
@@ -3928,7 +4044,25 @@
           endAt: endMs,
           hasExplicitEndTime,
           capacity: capacityNum,
+          maxCapacity: capacityNum,
+          capacityMode: capacityNum === null
+            ? data.capacityMode || "N/A"
+            : data.capacityMode && data.capacityMode !== "N/A"
+              ? data.capacityMode
+              : "Limited",
           registeredCount: regCount,
+          expectedParticipants,
+          registrationStart:
+            data.registrationStart ??
+            data.registration_start ??
+            data.registrationStartDate ??
+            data.registration_start_date ??
+            "",
+          registrationStartDate:
+            data.registrationStartDate ?? data.registration_start_date ?? "",
+          registrationStartTime:
+            data.registrationStartTime ?? data.registration_start_time ?? "",
+          registrationStartAt,
           registrationClosed:
             data.registrationClosed === true ||
             data.registrationEnabled === false ||
@@ -3978,12 +4112,16 @@
         ].map((status) =>
           String(status || "").trim().toLowerCase().replace(/[\s_-]+/g, " "),
         );
-        if (statusValues.includes("completed")) return "ended";
+        if (
+          statusValues.some((status) =>
+            ["completed", "complete", "ended", "finished"].includes(status),
+          ) ||
+          (ev.endAt > 0 && now >= ev.endAt)
+        ) return "ended";
         if (statusValues.some((status) => ["ongoing", "active", "live"].includes(status))) {
-          return now >= ev.endAt ? "ended" : "live";
+          return "live";
         }
         if (now < ev.startAt) return "upcoming";
-        if (now >= ev.endAt) return "ended";
         return "live";
       }
 
@@ -4002,6 +4140,9 @@
 
       function getRegistrationAvailability(ev, now = getNow()) {
         if (!systemAccessSettings.eventRegistrationEnabled) return { isOpen: false, reason: "system-closed" };
+        if (Number.isFinite(ev.registrationStartAt) && now < ev.registrationStartAt) {
+          return { isOpen: false, reason: "registration-not-open" };
+        }
         if (
           ev.registrationClosed ||
           ev.status === "closed" ||
@@ -4013,6 +4154,21 @@
           getEventClassification(ev, now) === "ended"
         ) return { isOpen: false, reason: "event-closed" };
         return { isOpen: true, reason: "available" };
+      }
+
+      function registrationOpeningLabel(ev) {
+        try {
+          return Number.isFinite(ev.registrationStartAt)
+            ? new Date(ev.registrationStartAt).toLocaleString("en-PH", {
+                timeZone: "Asia/Manila",
+                dateStyle: "medium",
+                timeStyle: "short",
+              })
+            : "";
+        } catch (error) {
+          console.warn("[Student Events] Could not format registration opening:", error);
+          return "";
+        }
       }
 
       function getRegistrationState(eventId) {
@@ -4027,6 +4183,13 @@
         if (registrationPendingIds.has(ev.id)) {
           return '<button type="button" class="btn-live-reg" disabled>Processing...</button>';
         }
+        if (
+          state !== "registered" &&
+          getRegistrationAvailability(ev).reason === "registration-not-open"
+        ) {
+          const openingLabel = registrationOpeningLabel(ev);
+          return `<button type="button" class="btn-live-reg" disabled>Registration Not Yet Open${openingLabel ? ` (opens ${escapeHTML(openingLabel)})` : ""}</button>`;
+        }
         if (state === "loading") {
           return '<button type="button" class="btn-live-reg" disabled>Checking registration...</button>';
         }
@@ -4040,6 +4203,10 @@
         const availability = getRegistrationAvailability(ev);
         if (availability.reason === "system-closed") {
           return `<button type="button" class="btn-live-reg" disabled>${EVENT_REGISTRATION_CLOSED_MESSAGE}</button>`;
+        }
+        if (availability.reason === "registration-not-open") {
+          const openingLabel = registrationOpeningLabel(ev);
+          return `<button type="button" class="btn-live-reg" disabled>Registration Not Yet Open${openingLabel ? ` (opens ${escapeHTML(openingLabel)})` : ""}</button>`;
         }
         if (availability.reason === "registration-closed") {
           return '<button type="button" class="btn-live-reg" disabled>Registration Closed</button>';
@@ -4075,6 +4242,7 @@
         const isUpcoming = !isCancelled && !isRescheduled && !isCompleted && classification === "upcoming";
 
         const activeStatus = filterState.status || filterState.reg || "all";
+        if (isCompleted && activeStatus !== "completed") return false;
 
         // Date range matching
         const hasRange = Boolean(filterState.from && filterState.to);
@@ -5597,7 +5765,6 @@
 
               // Details toggle
               const isDetailsOpen = openDetailsEventIds.has(ev.id);
-              const detailsLabel = isDetailsOpen ? "Hide details" : "Details";
 
               let detailsBlock = "";
               if (isDetailsOpen) {
@@ -5685,8 +5852,8 @@
                     <div class="live-card-buttons">
                       ${actionsHtml}
                     </div>
-                    <button type="button" class="btn-live-details" data-action="toggle-details" data-event-id="${ev.id}">
-                      ${detailsLabel}
+                    <button type="button" class="btn-live-details" data-action="open-modal" data-event-id="${ev.id}">
+                      Details
                     </button>
                   </div>
                 </article>
@@ -6405,6 +6572,20 @@
             const id = regBtn.dataset.eventId;
             const ev = id && rawEventsMap.get(id);
             if (ev && window.RecovibeStudentEventDetails) {
+              const availability = getRegistrationAvailability(ev);
+              if (!availability.isOpen) {
+                const message = availability.reason === "registration-not-open"
+                  ? `Registration Not Yet Open${registrationOpeningLabel(ev) ? ` (opens ${registrationOpeningLabel(ev)})` : ""}`
+                  : availability.reason === "full"
+                    ? "Fully Booked"
+                    : availability.reason === "registration-closed"
+                      ? "Registration Closed"
+                      : availability.reason === "event-closed"
+                        ? "This event is no longer open for registration."
+                        : EVENT_REGISTRATION_CLOSED_MESSAGE;
+                showToast(message);
+                return;
+              }
               const confirmationEvent = {
                 ...(ev.raw || {}),
                 ...ev,
@@ -6460,10 +6641,24 @@
             e.preventDefault();
             const id = modalBtn.dataset.eventId;
             const ev = rawEventsMap.get(id);
-            if (ev && window.RecovibeEventDetails) {
-              window.RecovibeStudentEventDetails?.open(ev.raw || ev);
+            if (ev && window.RecovibeStudentEventDetails) {
+              window.RecovibeStudentEventDetails.open({
+                ...(ev.raw || {}),
+                ...ev,
+              });
             }
             return;
+          }
+
+          const liveEventCard = target.closest(".live-card[data-event-id]");
+          if (liveEventCard && !target.closest("button, a, input, select, textarea")) {
+            const ev = rawEventsMap.get(liveEventCard.dataset.eventId);
+            if (ev && window.RecovibeStudentEventDetails) {
+              window.RecovibeStudentEventDetails.open({
+                ...(ev.raw || {}),
+                ...ev,
+              });
+            }
           }
         });
       }

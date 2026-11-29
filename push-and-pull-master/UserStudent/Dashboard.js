@@ -335,7 +335,8 @@ function matchesEventSearch(event) {
 }
 
 function getDashboardEventDetails(eventId, event) {
-  const capacity = Number(event.capacity) || 0;
+  const capacity = getStudentEventCapacity(event);
+  const capacityKnown = capacity > 0;
   const registeredCount = Math.max(0, Number(event.registeredCount) || 0);
   const details = {
     ...(eventDetailsDataMap.get(eventId) || event),
@@ -343,10 +344,22 @@ function getDashboardEventDetails(eventId, event) {
     eventId,
     name: event.name,
     title: event.name,
-    capacity,
-    maxCapacity: capacity,
-    maxSlots: capacity,
+    capacity: capacityKnown ? capacity : null,
+    maxCapacity: capacityKnown ? capacity : null,
+    maxSlots: capacityKnown ? capacity : null,
+    capacityMode: capacityKnown ? event.capacityMode : "N/A",
     registeredCount,
+    expectedParticipants:
+      Number(event.expectedParticipants) > 0
+        ? Number(event.expectedParticipants)
+        : registeredCount,
+    registrationStart:
+      event.registrationStart ||
+      event.registration_start ||
+      event.registrationStartDate ||
+      event.registration_start_date ||
+      "",
+    registrationStartAt: event.registrationStartAt,
   };
   if (capacity > 0) {
     details.slotsOpen = Math.max(0, capacity - registeredCount);
@@ -430,6 +443,122 @@ function getRegistrationDeadlineAt(event) {
   return NaN;
 }
 
+function parseStudentEventDateTime(dateValue, timeValue) {
+  try {
+    if (dateValue instanceof Date) return dateValue.getTime();
+    if (typeof dateValue?.toDate === "function") return dateValue.toDate().getTime();
+    if (typeof dateValue?.toMillis === "function") return dateValue.toMillis();
+    if (Number.isFinite(dateValue?.seconds)) return dateValue.seconds * 1000;
+    if (Number.isFinite(dateValue?._seconds)) return dateValue._seconds * 1000;
+    if (typeof dateValue === "number") return dateValue;
+    let text = String(dateValue || "").trim();
+    const time = String(timeValue || "").trim();
+    if (!text && time) return NaN;
+    if (/^\d{4}-\d{2}-\d{2}$/.test(text)) {
+      if (time) {
+        const match = time.match(/^(\d{1,2})(?::(\d{2}))?\s*(AM|PM)?$/i);
+        if (match) {
+          let hours = Number(match[1]);
+          const minutes = Number(match[2] || 0);
+          if (match[3]?.toUpperCase() === "PM" && hours < 12) hours += 12;
+          if (match[3]?.toUpperCase() === "AM" && hours === 12) hours = 0;
+          text += `T${String(hours).padStart(2, "0")}:${String(minutes).padStart(2, "0")}:00+08:00`;
+        } else {
+          text += `T${time}+08:00`;
+        }
+      } else {
+        text += "T00:00:00+08:00";
+      }
+    } else if (
+      /^\d{4}-\d{2}-\d{2}[T ]\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?$/.test(text)
+    ) {
+      text = `${text.replace(" ", "T")}+08:00`;
+    }
+    return Date.parse(text);
+  } catch (error) {
+    console.warn("Could not parse student event date/time:", error);
+    return NaN;
+  }
+}
+
+function getStudentEventRegistrationStart(event, fallbackStartAt) {
+  try {
+    const explicitStartAt =
+      event.registrationStartAt != null && event.registrationStartAt !== ""
+        ? Number(event.registrationStartAt)
+        : NaN;
+    if (Number.isFinite(explicitStartAt)) return explicitStartAt;
+    const registrationStart =
+      event.registrationStart ?? event.registration_start;
+    const registrationDate =
+      event.registrationStartDate ?? event.registration_start_date;
+    const registrationTime =
+      event.registrationStartTime ?? event.registration_start_time;
+    const hasRegistrationStart =
+      event.registrationStartAt != null && event.registrationStartAt !== "" ||
+      registrationStart != null && registrationStart !== "" ||
+      registrationDate != null && registrationDate !== "" ||
+      registrationTime != null && registrationTime !== "";
+    if (hasRegistrationStart) {
+      return parseStudentEventDateTime(
+        registrationStart != null && registrationStart !== ""
+          ? registrationStart
+          : registrationDate,
+        registrationTime,
+      );
+    }
+    return Number.isFinite(Number(fallbackStartAt))
+      ? Number(fallbackStartAt)
+      : NaN;
+  } catch (error) {
+    console.warn("Could not determine student event registration start:", error);
+    return NaN;
+  }
+}
+
+function getStudentEventCapacity(data) {
+  const values = [
+    data.maxCapacity,
+    data.max_capacity,
+    data.capacity,
+    data.maxSlots,
+    data.max_slots,
+    data.slots,
+  ];
+  const isValid = (candidate) =>
+    candidate !== undefined &&
+    candidate !== null &&
+    candidate !== "" &&
+    Number.isFinite(Number(candidate)) &&
+    Number(candidate) >= 0;
+  const value = values.find((candidate) => isValid(candidate) && Number(candidate) > 0) ??
+    values.find((candidate) => isValid(candidate));
+  return value === undefined ? 0 : Number(value);
+}
+
+function getStudentEventRegisteredCount(data) {
+  const values = [
+    data.registeredCount,
+    data.registered_count,
+    data.participantsCount,
+    data.participants_count,
+    data.attendeesCount,
+    data.attendees_count,
+  ].filter((value) =>
+    value !== undefined &&
+    value !== null &&
+    value !== "" &&
+    Number.isFinite(Number(value)) &&
+    Number(value) >= 0,
+  ).map(Number);
+  const attendeeCount = Array.isArray(data.attendees)
+    ? data.attendees.length
+    : data.attendees && typeof data.attendees === "object"
+      ? Object.keys(data.attendees).length
+      : 0;
+  return Math.max(0, attendeeCount, ...values);
+}
+
 function normalizeRegistrationStatus(value) {
   return String(value || "")
     .trim()
@@ -487,6 +616,23 @@ function getRegistrationBlockReason(event, now = getNow(), eventEndMs = event.en
     event.availability,
   ];
   const deadlineAt = getRegistrationDeadlineAt(event);
+  const registrationStartAt = Number(
+    event.registrationStartAt ??
+      getStudentEventRegistrationStart(event, event.startMs ?? event.startAt),
+  );
+  if (Number.isFinite(registrationStartAt) && now < registrationStartAt) {
+    let openingTime = "";
+    try {
+      openingTime = new Date(registrationStartAt).toLocaleString("en-PH", {
+        timeZone: "Asia/Manila",
+        dateStyle: "medium",
+        timeStyle: "short",
+      });
+    } catch (error) {
+      console.warn("Could not format student registration opening time:", error);
+    }
+    return `Registration Not Yet Open${openingTime ? ` (opens ${openingTime})` : ""}`;
+  }
   const fullStatus = statuses.some(isFullRegistrationStatus);
   const endedStatus = [
     event.status,
@@ -839,6 +985,17 @@ function normalizeEvent(id, data) {
       data.registrationCloseDate ||
       data.registration_close_date ||
       "",
+    registrationStart:
+      data.registrationStart ??
+      data.registration_start ??
+      data.registrationStartDate ??
+      data.registration_start_date ??
+      "",
+    registrationStartDate:
+      data.registrationStartDate ?? data.registration_start_date ?? "",
+    registrationStartTime:
+      data.registrationStartTime ?? data.registration_start_time ?? "",
+    registrationStartAt: getStudentEventRegistrationStart(data, startMs),
     startAt: data.startAt || new Date(startMs).toISOString(),
     endAt: data.endAt || new Date(endMs).toISOString(),
     startMs: startMs,
@@ -944,11 +1101,21 @@ function normalizeEvent(id, data) {
     creatorRole: data.creatorRole || data.createdByRole || "",
     eventSource: data.eventSource || "",
     organizer: data.organizer || "",
-    capacity: Number(
-      data.capacity ?? data.maxCapacity ?? data.maxSlots ?? data.slots ?? 0,
+    capacity: getStudentEventCapacity(data),
+    maxCapacity: getStudentEventCapacity(data),
+    capacityMode: getStudentEventCapacity(data) > 0
+      ? data.capacityMode && data.capacityMode !== "N/A"
+        ? data.capacityMode
+        : "Limited"
+      : data.capacityMode || "N/A",
+    registeredCount: getStudentEventRegisteredCount(data),
+    expectedParticipants: Math.max(
+      getStudentEventRegisteredCount(data),
+      Number.isFinite(Number(data.expectedParticipants ?? data.expected_participants))
+        ? Number(data.expectedParticipants ?? data.expected_participants)
+        : 0,
     ),
-    capacityMode: data.capacityMode || "",
-    registeredCount: Number(data.registeredCount ?? data.registered_count ?? 0),
+    attendees: data.attendees,
     slotsOpen: data.slotsOpen ?? data.slots_open,
     availableSlots: data.availableSlots ?? data.available_slots,
     slotsLeft: data.slotsLeft ?? data.slots_left,
@@ -2325,7 +2492,21 @@ function initDataListeners(authenticatedUser = auth?.currentUser) {
         if (!event) return;
         const realtimeEvent = realtimeEventsMap.get(event.id);
         if (realtimeEvent) {
-          event.registeredCount = realtimeEvent.registeredCount ?? event.registeredCount;
+          event.registeredCount = Math.max(
+            Number(event.registeredCount) || 0,
+            Number(realtimeEvent.registeredCount) || 0,
+          );
+          event.expectedParticipants = Math.max(
+            Number(event.expectedParticipants) || 0,
+            Number(realtimeEvent.expectedParticipants) || 0,
+            event.registeredCount,
+          );
+          if (!(Number(event.capacity) > 0) && Number(realtimeEvent.capacity) > 0) {
+            event.capacity = realtimeEvent.capacity;
+            event.maxCapacity = realtimeEvent.maxCapacity || realtimeEvent.capacity;
+            event.maxSlots = realtimeEvent.maxSlots || realtimeEvent.capacity;
+            event.capacityMode = "Limited";
+          }
           event.checkedInCount = realtimeEvent.checkedInCount ?? event.checkedInCount;
         }
         publishedEvents.set(event.id, event);
@@ -2630,6 +2811,20 @@ function wireEvents() {
         renderUpcoming();
       }
       return;
+    }
+
+    const liveEventCard = e.target.closest(
+      "#happeningNowList .event-card--live[data-event-id]",
+    );
+    if (liveEventCard && !e.target.closest("button, a, input, select, textarea")) {
+      const eventId = liveEventCard.getAttribute("data-event-id");
+      const event = eventId && rawEventsMap.get(eventId);
+      if (event && window.RecovibeStudentEventDetails) {
+        window.RecovibeStudentEventDetails.open(
+          getDashboardEventDetails(eventId, event),
+          { dashboard: true },
+        );
+      }
     }
   });
 

@@ -1,6 +1,7 @@
 import { doc, serverTimestamp, updateDoc } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 import { auth, authReady, db, rtdb } from "../UserStudent/firebaseConfig.js";
 import { get, push, ref, set } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
+import { normalizeVenueName } from "../venueNames.js";
 
 const draftIdPattern = /^[A-Za-z0-9_-]+$/;
 let pendingNavigationHref = "";
@@ -22,6 +23,18 @@ const draftUserEditedFields = new Set();
 const favoriteClickStart = new WeakMap();
 const targetSectionPattern = /^\d-\d$/;
 const targetSectionPartialPattern = /^(?:\d(?:-\d?)?)?$/;
+
+function normalizeSavedVenueList(venues) {
+  const values = Array.isArray(venues) ? venues : [venues];
+  return [...new Set(values.flatMap((venue) => String(venue || "")
+    .split(" + ")
+    .map(normalizeVenueName)
+    .filter(Boolean)))];
+}
+
+function normalizeSavedVenueValue(venue) {
+  return normalizeSavedVenueList(venue).join(" + ");
+}
 
 function getFavoriteValue(button) {
   const pressed = button.getAttribute("aria-pressed");
@@ -387,10 +400,11 @@ function collectInsidePupVenue() {
     .filter(Boolean);
   const rooms = [...new Set([...chipRooms, ...storedRooms])];
   const pendingRoom = document.getElementById("insidePupRoomInput")?.value || "";
-  const location = campus === "CITE"
-    ? "CITE"
-    : campus === "PUP Biñan"
-      ? [campus, building].filter(Boolean).join(" — ")
+  const normalizedCampus = /(?:CITE|SITE)/i.test(campus) ? "Canlalay" : campus;
+  const location = normalizedCampus === "Canlalay"
+    ? "Canlalay"
+    : normalizedCampus === "PUP Biñan"
+      ? [normalizedCampus, building].filter(Boolean).join(" — ")
       : "";
   const customVenueName = location
     ? `${location}${rooms.length ? ` (Rooms: ${rooms.join(", ")})` : ""}`
@@ -400,7 +414,7 @@ function collectInsidePupVenue() {
     : getFieldValue("customVenueAddress");
 
   return {
-    campus,
+    campus: normalizedCampus,
     building,
     rooms,
     pendingRoom,
@@ -849,7 +863,9 @@ function restoreInsidePupVenue(form, venueDetails) {
   const building = form.querySelector("#insidePupBuilding");
   const roomNumbers = form.querySelector("#insidePupRoomNumbersState");
   const pendingRoom = form.querySelector("#insidePupRoomInput");
-  if (campus) campus.value = String(venueDetails.campus || "");
+  const savedCampus = String(venueDetails.campus || "");
+  const normalizedCampus = /(?:CITE|SITE)/i.test(savedCampus) ? "Canlalay" : savedCampus;
+  if (campus) campus.value = normalizedCampus;
   if (building) building.value = String(venueDetails.building || "");
   if (roomNumbers) {
     roomNumbers.value = Array.isArray(venueDetails.rooms)
@@ -866,7 +882,8 @@ function restoreCanonicalDraftFields(form, draft) {
   const rooms = Array.isArray(venueDetails.rooms)
     ? venueDetails.rooms.map(String).filter(Boolean)
     : [];
-  const campus = String(venueDetails.campus || "");
+  const savedCampus = String(venueDetails.campus || "");
+  const campus = /(?:CITE|SITE)/i.test(savedCampus) ? "Canlalay" : savedCampus;
   const building = String(venueDetails.building || "");
   const venueLocation = campus === "PUP Biñan"
     ? [campus, building].filter(Boolean).join(" — ")
@@ -895,7 +912,7 @@ function restoreCanonicalDraftFields(form, draft) {
     dailySchedule: [draft.dailySchedule],
     timeStart: [draft.timeStart, timeParts[0]],
     timeEnd: [draft.timeEnd, timeParts[1]],
-    venue: [draft.venue, draft.location],
+    venue: [normalizeSavedVenueValue(draft.venue), normalizeSavedVenueValue(draft.location)],
     customVenueName: [draft.customVenueName, draft.venueName, computedVenueName, draft.building],
     customVenueAddress: [
       draft.customVenueAddress,
@@ -1238,8 +1255,19 @@ function synchronizeHydratedDraft(draft) {
     new Event("input", { bubbles: true }),
   );
   validateTargetSections(true);
+  const selectedVenues = normalizeSavedVenueList(
+    Array.isArray(draft.selectedVenues) && draft.selectedVenues.length
+      ? draft.selectedVenues
+      : draft.venue || draft.location,
+  );
+  const normalizedDraft = {
+    ...draft,
+    venue: selectedVenues.join(" + "),
+    location: selectedVenues.join(" + "),
+    selectedVenues,
+  };
   window.dispatchEvent(new CustomEvent("create-event-draft-hydrated", {
-    detail: { draft },
+    detail: { draft: normalizedDraft },
   }));
 }
 

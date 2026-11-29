@@ -1540,7 +1540,11 @@ select:focus-visible {
   gap: 7px;
   flex-wrap: wrap;
 }
-.published-event-actions button {
+.published-event-actions button,
+.published-event-actions a {
+  display: inline-flex;
+  align-items: center;
+  text-decoration: none;
   border: 1px solid var(--line);
   border-radius: 7px;
   background: var(--paper);
@@ -1549,7 +1553,8 @@ select:focus-visible {
   font-size: 12px;
   font-weight: 600;
 }
-.published-event-actions button:hover {
+.published-event-actions button:hover,
+.published-event-actions a:hover {
   background: #f4f1ea;
   border-color: var(--maroon);
 }

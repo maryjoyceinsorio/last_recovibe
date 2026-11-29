@@ -35,7 +35,8 @@ const dom = {
   today: document.getElementById("teacherToday"),
   userName: document.getElementById("userName"),
   userAvatar: document.getElementById("userAvatar"),
-  comingUp: document.getElementById("comingUpContent"),
+  happeningNow: document.getElementById("happeningNowContent"),
+  upcomingEvents: document.getElementById("upcomingEventsContent"),
   calendar: document.getElementById("calendarContent"),
   calendarLabel: document.getElementById("calendarMonthLabel"),
   calendarPrevious: document.getElementById("calendarPrevious"),
@@ -280,11 +281,23 @@ function normalizeEvent(id, event) {
 
   const title = String(event.title || event.name || event.eventName || "Untitled event");
   const venueParts = [event.location, event.room].filter((part) => String(part || "").trim());
-  const capacityMissing =
-    event.capacity === null ||
-    event.capacity === undefined ||
-    String(event.capacity).trim() === "";
-  const capacity = capacityMissing ? Number.NaN : Number(event.capacity);
+  const capacityValue = [
+    event.maxCapacity,
+    event.capacity,
+    event.maxSlots,
+    event.slots,
+  ].find((value) => value !== null && value !== undefined && String(value).trim() !== "");
+  const capacity = capacityValue === undefined ? Number.NaN : Number(capacityValue);
+  const attendeeCount = Array.isArray(event.attendees) ? event.attendees.length : undefined;
+  const registeredValue = [
+    event.registeredCount,
+    event.participantsCount,
+    event.attendeesCount,
+    event.attendeeCount,
+    attendeeCount,
+    event.expectedParticipants,
+  ].find((value) => value !== null && value !== undefined && String(value).trim() !== "");
+  const registeredCount = registeredValue === undefined ? 0 : Number(registeredValue);
   return {
     id: String(id),
     raw: event,
@@ -294,9 +307,9 @@ function normalizeEvent(id, event) {
     start,
     end,
     date: startDate,
-    capacity: Number.isFinite(capacity) && capacity >= 0 ? capacity : null,
-    registeredCount: Number.isFinite(Number(event.registeredCount))
-      ? Math.max(0, Number(event.registeredCount))
+    capacity: Number.isFinite(capacity) && capacity >= 0 ? Math.floor(capacity) : null,
+    registeredCount: Number.isFinite(registeredCount)
+      ? Math.max(0, Math.floor(registeredCount))
       : 0,
   };
 }
@@ -307,25 +320,6 @@ function formatTime(timestamp) {
     hour: "numeric",
     minute: "2-digit",
   }).format(new Date(timestamp));
-}
-
-function formatDayHeading(key, todayKey, tomorrowKey) {
-  const [year, month, day] = key.split("-").map(Number);
-  if (key === todayKey) return "Today";
-  if (key === tomorrowKey) {
-    return `Tomorrow · ${new Intl.DateTimeFormat("en-US", {
-      timeZone: TIME_ZONE,
-      weekday: "short",
-      month: "short",
-      day: "numeric",
-    }).format(new Date(manilaTimestamp(year, month, day, 12)))}`;
-  }
-  return new Intl.DateTimeFormat("en-US", {
-    timeZone: TIME_ZONE,
-    weekday: "short",
-    month: "short",
-    day: "numeric",
-  }).format(new Date(manilaTimestamp(year, month, day, 12)));
 }
 
 function eventChip(event, now, todayKey) {
@@ -347,66 +341,86 @@ function renderError(message, retryType) {
   return `<div class="section-error"><span>${escapeHTML(message)}</span><button type="button" data-retry="${retryType}">Retry</button></div>`;
 }
 
-function renderComingUp() {
-  if (state.eventsLoading) return;
+function formatEventDateParts(key) {
+  const [year, month, day] = key.split("-").map(Number);
+  const date = new Date(Date.UTC(year, month - 1, day, 12));
+  return {
+    month: new Intl.DateTimeFormat("en-US", { timeZone: "UTC", month: "short" }).format(date),
+    day: String(day),
+    year: String(year),
+  };
+}
+
+function renderEventCard(event, now, todayKey) {
+  const date = formatEventDateParts(event.date);
+  const ariaLabel = `${event.title}, ${formatTime(event.start)} to ${formatTime(event.end)}. Open event details`;
+  const count = event.capacity === null
+    ? `${event.registeredCount} registered`
+    : `${event.registeredCount} of ${event.capacity} registered`;
+  return `<article class="event-row">
+    <button class="event-row-main" type="button" data-event-id="${escapeHTML(event.id)}" aria-label="${escapeHTML(ariaLabel)}">
+      <span class="event-date"><span class="mon">${escapeHTML(date.month)}</span><span class="day">${escapeHTML(date.day)}</span><span class="year">${escapeHTML(date.year)}</span></span>
+      <span class="event-info">
+        <span class="event-title-line"><strong class="event-title">${escapeHTML(event.title)}</strong>${eventChip(event, now, todayKey)}</span>
+        <span class="event-meta">${escapeHTML(formatTime(event.start))} – ${escapeHTML(formatTime(event.end))}</span>
+        <span class="event-venue">${escapeHTML(event.venue)}</span>
+        <span class="event-registered">${escapeHTML(count)}</span>
+      </span>
+    </button>
+    <button class="event-details-button" type="button" data-event-id="${escapeHTML(event.id)}">View details</button>
+  </article>`;
+}
+
+function renderDashboardEvents() {
+  if (state.eventsLoading) {
+    dom.happeningNow.innerHTML = '<div class="skeleton-row" aria-hidden="true"></div>';
+    dom.upcomingEvents.innerHTML = '<div class="skeleton-row" aria-hidden="true"></div>';
+    return;
+  }
   if (state.eventsError) {
-    dom.comingUp.innerHTML = renderError(state.eventsError, "events");
+    dom.happeningNow.innerHTML = renderError(state.eventsError, "events");
+    dom.upcomingEvents.innerHTML = renderError(state.eventsError, "events");
     return;
   }
 
   const now = Date.now();
-  const today = getManilaParts(now);
-  const todayKey = dateKey(today);
-  const tomorrowKey = dateKey({
-    ...getManilaParts(now + DAY_MS),
-  });
-  const candidates = state.events
-    .filter((event) => {
-      const live = event.start <= now && event.end >= now;
-      return live || (event.start >= now && event.start <= now + UPCOMING_MS);
-    })
-    .sort((first, second) => {
-      const firstLive = first.start <= now && first.end >= now;
-      const secondLive = second.start <= now && second.end >= now;
-      return Number(secondLive) - Number(firstLive) || first.start - second.start;
-    })
+  const todayKey = dateKey(getManilaParts(now));
+  const happening = state.events
+    .filter((event) => event.start <= now && event.end >= now)
+    .sort((first, second) => first.start - second.start);
+  const upcoming = state.events
+    .filter((event) => event.start > now && event.start <= now + UPCOMING_MS)
+    .sort((first, second) => first.start - second.start)
     .slice(0, 6);
 
-  if (!candidates.length) {
-    dom.comingUp.innerHTML = '<div class="empty-state">Nothing coming up. Events starting in the next 7 days will appear here.</div>';
+  dom.happeningNow.innerHTML = happening.length
+    ? happening.map((event) => renderEventCard(event, now, todayKey)).join("")
+    : '<div class="empty-state">No events are happening right now.</div>';
+  dom.upcomingEvents.innerHTML = upcoming.length
+    ? upcoming.map((event) => renderEventCard(event, now, todayKey)).join("")
+    : '<div class="empty-state">No events starting in the next 7 days.</div>';
+}
+
+function openEventDetails(eventId) {
+  const event = state.events.find((item) => item.id === eventId);
+  if (!event) return;
+  if (!window.RecovibeEventDetails || typeof window.RecovibeEventDetails.open !== "function") {
+    console.error("The shared event details modal is unavailable.");
     return;
   }
-
-  const groups = [];
-  candidates.forEach((event) => {
-    const live = event.start <= now && event.end >= now;
-    const heading = live ? "Happening now" : formatDayHeading(event.date, todayKey, tomorrowKey);
-    let group = groups.find((item) => item.heading === heading);
-    if (!group) {
-      group = { heading, events: [] };
-      groups.push(group);
-    }
-    group.events.push(event);
+  const modalEvent = {
+    ...event.raw,
+    id: event.id,
+    eventId: event.id,
+    capacity: event.capacity,
+    maxCapacity: event.capacity,
+    registeredCount: event.registeredCount,
+    expectedParticipants: event.raw.expectedParticipants ?? event.registeredCount,
+  };
+  window.RecovibeEventDetails.open(modalEvent, {
+    actionLabel: "View Event",
+    onAction: () => window.location.assign(`TeacherAllEvent.html?eventId=${encodeURIComponent(event.id)}`),
   });
-
-  dom.comingUp.innerHTML = groups.map((group) => `
-    <div class="event-group">
-      <h3>${escapeHTML(group.heading)}</h3>
-      ${group.events.map((event) => {
-        const href = `TeacherAllEvent.html?eventId=${encodeURIComponent(event.id)}`;
-        const count = event.capacity === null
-          ? ""
-          : `<p class="event-registered">${event.registeredCount} of ${event.capacity} registered</p>`;
-        return `<a class="event-row" href="${escapeHTML(href)}" aria-label="${escapeHTML(`${event.title}, ${formatTime(event.start)} to ${formatTime(event.end)}. Open event details`)}">
-          <span class="event-time"><span>${escapeHTML(formatTime(event.start))}</span><span>${escapeHTML(formatTime(event.end))}</span></span>
-          <span class="event-info">
-            <span class="event-title-line"><strong class="event-title">${escapeHTML(event.title)}</strong>${eventChip(event, now, todayKey)}</span>
-            <span class="event-venue">${escapeHTML(event.venue)}</span>
-            ${count}
-          </span>
-        </a>`;
-      }).join("")}
-    </div>`).join("");
 }
 
 function calendarMonthName(month) {
@@ -468,7 +482,7 @@ function renderCalendar() {
   const selectedList = selectedEvents.length
     ? `<div class="selected-day-events"><h3>${escapeHTML(formatCalendarDate(state.selectedDate))}</h3>${selectedEvents
       .sort((first, second) => first.start - second.start)
-      .map((event) => `<a href="TeacherAllEvent.html?eventId=${encodeURIComponent(event.id)}"><span>${escapeHTML(event.title)}</span><small>${escapeHTML(formatTime(event.start))}</small></a>`)
+      .map((event) => `<button type="button" data-event-id="${escapeHTML(event.id)}"><span>${escapeHTML(event.title)}</span><small>${escapeHTML(formatTime(event.start))}</small></button>`)
       .join("")}</div>`
     : "";
   const monthEmpty = anyMonthEvents ? "" : '<p class="empty-state calendar-empty">No events scheduled this month.</p>';
@@ -748,7 +762,7 @@ function renderHeader() {
 
 function renderAll() {
   renderHeader();
-  renderComingUp();
+  renderDashboardEvents();
   renderCalendar();
   renderNotifications();
   signalDashboardPageReady();
@@ -1015,6 +1029,11 @@ dom.calendar.addEventListener("click", (event) => {
   renderCalendar();
 });
 document.addEventListener("click", (event) => {
+  const eventButton = event.target.closest("[data-event-id]");
+  if (eventButton) {
+    openEventDetails(eventButton.dataset.eventId);
+    return;
+  }
   const retry = event.target.closest("[data-retry]");
   if (!retry) return;
   if (retry.dataset.retry === "events") subscribeEvents(state.uid);
@@ -1061,11 +1080,11 @@ function scheduleMinuteUpdates() {
   const delay = 60000 - (Date.now() % 60000);
   nextMinuteTimeout = setTimeout(() => {
     renderHeader();
-    renderComingUp();
+    renderDashboardEvents();
     renderNotifications();
     minuteInterval = setInterval(() => {
       renderHeader();
-      renderComingUp();
+      renderDashboardEvents();
       renderNotifications();
     }, 60000);
   }, delay);
@@ -1078,7 +1097,7 @@ window.addEventListener("focus", renderNotifications);
 
 updateSidebarProfile();
 renderHeader();
-renderComingUp();
+renderDashboardEvents();
 renderCalendar();
 renderNotifications();
 startTeacherNotificationData(onNotificationData, { includeEvents: false });

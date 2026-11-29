@@ -59,6 +59,7 @@
   </style>
    <link rel="stylesheet" href="../SidebarLayout.css" />
    <script defer src="../SidebarLayout.js"></script>
+  </head>
   <body>
     <svg class="icon-library" aria-hidden="true" focusable="false">
       <symbol id="teacher-icon-dashboard" viewBox="0 0 20 20">
@@ -164,12 +165,21 @@
         </header>
 
         <div class="dashboard-grid">
-          <section class="panel coming-up-panel" aria-labelledby="comingUpHeading">
+          <section class="panel events-panel" aria-labelledby="happeningNowHeading">
             <div class="panel-heading">
-              <h2 id="comingUpHeading">Coming up</h2>
+              <h2 id="happeningNowHeading">Happening Now</h2>
               <a class="panel-link" href="TeacherAllEvent.html">See all events</a>
             </div>
-            <div class="panel-body event-list" id="comingUpContent" aria-live="polite">
+            <div class="panel-body event-list" id="happeningNowContent" aria-live="polite">
+            </div>
+          </section>
+
+          <section class="panel events-panel" aria-labelledby="upcomingEventsHeading">
+            <div class="panel-heading">
+              <h2 id="upcomingEventsHeading">Upcoming Events</h2>
+              <a class="panel-link" href="TeacherAllEvent.html">See all events</a>
+            </div>
+            <div class="panel-body event-list" id="upcomingEventsContent" aria-live="polite">
             </div>
           </section>
 
@@ -207,6 +217,7 @@
       </main>
     </div>
 
+    <script src="../EventDetailsModal.js"></script>
     <script src="TeacherEventVisibility.js"></script>
     <script type="module" src="TeacherDashBoard.js"></script>
     <script>

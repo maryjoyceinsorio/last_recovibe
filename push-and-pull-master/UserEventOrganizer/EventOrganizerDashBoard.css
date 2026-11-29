@@ -67,6 +67,13 @@
 
 .dashboard-statistics {
   margin-bottom: 22px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+@media (max-width: 860px) {
+  .dashboard-statistics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 
 @media (max-width: 620px) {
@@ -118,16 +125,6 @@
   .organizer-stat.stat-highlight {
     animation: none;
   }
-}
-
-.dashboard-status-message {
-  margin: 0 0 16px;
-  padding: 10px 14px;
-  border: 1px solid rgba(122, 31, 46, 0.18);
-  border-radius: 10px;
-  background: rgba(122, 31, 46, 0.06);
-  color: var(--maroon);
-  font-size: 13px;
 }
 
 .organizer-stat strong {

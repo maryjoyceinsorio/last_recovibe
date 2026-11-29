@@ -120,6 +120,10 @@
       <span>Loading...</span>
     </div>
     <section class="activity-summary-dashboard" id="adminActivitySummaryDashboard" aria-label="Activity summary">
+      <aside class="activity-summary-guide" role="note" aria-label="How to use Activity Summary">
+        <strong>Quick guide</strong>
+        <span>See event counts, registrations, attendance, and venue use below. Use the filters at the top to narrow results by date, venue, organization, category, or status.</span>
+      </aside>
       <div class="activity-summary-toolbar">
         <div class="activity-summary-filters" aria-label="Activity filters">
           <label class="visually-hidden" for="activityPeriodFilter">Date period</label>
@@ -180,22 +184,22 @@
 
       <section class="activity-metrics-grid" aria-label="Event metrics">
         <article class="activity-metric-card">
-          <h2>Total events</h2><strong id="activityMetricEvents">0</strong><p>All matching events</p>
+          <h2>Total events</h2><strong id="activityMetricEvents">0</strong><p>Events that match the filters above</p>
         </article>
         <article class="activity-metric-card">
-          <h2>Total registrations</h2><strong id="activityMetricRegistrations">0</strong><p>Registered attendees</p>
+          <h2>Total registrations</h2><strong id="activityMetricRegistrations">0</strong><p>People registered for these events</p>
         </article>
         <article class="activity-metric-card">
-          <h2>Attendance rate</h2><strong id="activityMetricAttendance">—</strong><p>Attendance data appears after check-in</p>
+          <h2>Attendance rate</h2><strong id="activityMetricAttendance">—</strong><p>Checked-in attendees compared with registrations</p>
         </article>
         <article class="activity-metric-card">
-          <h2>Venues used</h2><strong id="activityMetricVenues">0</strong><p>Distinct venues</p>
+          <h2>Venues used</h2><strong id="activityMetricVenues">0</strong><p>Different venues used</p>
         </article>
         <article class="activity-metric-card">
-          <h2>Average fill rate</h2><strong id="activityMetricFillRate">—</strong><p>Registered / capacity</p>
+          <h2>Average fill rate</h2><strong id="activityMetricFillRate">—</strong><p>Registered attendees compared with total event slots</p>
         </article>
         <article class="activity-metric-card">
-          <h2>No-shows</h2><strong id="activityMetricNoShows">0</strong><p>Ended events only</p>
+          <h2>No-shows</h2><strong id="activityMetricNoShows">0</strong><p>Registered attendees who did not check in after the event ended</p>
         </article>
       </section>
 

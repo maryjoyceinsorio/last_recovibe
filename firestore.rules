@@ -600,10 +600,54 @@ service cloud.firestore {
             && canManageEvent(get(eventPath).data);
         }
 
+        function canReadManagedAttendance() {
+          let eventPath = /databases/$(database)/documents/events/$(eventId);
+          let eventExists = exists(eventPath);
+          let eventData = eventExists ? get(eventPath).data : {};
+          let statuses = [
+            normalizeAccessKey(eventData.get("status", "")),
+            normalizeAccessKey(eventData.get("approvalStatus", "")),
+            normalizeAccessKey(eventData.get("eventStatus", "")),
+            normalizeAccessKey(eventData.get("event_status", "")),
+            normalizeAccessKey(eventData.get("publicationStatus", "")),
+            normalizeAccessKey(eventData.get("publication_status", ""))
+          ];
+          let excludedStatuses = [
+            "cancelled", "canceled", "rejected", "disapproved", "draft", "pending",
+            "submitted", "pendingapproval", "underreview", "inreview", "forrevision",
+            "revision", "ended", "finished", "archived", "expired", "deleted"
+          ];
+          let hasInactiveFlag =
+            eventData.get("cancelled", false) == true
+            || eventData.get("canceled", false) == true
+            || eventData.get("rejected", false) == true
+            || eventData.get("disapproved", false) == true
+            || eventData.get("isDeleted", false) == true
+            || eventData.get("draft", false) == true
+            || eventData.get("isDraft", false) == true
+            || eventData.get("ended", false) == true
+            || eventData.get("archived", false) == true
+            || eventData.get("isArchived", false) == true;
+          let isRosterEvent =
+            statuses.hasAny(["approved", "published", "completed", "rescheduled"])
+            || eventData.get("published", false) == true
+            || eventData.get("isPublished", false) == true;
+          return isStaffAccount()
+            && eventExists
+            && (
+              canManageEvent(eventData)
+              || (isEventOrganizerAccount()
+                && organizerOrganizationMatches(eventData)
+                && isRosterEvent
+                && !statuses.hasAny(excludedStatuses)
+                && !hasInactiveFlag)
+            );
+        }
+
         allow read: if signedIn()
           && (
             request.auth.uid == userId
-            || canReadManagedEventRegistrations(eventId)
+            || canReadManagedAttendance()
           );
         allow create, update: if canManageAttendance()
           && request.resource.data.uid == userId

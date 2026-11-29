@@ -46,11 +46,19 @@ let selectedEventId = "";
 let lastFocusedElement = null;
 let isSaving = false;
 let isDeletingDraft = false;
-let cachedOrganizerEventsById = null;
 let pendingDraftDelete = null;
 const optimisticDeletedDraftIds = new Set();
 const requestedDraftId = new URLSearchParams(window.location.search).get("draft") || "";
 let requestedDraftRevealed = false;
+
+function logMyEventsActionError(context, error, details = {}) {
+  console.error(`[My Events Actions] ${context}`, {
+    ...details,
+    code: error?.code || "unknown",
+    message: error?.message || String(error),
+    stack: error?.stack || "",
+  }, error);
+}
 
 function recordCalendarEventChange(eventId, status, isDeleted = false) {
   try {
@@ -145,65 +153,27 @@ function getRow(eventId) {
     .find((row) => row.dataset.eventId === String(eventId)) || null;
 }
 
+function rowIsExpired(row) {
+  const badge = row?.querySelector(".organizer-status");
+  return badge?.classList.contains("expired") || normalized(badge?.textContent) === "expired";
+}
+
+function rowIsRejectedOrRevision(row) {
+  const statusText = normalized(row?.querySelector(".organizer-status")?.textContent);
+  return ["rejected", "disapproved", "revision", "for-revision", "needs-revision",
+    "revision-requested", "changes-requested"].includes(statusText);
+}
+
 function rowIsPublished(row) {
   const badge = row?.querySelector(".organizer-status");
   if (!badge) return false;
+  if (rowIsExpired(row)) return false;
   const statusText = normalized(badge.textContent);
   return badge.classList.contains("published") ||
     statusText === "published" ||
     statusText === "rescheduled" ||
     (Boolean(row.querySelector('[data-action="scan"]')) &&
       !["completed", "cancelled", "canceled"].includes(statusText));
-}
-
-function rowIsCompleted(row) {
-  const badge = row?.querySelector(".organizer-status");
-  const statusText = normalized(badge?.textContent);
-  if (badge?.classList.contains("completed") ||
-      ["complete", "completed", "ended"].includes(statusText)) {
-    return true;
-  }
-  const cachedEvent = getCachedOrganizerEvent(row?.dataset.eventId);
-  return [
-    cachedEvent?.status,
-    cachedEvent?.publicationStatus,
-    cachedEvent?.eventStatus,
-    cachedEvent?.approvalStatus,
-  ].some((status) => ["complete", "completed", "ended"].includes(normalized(status))) ||
-    cachedEvent?.completed === true ||
-    cachedEvent?.isCompleted === true;
-}
-
-function getCachedOrganizerEvent(eventId) {
-  if (!eventId) return null;
-  if (!cachedOrganizerEventsById) {
-    let events;
-    try {
-      const saved = localStorage.getItem("recovibeOrganizerEvents");
-      events = saved ? JSON.parse(saved) : [];
-    } catch (error) {
-      console.warn("Could not read cached organizer events for action filtering:", error);
-    }
-    if (!Array.isArray(events) && typeof window.getOrganizerEvents === "function") {
-      try {
-        events = window.getOrganizerEvents();
-      } catch (error) {
-        console.error("Could not load organizer events for action filtering:", error);
-        events = [];
-      }
-    }
-    cachedOrganizerEventsById = new Map();
-    if (Array.isArray(events)) {
-      for (const event of events) {
-        for (const id of [event?.eventId, event?.id]) {
-          if (id !== undefined && id !== null) {
-            cachedOrganizerEventsById.set(String(id), event);
-          }
-        }
-      }
-    }
-  }
-  return cachedOrganizerEventsById.get(String(eventId)) || null;
 }
 
 function rowIsDraft(row) {
@@ -214,11 +184,6 @@ function rowIsDraft(row) {
   return row?.dataset.draft === "true" ||
     statusText === "draft" ||
     approvalProgress === "not-submitted";
-}
-
-function hideCompletedTableActions(row) {
-  const actions = row.querySelector(".event-actions");
-  if (actions?.childElementCount) actions.replaceChildren();
 }
 
 function hideDraftTrackerAction(row) {
@@ -266,18 +231,30 @@ function keepOnlyPublishedTableActions(row) {
 
 function syncPublishedActions() {
   for (const row of tableBody?.querySelectorAll("tr[data-event-id]") || []) {
-    if (optimisticDeletedDraftIds.has(row.dataset.eventId || "")) {
-      row.remove();
-      continue;
-    }
-    if (rowIsCompleted(row)) {
-      hideCompletedTableActions(row);
-    } else {
+    try {
+      if (optimisticDeletedDraftIds.has(row.dataset.eventId || "")) {
+        row.remove();
+        continue;
+      }
       hideDraftTrackerAction(row);
+      if (rowIsExpired(row)) {
+        row.querySelectorAll('.event-actions [data-action="view"]').forEach((button) => button.remove());
+        row.querySelectorAll("[data-my-events-action='cancel']").forEach((button) => button.remove());
+      }
       if (rowIsPublished(row)) keepOnlyPublishedTableActions(row);
+    } catch (error) {
+      logMyEventsActionError("Could not update event row actions", error, {
+        eventId: row?.dataset?.eventId || "unknown",
+      });
     }
   }
-  revealRequestedDraft();
+  try {
+    revealRequestedDraft();
+  } catch (error) {
+    logMyEventsActionError("Could not reveal the requested event draft", error, {
+      eventId: requestedDraftId || "unknown",
+    });
+  }
 
   const selectedRow = getRow(selectedEventId);
   if (selectedEventId && !selectedRow) {
@@ -286,19 +263,43 @@ function syncPublishedActions() {
       document.getElementById("btnTrackerClose")?.click();
     }
   }
-  const isCompleted = Boolean(selectedEventId && rowIsCompleted(selectedRow));
   const isPublished = Boolean(selectedEventId && rowIsPublished(selectedRow));
   const cancelButton = document.getElementById("btnTrackerCancel");
   const scanButton = document.getElementById("btnTrackerScan");
   const leftActions = tracker?.querySelector(".tracker-footer-left");
   const rightActions = tracker?.querySelector(".tracker-footer-right");
 
-  if (isCompleted) {
-    for (const id of [...publishedTrackerActionIds, "btnTrackerCancel", "btnTrackerScan"]) {
+  if (selectedEventId && rowIsExpired(selectedRow)) {
+    for (const id of [
+      "btnTrackerRemind",
+      "btnTrackerCancel",
+      "btnTrackerPublish",
+      "btnTrackerEdit",
+      "btnTrackerScan",
+    ]) {
       setHidden(document.getElementById(id), true);
     }
-    setHidden(leftActions, true);
-    setHidden(rightActions, true);
+    setHidden(document.getElementById("btnTrackerDelete"), false);
+    setHidden(document.getElementById("btnTrackerResubmit"), false);
+    setHidden(leftActions, false);
+    setHidden(rightActions, false);
+    return;
+  }
+
+  if (selectedEventId && rowIsRejectedOrRevision(selectedRow)) {
+    for (const id of [
+      "btnTrackerRemind",
+      "btnTrackerCancel",
+      "btnTrackerPublish",
+      "btnTrackerEdit",
+      "btnTrackerScan",
+    ]) {
+      setHidden(document.getElementById(id), true);
+    }
+    setHidden(document.getElementById("btnTrackerDelete"), false);
+    setHidden(document.getElementById("btnTrackerResubmit"), false);
+    setHidden(leftActions, false);
+    setHidden(rightActions, false);
     return;
   }
 
@@ -441,7 +442,7 @@ async function confirmDraftDelete() {
         : "Draft deleted.",
     );
   } catch (error) {
-    console.error("Could not delete event draft:", error);
+    logMyEventsActionError("Could not delete event draft", error, { eventId });
     optimisticDeletedDraftIds.delete(eventId);
     if (!getRow(eventId) && tableBody) {
       const restoreBefore = nextSibling?.parentElement === tableBody ? nextSibling : null;
@@ -697,7 +698,9 @@ async function loadRescheduleEvent() {
     rescheduleEndTime.value = eventEndTime(result.event);
     setFeedback(rescheduleFeedback, `Choose a date after ${dates.start} and after today.`, false);
   } catch (error) {
-    console.error("Could not load event schedule for rescheduling:", error);
+    logMyEventsActionError("Could not load event schedule for rescheduling", error, {
+      eventId,
+    });
     setFeedback(rescheduleFeedback, errorDescription(error, "Loading the event schedule"));
   } finally {
     if (saveButton) saveButton.disabled = false;
@@ -1006,7 +1009,9 @@ async function confirmEventCancellation() {
         : "Event canceled. The published event status has been updated.",
     );
   } catch (error) {
-    console.error("Could not cancel published event:", error);
+    logMyEventsActionError("Could not cancel published event", error, {
+      eventId: selectedEventId,
+    });
     setFeedback(cancelFeedback, errorDescription(error, "Canceling the event"));
   } finally {
     isSaving = false;
@@ -1044,7 +1049,9 @@ async function submitReschedule(event) {
       `EventOrganizerCreateEvent.html?draft=${encodeURIComponent(draftId)}&rescheduleFrom=${encodeURIComponent(eventDateRange(currentEvent).start)}`,
     );
   } catch (error) {
-    console.error("Could not prepare the rescheduled event draft:", error);
+    logMyEventsActionError("Could not prepare the rescheduled event draft", error, {
+      eventId: selectedEventId,
+    });
     setFeedback(rescheduleFeedback, errorDescription(error, "Preparing the rescheduled event"));
   } finally {
     isSaving = false;

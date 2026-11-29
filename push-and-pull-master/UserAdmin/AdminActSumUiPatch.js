@@ -260,8 +260,6 @@
     });
 
     elements.eventsTableBody.replaceChildren();
-    elements.eventsEmpty.hidden = visible.length > 0;
-    elements.eventsTableWrap.hidden = visible.length === 0;
     if (!visible.length) {
       elements.eventsEmpty.innerHTML = `<strong>${events.length ? "No events match these filters." : "No event data available."}</strong>`;
     }
@@ -283,6 +281,9 @@
         <td>${escapeHTML(String(event.summaryState || "unknown").replace(/_/g, " "))}</td>`;
       elements.eventsTableBody.appendChild(row);
     });
+    const hasEventRows = elements.eventsTableBody.rows.length > 0;
+    elements.eventsEmpty.hidden = hasEventRows;
+    elements.eventsTableWrap.hidden = !hasEventRows;
   }
 
   function renderVenueTable(events) {

@@ -885,23 +885,26 @@
         return new Set();
       }
     };
-    const capacity = (event) =>
-      event.capacityMode === "N/A"
-        ? null
-        : Math.max(
-            0,
-            Math.floor(
-              Number(
-                event.capacity ??
-                  event.maxCapacity ??
-                  event.maxSlots ??
-                  event.slots ??
-                  0,
-              ) || 0,
-            ),
-          );
+    const capacity = (event) => {
+      if (event.capacityMode === "N/A") return null;
+      const values = [
+        event.maxCapacity,
+        event.max_capacity,
+        event.capacity,
+        event.maxSlots,
+        event.max_slots,
+        event.slots,
+      ];
+      const value = values.find((candidate) =>
+        candidate != null &&
+        candidate !== "" &&
+        Number.isFinite(Number(candidate)) &&
+        Number(candidate) > 0,
+      );
+      return value === undefined ? null : Math.floor(Number(value));
+    };
     const openSlots = (event) => {
-      if (event.capacityMode === "N/A") return Infinity;
+      if (event.capacityMode === "N/A" || capacity(event) === null) return Infinity;
       const eventCapacity = capacity(event);
       const registeredCount = Math.max(
         0,
@@ -1027,6 +1030,88 @@
       formatEventTime(value, selectedEvent) || "N/A";
     const eventTimes = (event) =>
       getEventTimes(event).map((value) => value || "N/A");
+    const parseStudentEventDateTime = (dateValue, timeValue) => {
+      try {
+        if (dateValue instanceof Date) return dateValue.getTime();
+        if (typeof dateValue?.toDate === "function") return dateValue.toDate().getTime();
+        if (typeof dateValue?.toMillis === "function") return dateValue.toMillis();
+        if (Number.isFinite(dateValue?.seconds)) return dateValue.seconds * 1000;
+        if (Number.isFinite(dateValue?._seconds)) return dateValue._seconds * 1000;
+        if (typeof dateValue === "number") return dateValue;
+        let text = String(dateValue || "").trim();
+        const time = String(timeValue || "").trim();
+        if (!text) return NaN;
+        if (/^\d{4}-\d{2}-\d{2}$/.test(text)) {
+          if (time) {
+            const match = time.match(/^(\d{1,2})(?::(\d{2}))?\s*(AM|PM)?$/i);
+            if (match) {
+              let hours = Number(match[1]);
+              const minutes = Number(match[2] || 0);
+              if (match[3]?.toUpperCase() === "PM" && hours < 12) hours += 12;
+              if (match[3]?.toUpperCase() === "AM" && hours === 12) hours = 0;
+              text += `T${String(hours).padStart(2, "0")}:${String(minutes).padStart(2, "0")}:00+08:00`;
+            } else {
+              text += `T${time}+08:00`;
+            }
+          } else {
+            text += "T00:00:00+08:00";
+          }
+        } else if (
+          /^\d{4}-\d{2}-\d{2}[T ]\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?$/.test(text)
+        ) {
+          text = `${text.replace(" ", "T")}+08:00`;
+        }
+        return Date.parse(text);
+      } catch (error) {
+        console.warn("[StudentEventDetails] Could not parse registration start:", error);
+        return NaN;
+      }
+    };
+    const getRegistrationStartAt = (event) => {
+      try {
+        const normalized =
+          event.registrationStartAt != null && event.registrationStartAt !== ""
+            ? Number(event.registrationStartAt)
+            : NaN;
+        if (Number.isFinite(normalized)) return normalized;
+        const start =
+          event.registrationStart ??
+          event.registration_start ??
+          event.registrationStartDate ??
+          event.registration_start_date;
+        const time =
+          event.registrationStartTime ?? event.registration_start_time;
+        if (start != null && start !== "" || time != null && time !== "") {
+          return parseStudentEventDateTime(start, time);
+        }
+        const eventStart = event.startAt ?? event.start_at ??
+          event.startDateTime ?? event.start_date_time;
+        if (eventStart != null && eventStart !== "") {
+          return parseStudentEventDateTime(eventStart);
+        }
+        return parseStudentEventDateTime(
+          event.dateISO || event.eventDate || event.startDate || event.date,
+          event.timeStart || event.startTime || eventTimes(event)[0],
+        );
+      } catch (error) {
+        console.warn("[StudentEventDetails] Could not determine registration start:", error);
+        return NaN;
+      }
+    };
+    const registrationOpeningText = (event) => {
+      const startAt = getRegistrationStartAt(event);
+      if (!Number.isFinite(startAt)) return "";
+      try {
+        return new Date(startAt).toLocaleString("en-PH", {
+          timeZone: "Asia/Manila",
+          dateStyle: "medium",
+          timeStyle: "short",
+        });
+      } catch (error) {
+        console.warn("[StudentEventDetails] Could not format registration start:", error);
+        return "";
+      }
+    };
     const minuteOfDay = (value) => {
       const twelve = /(\d{1,2}):(\d{2})\s*(AM|PM)/i.exec(String(value || ""));
       if (twelve)
@@ -1097,6 +1182,15 @@
         }
       }
       const registrationEnd = event.registrationEnd || event.registrationDeadline;
+      const registrationStartAt = getRegistrationStartAt(event);
+      if (
+        action === "join" &&
+        Number.isFinite(registrationStartAt) &&
+        Date.now() < registrationStartAt
+      ) {
+        const openingText = registrationOpeningText(event);
+        return `Registration Not Yet Open${openingText ? ` (opens ${openingText})` : ""}`;
+      }
       const deadlineText = String(registrationEnd || "").trim();
       const deadlineAt = registrationEnd instanceof Date
         ? registrationEnd.getTime()
@@ -1166,22 +1260,8 @@
         event.categories || event.category || event.tag,
       );
       const times = eventTimes(event);
-      const total = event.maxCapacity ?? capacity(event);
-      const savedCapacityValues = [
-        event.maxCapacity,
-        event.maxSlots,
-        event.capacity,
-        event.slots,
-      ];
-      const capacityKnown =
-        total != null &&
-        savedCapacityValues.some(
-          (value) =>
-            value != null &&
-            String(value).trim() !== "" &&
-            Number.isFinite(Number(value)) &&
-            Number(value) >= 0,
-        );
+      const total = capacity(event);
+      const capacityKnown = total != null;
       const noCapacityLimit = total == null && event.capacityMode === "N/A";
       const available = openSlots(event);
       let availabilityValue = available;
@@ -1205,6 +1285,9 @@
         event.expectedParticipants ??
         event.registeredCount ??
         (!capacityKnown ? "N/A" : Math.max(0, total - available));
+      const registrationStartText =
+        registrationOpeningText(event) ||
+        dateTimeText(event.registrationStart || event.registration_start);
       const slotsLeft = displayedSlots;
       const dateStart = event.dateStart || event.dateISO || event.date;
       const dateEnd =
@@ -1382,7 +1465,7 @@
         <section class="student-event-section student-event-registration">
           <h3>Registration Information</h3>
           <div class="student-event-registration-grid">
-            <p><strong>Registration Start:</strong> ${escapeHTML(dateTimeText(event.registrationStart))}</p>
+            <p><strong>Registration Start:</strong> ${escapeHTML(registrationStartText || "N/A")}</p>
             <p><strong>Registration End:</strong> ${escapeHTML(dateTimeText(event.registrationEnd || event.registrationDeadline))}</p>
           </div>
         </section>
@@ -1585,8 +1668,7 @@
             }
           }
           registrations.add(id);
-          if (selectedEvent.capacityMode !== "N/A")
-            savedSlots[id] = available - 1;
+          if (limit !== null) savedSlots[id] = available - 1;
           else delete savedSlots[id];
         } else {
           if (!registrations.has(id))

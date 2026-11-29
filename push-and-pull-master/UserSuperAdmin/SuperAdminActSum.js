@@ -10,6 +10,7 @@ import {
 } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 import { onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
 import { auth, db, isFirebaseConfigured } from "../UserStudent/firebaseConfig.js";
+import { normalizeVenueName, STANDARD_VENUES } from "../venueNames.js";
 
 (() => {
   "use strict";
@@ -74,20 +75,7 @@ import { auth, db, isFirebaseConfigured } from "../UserStudent/firebaseConfig.js
     }
   });
 
-  const DEFAULT_VENUES = [
-    { room: "AVR 1", campus: "PUP Biñan — Main Campus", full: "AVR1 | PUP Biñan" },
-    { room: "AVR 2", campus: "PUP Biñan — Main Campus", full: "AVR2 | PUP Biñan" },
-    { room: "AVR 2 - Room 1", campus: "PUP Biñan — Main Campus", full: "AVR2-1Room | PUP Biñan" },
-    { room: "AVR 2 - Room 2", campus: "PUP Biñan — Main Campus", full: "AVR2-2Room | PUP Biñan" },
-    { room: "AVR 2 - Room 3", campus: "PUP Biñan — Main Campus", full: "AVR2-3Room | PUP Biñan" },
-    { room: "Big Room 1", campus: "PUP Biñan — Main Campus", full: "Big Room 1 | PUP Biñan" },
-    { room: "Big Room 2", campus: "PUP Biñan — Main Campus", full: "Big Room 2 | PUP Biñan" },
-    { room: "Open Field", campus: "PUP Biñan — Main Campus", full: "Open Field | PUP Biñan" },
-    { room: "Kiosk", campus: "PUP Biñan — Main Campus", full: "Kiosk | PUP Biñan" },
-    { room: "Open Field", campus: "PUP Biñan — CITE", full: "Open Field | PUP CITE" },
-    { room: "4th Floor", campus: "PUP Biñan — CITE", full: "4th Floor | PUP CITE" },
-    { room: "CITE Lab 1", campus: "PUP Biñan — CITE", full: "CITE Lab 1 | PUP CITE" },
-  ];
+  const DEFAULT_VENUES = STANDARD_VENUES;
 
   let allEvents = [];
   let firstPageDocuments = new Map();
@@ -397,22 +385,14 @@ import { auth, db, isFirebaseConfigured } from "../UserStudent/firebaseConfig.js
   }
 
   function parseVenueInfo(event) {
-    const rawVenue =
-      event.venue || event.room || event.location || event.venueRoom || "TBD";
-    const rawCampus =
-      event.campus ||
-      event.building ||
-      (String(rawVenue).toLowerCase().includes("cite")
-        ? "PUP Biñan — CITE"
-        : "PUP Biñan — Main Campus");
-
-    let cleanRoom = rawVenue;
-    if (cleanRoom.includes("|")) {
-      cleanRoom = cleanRoom.split("|")[0].trim();
-    }
+    const rawVenue = normalizeVenueName(
+      event.venue || event.room || event.location || event.venueRoom || "TBD",
+    );
+    const [cleanRoom, venueCampus] = rawVenue.split(/\s*\|\s*/);
+    const rawCampus = venueCampus || normalizeVenueName(event.campus || event.building || "Other");
     return {
       rawVenue,
-      room: cleanRoom,
+      room: cleanRoom || rawVenue,
       campus: rawCampus,
     };
   }
@@ -570,9 +550,7 @@ import { auth, db, isFirebaseConfigured } from "../UserStudent/firebaseConfig.js
 
     todayEvents.forEach((ev) => {
       const { room, campus } = parseVenueInfo(ev);
-      const campusKey = campus.includes("CITE")
-        ? "PUP Biñan — CITE"
-        : "PUP Biñan — Main Campus";
+      const campusKey = campus || "Other";
 
       if (!venueMap.has(campusKey)) venueMap.set(campusKey, new Map());
       const campusRooms = venueMap.get(campusKey);

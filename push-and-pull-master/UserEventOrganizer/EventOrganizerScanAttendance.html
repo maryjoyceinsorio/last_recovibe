@@ -58,6 +58,92 @@
     }
     .page-preloader-error { padding: 18px; }
     .page-preloader-retry { margin-top: 12px; }
+    .scan-readonly-notice {
+      margin: 12px 0 0;
+      padding: 10px 12px;
+      border: 1px solid #e8d49b;
+      border-radius: 8px;
+      background: #fff9e9;
+      color: #70551b;
+      font: 500 13px/1.45 Inter, "Segoe UI", Arial, sans-serif;
+    }
+    .scan-readonly-notice[hidden] { display: none !important; }
+    .btn-download-attendance {
+      background: transparent;
+      color: #7a1f2e;
+      border: 1px solid #7a1f2e;
+    }
+    .btn-download-attendance:hover {
+      background: #fff8f8;
+      color: #5c1622;
+    }
+    .scan-completion-guide {
+      margin: 12px 0;
+      color: #625b53;
+      font: 500 12px/1.5 Inter, "Segoe UI", Arial, sans-serif;
+    }
+    .scan-event-badge-wrap {
+      display: flex;
+      flex-direction: column;
+      align-items: stretch;
+      gap: 8px;
+    }
+    .scan-event-badge-wrap > button {
+      width: 100%;
+      justify-content: center;
+    }
+    .scan-status-toast {
+      position: fixed;
+      z-index: 1200;
+      top: 18px;
+      right: 18px;
+      display: flex;
+      align-items: flex-start;
+      gap: 16px;
+      width: min(440px, calc(100vw - 36px));
+      padding: 14px 16px;
+      border: 1px solid #d6c9ac;
+      border-radius: 12px;
+      background: #fffdf8;
+      color: #3e342b;
+      box-shadow: 0 12px 32px rgba(36, 26, 23, 0.18);
+      font: 500 14px/1.5 Inter, "Segoe UI", Arial, sans-serif;
+    }
+    .scan-status-toast[hidden] { display: none !important; }
+    .scan-status-toast.is-success {
+      border-color: #9ac9aa;
+      background: #f0fbf3;
+      color: #14532d;
+    }
+    .scan-status-toast.is-warning {
+      border-color: #e8d49b;
+      background: #fff9e9;
+      color: #70551b;
+    }
+    .scan-status-toast.is-error {
+      border-color: #e5a5a5;
+      background: #fff4f4;
+      color: #7f1d1d;
+    }
+    .scan-status-toast-message { flex: 1; }
+    .scan-status-toast-close {
+      display: inline-grid;
+      flex: 0 0 auto;
+      width: 28px;
+      height: 28px;
+      place-items: center;
+      margin: -4px -6px 0 0;
+      border: 0;
+      border-radius: 6px;
+      background: transparent;
+      color: currentColor;
+      cursor: pointer;
+    }
+    .scan-status-toast-close:hover { background: rgba(36, 26, 23, 0.08); }
+    .scan-status-toast-close:focus-visible {
+      outline: 2px solid currentColor;
+      outline-offset: 2px;
+    }
     @keyframes page-preloader-spin { to { transform: rotate(360deg); } }
     @media (prefers-reduced-motion: reduce) {
       .page-preloader-spinner { animation: none; border-color: #7a1f2e; }
@@ -191,21 +277,39 @@
       <span class="page-preloader-spinner" aria-hidden="true"></span>
       <span>Loading...</span>
     </div>
+        <div class="scan-status-toast" id="scanStatusToast" role="status" aria-live="polite" aria-atomic="true" hidden>
+          <span class="scan-status-toast-message" id="scanStatusToastMessage"></span>
+          <button type="button" class="scan-status-toast-close" id="btnDismissScanStatusToast" aria-label="Dismiss notification">
+            <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" width="16" height="16" aria-hidden="true">
+              <path d="m5 5 10 10M15 5 5 15" stroke-linecap="round"/>
+            </svg>
+          </button>
+        </div>
         <!-- Event Selector Card (Task 2) -->
         <section class="scan-event-card" aria-labelledby="eventSelectHeading">
           <div class="scan-card-row">
             <div class="scan-event-selector-field">
-              <label for="eventSelect" id="eventSelectHeading" class="field-label">Active Event</label>
+              <label for="eventSelect" id="eventSelectHeading" class="field-label">Event</label>
               <div class="event-select-wrapper">
-                <select id="eventSelect" class="scan-event-select" aria-label="Select active event for attendance">
-                  <option value="" disabled selected>Select a published event</option>
+                <select id="eventSelect" class="scan-event-select" aria-label="Select event for attendance">
+                  <option value="" disabled selected>Select an event</option>
                 </select>
               </div>
             </div>
             <div class="scan-event-badge-wrap">
               <button type="button" class="btn-complete-event" id="btnCompleteEvent">Complete event</button>
+              <button type="button" class="btn-complete-event btn-download-attendance" id="btnDownloadAttendance" hidden>
+                <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" width="16" height="16" aria-hidden="true">
+                  <path d="M10 3v9m0 0 3-3m-3 3L7 9M4 13v3h12v-3"/>
+                </svg>
+                Download Attendance
+              </button>
             </div>
           </div>
+          <p class="scan-completion-guide">
+            <strong>Step 1:</strong> Download Attendance CSV.
+            <strong>Step 2:</strong> Click <strong>Complete event</strong> to finish and remove from Scan Attendance.
+          </p>
 
           <div class="scan-event-meta-strip" id="eventMetaStrip">
             <div class="meta-strip-item">
@@ -221,22 +325,16 @@
               <span class="meta-value count-highlight" id="metaCount"></span>
             </div>
           </div>
+          <p class="scan-readonly-notice" id="attendanceReadOnlyNotice" role="status" hidden>
+            This event has ended or was completed. Check-ins are disabled, but you can still review and export its attendance roster.
+          </p>
         </section>
 
         <!-- Empty state when no published or completed events -->
         <div class="scan-empty-events-box" id="scanEmptyEventsBox" hidden>
-          <h3>No events ready for attendance</h3>
-          <p>Only published events can take attendance. Check back once your proposal is approved and published.</p>
+          <h3>No events are available for attendance</h3>
+          <p>Published events will appear here when they are ready. Finished events remain available for roster review and export.</p>
           <a href="EventOrganizerMyEvents.html" class="btn-complete-event" style="text-decoration:none; display:inline-block;">Go to My Events</a>
-        </div>
-
-        <!-- Completed event summary banner -->
-        <div class="scan-completed-banner" id="scanCompletedBanner" hidden>
-          <div class="banner-comp-icon">✓</div>
-          <div class="banner-comp-body">
-            <strong>This event is completed. Attendance is closed.</strong>
-            <p id="completedBannerSummary"></p>
-          </div>
         </div>
 
         <!-- Arm's-length Result Banner (Task 4) -->
@@ -394,17 +492,7 @@
               <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" width="16" height="16" aria-hidden="true">
                 <path d="M4 14v2a2 2 0 002 2h8a2 2 0 002-2v-2M7 10l3 3m0 0l3-3m-3 3V3"/>
               </svg>
-              Export CSV
-            </button>
-          </div>
-
-          <!-- Roster Tabs for Completed Events -->
-          <div class="roster-tabs-row" id="rosterTabsRow" hidden>
-            <button type="button" class="roster-tab is-active" id="tabCheckedIn">
-              Checked in (<span id="tabCountCheckedIn"></span>)
-            </button>
-            <button type="button" class="roster-tab" id="tabAbsent">
-              Absent (<span id="tabCountAbsent"></span>)
+              <span id="btnExportCsvLabel">Export CSV</span>
             </button>
           </div>
 

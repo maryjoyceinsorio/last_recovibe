@@ -20,34 +20,6 @@
   let submissionVenueDisplayValue = "";
   let confirmationModalObserver = null;
 
-  const venueCapacities = new Map([
-    ["Open Field | PUP Biñan", 1000],
-    ["AVR1 | PUP Biñan", 50],
-    ["AVR2 | PUP Biñan", 50],
-    ["AVR2-1Room | PUP Biñan", 60],
-    ["AVR2-2Room | PUP Biñan", 60],
-    ["AVR2-3Room | PUP Biñan", 60],
-    ["Kiosk | PUP Biñan", 50],
-    ["Open Field | PUP CITE", 500],
-    ["4th Floor | PUP CITE", 200],
-    ["Others | Outside PUP", 200],
-    ["Online / Virtual", 1000],
-  ]);
-  const venueTypes = new Map([
-    ["Open Field | PUP Biñan", "outdoor"],
-    ["AVR1 | PUP Biñan", "indoor"],
-    ["AVR2 | PUP Biñan", "indoor"],
-    ["AVR2-1Room | PUP Biñan", "indoor"],
-    ["AVR2-2Room | PUP Biñan", "indoor"],
-    ["AVR2-3Room | PUP Biñan", "indoor"],
-    ["Kiosk | PUP Biñan", "outdoor"],
-    ["Open Field | PUP CITE", "outdoor"],
-    ["4th Floor | PUP CITE", "indoor"],
-    ["Others | Inside PUP", "indoor"],
-    ["Others | Outside PUP", "outdoor"],
-    ["Online / Virtual", "online"],
-  ]);
-
   const style = document.createElement("style");
   style.textContent = `
     .ce-native-venue-select {
@@ -209,9 +181,16 @@
     if (venue === "Others | Inside PUP") {
       return Math.max(1, getRoomNumbers().length) * 60;
     }
-    if (venueCapacities.has(venue)) return venueCapacities.get(venue);
-    if (/Room\b/i.test(venue)) return 60;
-    return 0;
+    const option = Array.from(currentSelect?.options || [])
+      .find((candidate) => candidate.value === venue);
+    const capacity = Number(option?.dataset.capacity);
+    return Number.isFinite(capacity) && capacity > 0 ? capacity : 0;
+  }
+
+  function typeForVenue(venue) {
+    if (venue === "Others | Inside PUP") return "indoor";
+    return Array.from(currentSelect?.options || [])
+      .find((candidate) => candidate.value === venue)?.dataset.type || "";
   }
 
   function capacityLimit(venues = selectedVenues) {
@@ -219,13 +198,13 @@
   }
 
   function combinedType(venues = selectedVenues) {
-    const types = new Set(venues.map((venue) => venueTypes.get(venue)).filter(Boolean));
+    const types = new Set(venues.map(typeForVenue).filter(Boolean));
     if (types.size === 1) return [...types][0];
     return types.size > 1 ? "mixed" : "";
   }
 
   function combinedTypeDisplay() {
-    const types = new Set(selectedVenues.map((venue) => venueTypes.get(venue)).filter(Boolean));
+    const types = new Set(selectedVenues.map(typeForVenue).filter(Boolean));
     if (types.size < 2) return "";
     return [
       types.has("indoor") ? "Inside" : "",
@@ -662,71 +641,88 @@
 
   function refreshUi() {
     if (!currentForm || !currentSelect) return;
-    updateOutsideLocationControl();
-    const limit = capacityLimit();
-    const capacity = currentForm.querySelector("#maxCapacity");
-    const hint = currentForm.querySelector("#venueCapacityHint");
-    const currentValue = capacity?.value || "";
-    if (capacity && limit > 0) {
-      const shouldUpdateAutomatically = !currentValue ||
-        currentValue === capacity.dataset.multiVenueAutoValue ||
-        currentValue === autoCapacityValue;
-      capacity.disabled = false;
-      capacity.max = String(limit);
-      if (shouldUpdateAutomatically) {
-        capacity.value = String(limit);
-        autoCapacityValue = String(limit);
-        capacity.dataset.multiVenueAutoValue = autoCapacityValue;
+    try {
+      updateOutsideLocationControl();
+      const limit = capacityLimit();
+      const capacity = currentForm.querySelector("#maxCapacity");
+      const hint = currentForm.querySelector("#venueCapacityHint");
+      const currentValue = capacity?.value || "";
+      const isOutsideVenueSelected = selectedVenues.includes("Others | Outside PUP");
+      if (capacity && (limit > 0 || isOutsideVenueSelected)) {
+        capacity.disabled = false;
+        if (isOutsideVenueSelected) {
+          capacity.removeAttribute("max");
+          if (currentValue === capacity.dataset.multiVenueAutoValue ||
+              currentValue === autoCapacityValue) {
+            capacity.value = "";
+          }
+          capacity.dataset.multiVenueAutoValue = "";
+          autoCapacityValue = "";
+          if (hint) hint.textContent = "Enter the maximum capacity for your off-campus venue.";
+        } else {
+          const shouldUpdateAutomatically = !currentValue ||
+            currentValue === capacity.dataset.multiVenueAutoValue ||
+            currentValue === autoCapacityValue;
+          capacity.max = String(limit);
+          if (shouldUpdateAutomatically) {
+            capacity.value = String(limit);
+            autoCapacityValue = String(limit);
+            capacity.dataset.multiVenueAutoValue = autoCapacityValue;
+          }
+          if (hint) {
+            const nextHint = selectedVenues.length > 1
+              ? `Combined venue capacity limit: ${limit} attendees.`
+              : `Venue maximum capacity: ${limit} attendees.`;
+            if (hint.textContent !== nextHint) hint.textContent = nextHint;
+          }
+        }
+      } else if (capacity) {
+        capacity.disabled = true;
+        capacity.removeAttribute("max");
+        if (capacity.value === capacity.dataset.multiVenueAutoValue ||
+            capacity.value === autoCapacityValue) {
+          capacity.value = "";
+        }
+        capacity.dataset.multiVenueAutoValue = "";
+        autoCapacityValue = "";
+        if (hint && hint.textContent !== "Select one or more venues to view capacity limit.") {
+          hint.textContent = "Select one or more venues to view capacity limit.";
+        }
       }
-      if (hint) {
-        const nextHint = selectedVenues.length > 1
-          ? `Combined venue capacity limit: ${limit} attendees.`
-          : `Venue maximum capacity: ${limit} attendees.`;
-        if (hint.textContent !== nextHint) hint.textContent = nextHint;
-      }
-    } else if (capacity && !selectedVenues.length) {
-      capacity.disabled = true;
-      capacity.removeAttribute("max");
-      if (capacity.value === capacity.dataset.multiVenueAutoValue ||
-          capacity.value === autoCapacityValue) {
-        capacity.value = "";
-      }
-      capacity.dataset.multiVenueAutoValue = "";
-      autoCapacityValue = "";
-      if (hint && hint.textContent !== "Select one or more venues to view capacity limit.") {
-        hint.textContent = "Select one or more venues to view capacity limit.";
-      }
-    }
 
-    const venueTypeInput = currentForm.querySelector("#weatherContingency");
-    const combinedTypeLabel = combinedTypeDisplay();
-    if (venueTypeInput && combinedTypeLabel && venueTypeInput.value !== combinedTypeLabel) {
-      venueTypeInput.value = combinedTypeLabel;
-      venueTypeInput.dispatchEvent(new Event("input", { bubbles: true }));
-    }
-
-    const previewVenue = currentForm.querySelector("#previewVenue");
-    const venueDisplay = getVenueDisplay();
-    if (previewVenue && venueDisplay) {
-      if (previewVenue.textContent !== venueDisplay) previewVenue.textContent = venueDisplay;
-      if (previewVenue.classList.contains("is-muted")) previewVenue.classList.remove("is-muted");
-    }
-    const previewCapacity = currentForm.querySelector("#previewCapacity");
-    if (previewCapacity) {
-      const entered = capacity?.value || "";
-      const nextPreview = entered
-        ? `Capacity: ${entered} attendees (Combined max: ${limit})`
-        : `Capacity not specified (Combined max: ${limit})`;
-      if (previewCapacity.textContent !== nextPreview) {
-        previewCapacity.textContent = nextPreview;
+      const venueTypeInput = currentForm.querySelector("#weatherContingency");
+      const combinedTypeLabel = combinedTypeDisplay();
+      if (venueTypeInput && combinedTypeLabel && venueTypeInput.value !== combinedTypeLabel) {
+        venueTypeInput.value = combinedTypeLabel;
+        venueTypeInput.dispatchEvent(new Event("input", { bubbles: true }));
       }
-      previewCapacity.classList.toggle("is-muted", !entered);
-    }
-    const venueError = currentForm.querySelector("#error-venue");
-    if (venueError && selectedVenues.length > 0 &&
-        !venueError.textContent.startsWith("Venue conflict")) {
-      venueError.textContent = "";
-      venueError.hidden = true;
+
+      const previewVenue = currentForm.querySelector("#previewVenue");
+      const venueDisplay = getVenueDisplay();
+      if (previewVenue && venueDisplay) {
+        if (previewVenue.textContent !== venueDisplay) previewVenue.textContent = venueDisplay;
+        if (previewVenue.classList.contains("is-muted")) previewVenue.classList.remove("is-muted");
+      }
+      const previewCapacity = currentForm.querySelector("#previewCapacity");
+      if (previewCapacity) {
+        const entered = capacity?.value || "";
+        const limitLabel = isOutsideVenueSelected ? "No fixed venue maximum" : `Combined max: ${limit}`;
+        const nextPreview = entered
+          ? `Capacity: ${entered} attendees (${limitLabel})`
+          : `Capacity not specified (${limitLabel})`;
+        if (previewCapacity.textContent !== nextPreview) {
+          previewCapacity.textContent = nextPreview;
+        }
+        previewCapacity.classList.toggle("is-muted", !entered);
+      }
+      const venueError = currentForm.querySelector("#error-venue");
+      if (venueError && selectedVenues.length > 0 &&
+          !venueError.textContent.startsWith("Venue conflict")) {
+        venueError.textContent = "";
+        venueError.hidden = true;
+      }
+    } catch (error) {
+      console.error("[Create Event] Could not update venue selection and capacity.", error);
     }
   }
 
@@ -891,6 +887,7 @@
     const capacity = currentForm?.querySelector("#maxCapacity");
     const limit = capacityLimit();
     const entered = Number(capacity?.value);
+    const isOutsideVenueSelected = selectedVenues.includes("Others | Outside PUP");
     const conflict = findConflict();
     if (conflict) {
       event.preventDefault();
@@ -902,7 +899,8 @@
       });
       return;
     }
-    if (!Number.isInteger(entered) || entered < 1 || entered > limit) {
+    if (!Number.isInteger(entered) || entered < 1 ||
+        (!isOutsideVenueSelected && entered > limit)) {
       event.preventDefault();
       event.stopImmediatePropagation();
       const error = currentForm?.querySelector("#error-maxCapacity");

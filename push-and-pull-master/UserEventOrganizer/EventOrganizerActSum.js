@@ -8,6 +8,7 @@ import { onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.12.2/f
 import { auth, authReady, db, isFirebaseConfigured } from "../UserStudent/firebaseConfig.js";
 import { syncOrganizerOrganization } from "../organizationScope.js";
 import { eventBoundaryMillis } from "./eventOrganizerDashboardDates.js";
+import { normalizeVenueName, STANDARD_VENUES } from "../venueNames.js";
 import "./OrganizerNotificationBadge.js";
 
 (() => {
@@ -68,21 +69,7 @@ import "./OrganizerNotificationBadge.js";
     });
   }
 
-  // Known venues seed list
-  const DEFAULT_VENUES = [
-    { room: "AVR 1", campus: "PUP Biñan — Main Campus", full: "AVR1 | PUP Biñan" },
-    { room: "AVR 2", campus: "PUP Biñan — Main Campus", full: "AVR2 | PUP Biñan" },
-    { room: "AVR 2 - Room 1", campus: "PUP Biñan — Main Campus", full: "AVR2-1Room | PUP Biñan" },
-    { room: "AVR 2 - Room 2", campus: "PUP Biñan — Main Campus", full: "AVR2-2Room | PUP Biñan" },
-    { room: "AVR 2 - Room 3", campus: "PUP Biñan — Main Campus", full: "AVR2-3Room | PUP Biñan" },
-    { room: "Big Room 1", campus: "PUP Biñan — Main Campus", full: "Big Room 1 | PUP Biñan" },
-    { room: "Big Room 2", campus: "PUP Biñan — Main Campus", full: "Big Room 2 | PUP Biñan" },
-    { room: "Open Field", campus: "PUP Biñan — Main Campus", full: "Open Field | PUP Biñan" },
-    { room: "Kiosk", campus: "PUP Biñan — Main Campus", full: "Kiosk | PUP Biñan" },
-    { room: "Open Field", campus: "PUP Biñan — CITE", full: "Open Field | PUP CITE" },
-    { room: "4th Floor", campus: "PUP Biñan — CITE", full: "4th Floor | PUP CITE" },
-    { room: "CITE Lab 1", campus: "PUP Biñan — CITE", full: "CITE Lab 1 | PUP CITE" },
-  ];
+  const DEFAULT_VENUES = STANDARD_VENUES;
 
   let allEvents = [];
   let unsubscribeEvents = null;
@@ -254,7 +241,7 @@ import "./OrganizerNotificationBadge.js";
       dateISO: eventDate,
       startTime: d.startTime || d.timeStart || "",
       endTime: d.endTime || d.timeEnd || "",
-      venue: d.venue || d.location || d.venueOther || "",
+      venue: normalizeVenueName(d.venue || d.location || d.venueOther || ""),
       organizer: d.organizerName || d.eventOrganizer || d.organizer || d.organization || "—",
       organizerId: d.organizerId || d.organizerUid || d.createdBy || "",
       organization: d.organization || "",
@@ -491,7 +478,7 @@ import "./OrganizerNotificationBadge.js";
 
   function updateActivityFilterOptions(events) {
     const selectedVenue = activityVenueFilter.value;
-    const venues = [...new Set(events.map((event) => String(event.venue || "").trim()).filter(Boolean))]
+    const venues = [...new Set(events.map((event) => normalizeVenueName(event.venue)).filter(Boolean))]
       .sort((a, b) => a.localeCompare(b));
     activityVenueFilter.replaceChildren(new Option("All venues", "all"));
     venues.forEach((venue) => activityVenueFilter.add(new Option(venue, venue)));
@@ -549,7 +536,7 @@ import "./OrganizerNotificationBadge.js";
     return events.filter((event) => {
       const eventState = computeEventState(event);
       if (eventState === "excluded") return false;
-      if (venue !== "all" && String(event.venue || "").trim() !== venue) return false;
+      if (venue !== "all" && normalizeVenueName(event.venue) !== venue) return false;
       if (source !== "all" && !activitySourceGroups(event).includes(source)) return false;
       if (category !== "all") {
         const categoryText = String(event.category || event.eventType || "").toLowerCase();
@@ -591,7 +578,7 @@ import "./OrganizerNotificationBadge.js";
   function renderActivitySummary(events) {
     currentActivityEvents = events;
     const registrations = events.reduce((total, event) => total + getActivityRegistrationCount(event), 0);
-    const venues = new Set(events.map((event) => String(event.venue || "").trim()).filter(Boolean));
+    const venues = new Set(events.map((event) => normalizeVenueName(event.venue)).filter(Boolean));
     const endedEvents = events.filter((event) => computeEventState(event) === "completed");
     const attendanceEvents = endedEvents
       .map((event) => ({ event, attended: getActivityAttendanceCount(event) }))
@@ -794,8 +781,6 @@ import "./OrganizerNotificationBadge.js";
     const eventsEmpty = document.getElementById("activityEventsEmpty");
     const eventsTableWrap = document.getElementById("activityEventsTableWrap");
     const eventsBody = document.getElementById("activityEventsTableBody");
-    eventsEmpty.hidden = visibleEvents.length > 0;
-    eventsTableWrap.hidden = visibleEvents.length === 0;
     eventsBody.replaceChildren();
     if (!visibleEvents.length && allEvents.length) {
       eventsEmpty.innerHTML = "<strong>No events match these filters.</strong>";
@@ -819,6 +804,9 @@ import "./OrganizerNotificationBadge.js";
         <td>${escapeHTML(computeEventState(event).replace(/_/g, " "))}</td>`;
       eventsBody.appendChild(row);
     });
+    const hasEventRows = eventsBody.rows.length > 0;
+    eventsEmpty.hidden = hasEventRows;
+    eventsTableWrap.hidden = !hasEventRows;
     renderActivityVenueTable(currentActivityEvents);
   }
 
@@ -927,8 +915,8 @@ import "./OrganizerNotificationBadge.js";
 
     // Build venue map
     const groups = {
-      "PUP Biñan — Main Campus": [],
-      "PUP Biñan — CITE": [],
+      ...Object.fromEntries([...new Set(DEFAULT_VENUES.map((venue) => venue.campus))]
+        .map((campus) => [campus, []])),
     };
 
     // Seed default rooms
@@ -943,11 +931,10 @@ import "./OrganizerNotificationBadge.js";
     todayEvents.forEach((ev) => {
       const vStr = ev.venue || "";
       if (vStr) {
-        const parts = vStr.split(/\s*\|\s*/);
-        const rName = parts[0]?.trim() || vStr;
-        const cName = parts[1]?.includes("CITE")
-          ? "PUP Biñan — CITE"
-          : "PUP Biñan — Main Campus";
+        const venueName = normalizeVenueName(vStr);
+        const parts = venueName.split(/\s*\|\s*/);
+        const rName = parts[0]?.trim() || venueName;
+        const cName = parts[1]?.trim() || "Other";
 
         if (!groups[cName]) groups[cName] = [];
         if (!groups[cName].some((item) => item.room.toLowerCase() === rName.toLowerCase())) {
@@ -1086,7 +1073,8 @@ import "./OrganizerNotificationBadge.js";
   }
 
   function findMatchingRoomKey(venueStr) {
-    const parts = venueStr.split(/\s*\|\s*/);
+    const normalizedVenue = normalizeVenueName(venueStr);
+    const parts = normalizedVenue.split(/\s*\|\s*/);
     const candidate = parts[0]?.trim() || venueStr;
     for (const v of DEFAULT_VENUES) {
       if (v.room.toLowerCase() === candidate.toLowerCase() || candidate.toLowerCase().includes(v.room.toLowerCase())) {

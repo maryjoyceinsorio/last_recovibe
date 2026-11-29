@@ -1088,69 +1088,6 @@ body.dark-mode .roster-table tbody tr:hover {
   background: #5c1622;
 }
 
-.btn-reopen-event {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  background: #fbf5ea;
-  color: #7a1f2e;
-  border: 1px solid #d9a93b;
-  font-family: inherit;
-  font-size: 13px;
-  font-weight: 600;
-  padding: 7px 14px;
-  border-radius: 8px;
-  cursor: pointer;
-  transition: all 0.15s ease;
-}
-
-.btn-reopen-event:hover {
-  background: #f4ebd9;
-}
-
-.scan-completed-banner {
-  display: flex;
-  align-items: center;
-  gap: 16px;
-  padding: 16px 20px;
-  background: #ecfdf5;
-  border: 1px solid #86efac;
-  border-radius: 12px;
-  margin-bottom: 24px;
-  color: #065f46;
-}
-
-.scan-completed-banner[hidden] {
-  display: none !important;
-}
-
-.banner-comp-icon {
-  width: 36px;
-  height: 36px;
-  border-radius: 50%;
-  background: #10b981;
-  color: #ffffff;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 18px;
-  font-weight: 700;
-  flex-shrink: 0;
-}
-
-.banner-comp-body strong {
-  display: block;
-  font-size: 15px;
-  color: #065f46;
-  margin-bottom: 2px;
-}
-
-.banner-comp-body p {
-  margin: 0;
-  font-size: 13px;
-  color: #047857;
-}
-
 .scan-empty-events-box {
   background: #ffffff;
   border: 1px solid #e7e5e4;
@@ -1175,45 +1112,6 @@ body.dark-mode .roster-table tbody tr:hover {
   font-size: 14px;
   color: #78716c;
   margin: 0 0 18px 0;
-}
-
-.roster-tabs-row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  margin: 14px 0;
-}
-
-.roster-tabs-row[hidden] {
-  display: none !important;
-}
-
-.roster-tab {
-  background: #ffffff;
-  border: 1px solid #e7e5e4;
-  padding: 7px 16px;
-  border-radius: 8px;
-  font-family: inherit;
-  font-size: 13px;
-  font-weight: 600;
-  color: #57534e;
-  cursor: pointer;
-  transition: all 0.15s;
-}
-
-.roster-tab:hover {
-  border-color: #d6d3d1;
-  background: #fafaf9;
-}
-
-.roster-tab.is-active {
-  background: #7a1f2e;
-  border-color: #7a1f2e;
-  color: #ffffff;
-}
-
-.roster-tab.is-active span {
-  color: #fce7f3;
 }
 
 /* Complete Event Modal */

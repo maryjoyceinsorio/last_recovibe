@@ -1,4 +1,5 @@
 import { loadCalendarData } from "../calendarDataService.js";
+import { normalizeVenueName } from "../venueNames.js";
 import { auth, db } from "../UserStudent/firebaseConfig.js";
 import { onAuthStateChanged, signOut } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
 import { doc, getDoc } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
@@ -823,7 +824,7 @@ import { isOsasProfile } from "../correctionAccess.js";
           id = event.eventId || event.id,
           count = participants(id),
           eventDate = new Date(`${dateOf(event)}T00:00:00`);
-        return `<article class="admin-day-card" style="--event-source:${color(source)}"><strong>${esc(event.title || "Untitled event")}</strong><small>${esc(source)} · ${esc(eventDate.toLocaleDateString("en-US", { month: "short", day: "numeric" }))}</small><p>${esc(time)}</p><p>${esc(event.venueOther || event.location || event.venue || "Venue to be announced")}</p><span class="admin-chip">${esc(source)}</span><p class="day-desc">${esc(event.description || event.desc || "")}</p><hr><small>${count} Students Participating</small><button type="button" data-details="${esc(id)}">View Details</button></article>`;
+        return `<article class="admin-day-card" style="--event-source:${color(source)}"><strong>${esc(event.title || "Untitled event")}</strong><small>${esc(source)} · ${esc(eventDate.toLocaleDateString("en-US", { month: "short", day: "numeric" }))}</small><p>${esc(time)}</p><p>${esc(normalizeVenueName(event.venueOther || event.location || event.venue || "Venue to be announced"))}</p><span class="admin-chip">${esc(source)}</span><p class="day-desc">${esc(event.description || event.desc || "")}</p><hr><small>${count} Students Participating</small><button type="button" data-details="${esc(id)}">View Details</button></article>`;
       })
       .join("")}</div></section>`;
     if (showMoreUpcoming && listedHolidays.length) {

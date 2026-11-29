@@ -56,9 +56,19 @@
     }
     .page-preloader-error { padding: 18px; }
     .page-preloader-retry { margin-top: 12px; }
+    #organizerLoadMoreWrap[hidden],
+    #eventPageStatus[hidden],
+    #loadMoreEventsButton[hidden] { display: none !important; }
     @keyframes page-preloader-spin { to { transform: rotate(360deg); } }
     @media (prefers-reduced-motion: reduce) {
       .page-preloader-spinner { animation: none; border-color: #7a1f2e; }
+    }
+  </style>
+  <style>
+    .published-event-phase--expired {
+      border-color: #edc3c3;
+      background: #fff0f0;
+      color: #9c3434;
     }
   </style>
    <link rel="stylesheet" href="../SidebarLayout.css" />
@@ -294,6 +304,7 @@
                   <option value="Cancelled">Cancelled</option>
                   <option value="Rescheduled">Rescheduled</option>
                   <option value="Completed">Completed</option>
+                  <option value="Expired">Expired</option>
                 </select>
               </div>
             </div>
@@ -313,7 +324,7 @@
           </div>
           <div class="organizer-events-section" id="upcomingEventsSection">
             <div class="organizer-events-section-heading">
-              <h2>Upcoming</h2>
+              <h2>Upcoming / Active Events</h2>
             </div>
             <div
               class="published-event-list"
@@ -331,15 +342,36 @@
               aria-live="polite"
             ></div>
           </div>
+          <div class="organizer-events-section" id="expiredEventsSection" hidden>
+            <div class="organizer-events-section-heading">
+              <h2>Expired</h2>
+            </div>
+            <div
+              class="published-event-list"
+              id="expiredEvents"
+              aria-live="polite"
+            ></div>
+          </div>
           <div class="organizer-events-section" id="cancelledEventsSection" hidden>
             <div class="organizer-events-section-heading">
-              <h2>Cancelled</h2>
+              <h2>Cancelled / Disapproved</h2>
             </div>
             <div
               class="published-event-list"
               id="cancelledEvents"
               aria-live="polite"
             ></div>
+          </div>
+          <div
+            class="organizer-load-more-wrap"
+            id="organizerLoadMoreWrap"
+            style="flex-direction: column; align-items: center; gap: 8px;"
+            hidden
+          >
+            <p class="organizer-empty" id="eventPageStatus" role="status" aria-live="polite" hidden></p>
+            <button type="button" class="filter-button" id="loadMoreEventsButton">
+              Load more events
+            </button>
           </div>
         </section>
       </main>
