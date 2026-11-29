@@ -4,6 +4,10 @@ import { onAuthStateChanged, signOut } from "https://www.gstatic.com/firebasejs/
 import { doc, getDoc } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 import { parseAcademicCalendar } from "../academicCalendarParser.js";
 import {
+  isCalendarEventActive,
+  readCalendarEventOverrides,
+} from "../calendarEventVisibility.mjs";
+import {
   deleteCalendarEntry,
   getSemesterEntries,
   saveCalendarEntries,
@@ -523,15 +527,14 @@ import { isOsasProfile } from "../correctionAccess.js";
       ? window.RECOVIBE_EVENTS
       : [];
     const seen = new Set();
+    const visibilityOverrides = readCalendarEventOverrides();
     return [...saved, ...source, ...firestoreEvents].filter((event) => {
       const id = String(event.eventId || event.id || "");
       if (
         !id ||
         seen.has(id) ||
         !stageVisible(event) ||
-        ["cancelled", "canceled"].includes(
-          String(event.status || "").toLowerCase(),
-        )
+        !isCalendarEventActive(event, visibilityOverrides)
       )
         return false;
       seen.add(id);
@@ -939,6 +942,7 @@ import { isOsasProfile } from "../correctionAccess.js";
   window.addEventListener("storage", (event) => {
     if (!event.key || event.key.includes("Events")) render();
   });
+  window.addEventListener("recovibeCalendarEventsChanged", render);
   window.addEventListener("focus", render);
   window.addEventListener("offline", () => {
     showStartError(new Error("Network connection lost."));

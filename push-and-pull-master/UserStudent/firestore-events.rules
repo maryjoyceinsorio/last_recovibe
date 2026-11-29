@@ -18,8 +18,131 @@ service cloud.firestore {
       return signedIn()
         && (
           eventData.get("organizerUid", "") == request.auth.uid
+          || eventData.get("organizerId", "") == request.auth.uid
           || eventData.get("createdBy", "") == request.auth.uid
         );
+    }
+
+    function isEventOrganizerProfile(profile) {
+      return profile.get("role", "") in [
+          "eo", "EO", "organizer", "Organizer", "event_organizer",
+          "Event_Organizer", "eventorganizer", "EventOrganizer",
+          "event organizer", "Event Organizer"
+        ]
+        || profile.get("userRole", "") in [
+          "eo", "EO", "organizer", "Organizer", "event_organizer",
+          "Event_Organizer", "eventorganizer", "EventOrganizer",
+          "event organizer", "Event Organizer"
+        ];
+    }
+
+    function firstOrganizationIdentity(primary, fallback) {
+      return primary is string && primary != ""
+        ? primary
+        : (fallback is string ? fallback : "");
+    }
+
+    function profileMatchesEventOrganization(eventData, profile) {
+      let eventOrganizationId = firstOrganizationIdentity(
+        eventData.get("organizationId", ""),
+        eventData.get("orgId", "")
+      );
+      let eventOrganizationCode = firstOrganizationIdentity(
+        eventData.get("organizationCode", ""),
+        eventData.get("orgCode", "")
+      );
+      let profileOrganizationId = firstOrganizationIdentity(
+        profile.get("organizationId", ""),
+        profile.get("orgId", "")
+      );
+      let profileOrganizationCode = firstOrganizationIdentity(
+        profile.get("organizationCode", ""),
+        profile.get("orgCode", "")
+      );
+      let eventIsCsc = eventOrganizationId in ["CSC", "EO-013-CSC"]
+        || eventOrganizationCode in ["CSC", "EO-013-CSC"]
+        || (
+          eventData.get("source", "") == "CSC"
+          && eventOrganizationId == ""
+          && eventOrganizationCode == ""
+        );
+      let profileIsCsc = profileOrganizationId in ["CSC", "EO-013-CSC"]
+        || profileOrganizationCode in ["CSC", "EO-013-CSC"];
+      return (
+          eventOrganizationId != ""
+          && eventOrganizationId == profileOrganizationId
+        )
+        || (
+          eventOrganizationCode != ""
+          && eventOrganizationCode == profileOrganizationCode
+        )
+        || (
+          eventOrganizationId != ""
+          && eventOrganizationId == profileOrganizationCode
+        )
+        || (
+          eventOrganizationCode != ""
+          && eventOrganizationCode == profileOrganizationId
+        )
+        || (eventIsCsc && profileIsCsc);
+    }
+
+    function isSameOrganizationEventMember(eventData) {
+      let userId = signedIn() ? request.auth.uid : "";
+      let userPath = /databases/$(database)/documents/users/$(userId);
+      let adminUserPath =
+        /databases/$(database)/documents/adminUser/$(userId);
+      let eventOrganizationPath =
+        /databases/$(database)/documents/eventOrganizations/$(userId);
+      return signedIn()
+        && (
+          (
+            exists(userPath)
+            && isEventOrganizerProfile(get(userPath).data)
+            && profileMatchesEventOrganization(eventData, get(userPath).data)
+          )
+          || (
+            exists(adminUserPath)
+            && isEventOrganizerProfile(get(adminUserPath).data)
+            && profileMatchesEventOrganization(eventData, get(adminUserPath).data)
+          )
+          || (
+            exists(eventOrganizationPath)
+            && profileMatchesEventOrganization(
+              eventData,
+              get(eventOrganizationPath).data
+            )
+          )
+        );
+    }
+
+    function canManageEventRecord(eventData) {
+      return isEventCreator(eventData)
+        || isSameOrganizationEventMember(eventData);
+    }
+
+    function canCancelProposal() {
+      let changedKeys = request.resource.data.diff(resource.data).affectedKeys();
+      let currentStatus = resource.data.get("status", "");
+      return canManageEventRecord(resource.data)
+        && currentStatus in [
+          "pending", "submitted", "pending approval", "pending review",
+          "pending-review", "pending_review", "awaiting approval",
+          "awaiting review", "under review", "under-review", "in review",
+          "in-review", "in_review", "reviewing"
+        ]
+        && resource.data.get("published", false) != true
+        && resource.data.get("isPublished", false) != true
+        && resource.data.get("publicationStatus", "") != "published"
+        && request.resource.data.get("status", "") == "cancelled"
+        && request.resource.data.get("approvalStatus", "") == "cancelled"
+        && request.resource.data.get("cancelledAt", null) is number
+        && request.resource.data.get("updatedAt", null) is number
+        && request.resource.data.get("approvalHistory", []) is list
+        && changedKeys.hasOnly([
+          "status", "approvalStatus", "cancelledAt", "updatedAt",
+          "approvalHistory"
+        ]);
     }
 
     function canManageEvents() {
@@ -84,6 +207,7 @@ service cloud.firestore {
         && (
           studentReadableEventStatus(resource.data.get("status", ""))
           || isEventCreator(resource.data)
+          || isSameOrganizationEventMember(resource.data)
         );
 
       allow create: if canManageEvents()
@@ -93,7 +217,8 @@ service cloud.firestore {
         && request.resource.data.createdAt == request.time
         && request.resource.data.updatedAt == request.time;
 
-      allow update: if (
+      allow update: if canCancelProposal()
+        || (
           canManageEvents()
           && validEventData()
           && request.resource.data.createdBy == resource.data.createdBy
@@ -122,7 +247,7 @@ service cloud.firestore {
         )
         || studentRegistrationCountUpdate(eventId);
 
-      allow delete: if false;
+      allow delete: if canManageEventRecord(resource.data);
 
       match /registrations/{uid} {
         allow create: if signedIn()

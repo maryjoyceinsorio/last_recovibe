@@ -96,6 +96,21 @@ import {
   const debugLog = (...args) => {
     if (DEBUG) console.debug("[AdminApproval]", ...args);
   };
+  const isCscEvent = (event) =>
+    ["CSC", "EO-013-CSC"].includes(
+      String(event?.organizationCode || "").trim().toUpperCase(),
+    ) ||
+    String(event?.source || "").trim().toUpperCase() === "CSC";
+  const PENDING_APPROVAL_STATUSES = new Set([
+    "pending",
+    "pending approval",
+    "pendingapproval",
+    "approval pending",
+    "pending review",
+    "submitted",
+    "in review",
+    "under review",
+  ]);
   const getRawOrganizationValues = (source, fields = ORGANIZATION_FIELDS) => {
     const values = [];
     fields.forEach((field) => {
@@ -257,16 +272,31 @@ import {
       profile?.user_type,
     ].map(normalizeApprovalKey).filter(Boolean);
     const matches = APPROVAL_ACCOUNT_STAGES.filter((stage) =>
-      [stage.key, ...stage.aliases].some((alias) => identityValues.includes(normalizeApprovalKey(alias))),
+      identityValues.some((value) => resolveApprovalStage(value)?.key === stage.key),
     );
     return matches.length === 1 ? matches[0] : null;
   };
   const resolveApprovalStage = (value) => {
     const normalized = normalizeApprovalKey(value);
-    return APPROVAL_ACCOUNT_STAGES.find((stage) =>
+    const exactMatch = APPROVAL_ACCOUNT_STAGES.find((stage) =>
       [stage.key, stage.label, ...stage.aliases]
         .some((candidate) => normalizeApprovalKey(candidate) === normalized),
-    ) || null;
+    );
+    if (exactMatch) return exactMatch;
+    const roleKey = normalized.includes("headofacademicprograms") ||
+      normalized.includes("qaccoordinator")
+      ? "hap"
+      : normalized.includes("organizationadviser") ||
+          normalized.includes("organizationadvisor") ||
+          normalized.includes("orgadviser") ||
+          normalized.includes("orgadvisor")
+        ? "org_adv"
+        : normalized.includes("laboratoryhead") ||
+            normalized.includes("propertycustodian") ||
+            normalized.includes("administrativeofficer")
+          ? "sir_abelida"
+          : null;
+    return APPROVAL_ACCOUNT_STAGES.find((stage) => stage.key === roleKey) || null;
   };
   const resolveApprovalStageFromValues = (values) => values
     .flatMap((value) => Array.isArray(value) ? value : [value])
@@ -786,7 +816,9 @@ import {
 
     const statusValues = [event.status, event.approvalStatus]
       .map((value) => String(value || "").trim().toLowerCase().replace(/[\s_-]+/g, " "));
-    if (statusValues.some((status) => ["draft", "withdrawn", "deleted", "paused"].includes(status))) {
+    if (statusValues.some((status) =>
+      ["draft", "withdrawn", "deleted", "paused", "cancelled", "canceled"].includes(status),
+    )) {
       return null;
     }
 
@@ -1004,7 +1036,8 @@ import {
       hap: ["hapEmail", "qacCoordinatorEmail"],
       osas: ["osasEmail"],
     };
-    const assignments = event?.approverAssignments?.[stage?.key];
+    const assignments = event?.approverAssignments?.[stage?.key] ||
+      event?.approverAssignments?.[stageRoleKey];
     const directAssignment = assignments && typeof assignments === "object" ? assignments : {};
     const explicitUid = String(
       source.reviewerUid ||
@@ -1016,8 +1049,11 @@ import {
       directAssignment.approverUid ||
       directAssignment.uid ||
       keyAssignments[stage?.key]?.map((field) => event?.[field]).find(Boolean) ||
+      keyAssignments[stageRoleKey]?.map((field) => event?.[field]).find(Boolean) ||
       event?.[`${stage?.key}ReviewerUid`] ||
       event?.[`${stage?.key}ApproverUid`] ||
+      event?.[`${stageRoleKey}ReviewerUid`] ||
+      event?.[`${stageRoleKey}ApproverUid`] ||
       "",
     ).trim();
     const explicitEmail = String(
@@ -1029,8 +1065,11 @@ import {
       directAssignment.approverEmail ||
       directAssignment.email ||
       keyEmails[stage?.key]?.map((field) => event?.[field]).find(Boolean) ||
+      keyEmails[stageRoleKey]?.map((field) => event?.[field]).find(Boolean) ||
       event?.[`${stage?.key}ReviewerEmail`] ||
       event?.[`${stage?.key}ApproverEmail`] ||
+      event?.[`${stageRoleKey}ReviewerEmail`] ||
+      event?.[`${stageRoleKey}ApproverEmail`] ||
       "",
     ).trim().toLowerCase();
     const uid = explicitUid || (
@@ -1084,6 +1123,13 @@ import {
       stage.label,
       stage.key,
     ])?.key;
+    if (
+      isCscEvent(event) &&
+      stageRoleKey === getAccountStage()?.key
+    ) {
+      return verifiedAdminProfileUid === user.uid &&
+        getAccountStage()?.key === stageRoleKey;
+    }
     if (
       stageRoleKey === "org_adv" &&
       isCurrentAdminOrganization(event)
@@ -1425,9 +1471,7 @@ import {
     }, 5000);
 
     try {
-      const pendingEventsQuery = isOrganizationAdviser
-        ? query(collection(db, "events"))
-        : query(collection(db, "events"), where("status", "==", "pending"));
+      const pendingEventsQuery = query(collection(db, "events"));
       firestorePendingEventsUnsubscribe = onSnapshot(
         pendingEventsQuery,
         (snapshot) => {
@@ -1448,7 +1492,7 @@ import {
               const event = eventSnapshot.data() || {};
               const status = String(event.approvalStatus || event.status || "")
                 .trim().toLowerCase().replace(/[\s_-]+/g, " ");
-              return ["pending", "pending approval", "pendingapproval", "approval pending"].includes(status);
+              return PENDING_APPROVAL_STATUSES.has(status);
             });
             if (DEBUG) console.warn("[ReviewQueue Diagnostic]", {
                 ...adviserProfileSnapshot,
@@ -1520,15 +1564,15 @@ import {
                   ...(eventSnapshot.data() || {}),
                   id: eventSnapshot.id,
                 };
-                const statusValue = String(
-                  event.approvalStatus || event.status || "",
-                ).trim().toLowerCase().replace(/[\s_-]+/g, " ");
-                const pendingStatus = [
-                  "pending",
-                  "pending approval",
-                  "pendingapproval",
-                  "approval pending",
-                ].includes(statusValue);
+                const statusValues = [
+                  event.approvalStatus,
+                  event.status,
+                ].map((value) => String(
+                  value || "",
+                ).trim().toLowerCase().replace(/[\s_-]+/g, " "));
+                const pendingStatus = statusValues.some((statusValue) =>
+                  PENDING_APPROVAL_STATUSES.has(statusValue),
+                );
                 const resolvedStage = getFirestoreCurrentStageKey(event);
                 const stage = getConfiguredFirestoreStages(event)
                   .find((candidate) => candidate.key === resolvedStage);
@@ -1553,6 +1597,7 @@ import {
                   return;
                 }
                 scopedEventIds.add(eventSnapshot.id);
+                if (!pendingStatus) return;
                 const classification = classifyProposalForCurrentAdmin(event);
                 if (!classification) {
                   if (pendingStatus) {
@@ -1587,7 +1632,7 @@ import {
             firestoreScopedEventIds = scopedEventIds;
             firestorePendingEventsError = "";
           } catch (error) {
-            debugLog("Could not process Firestore event proposals.", error);
+            console.error("Could not process Firestore event proposals:", error);
             firestorePendingEvents = [];
             firestoreScopedEventIds = new Set();
             firestorePendingEventsError = "Couldn't load proposals. Check your connection and permissions, then refresh.";
@@ -2227,7 +2272,8 @@ import {
     const proposalsById = new Map();
     [...firestorePendingEvents, ...legacyProposalEvents].forEach((event) => {
       const eventId = String(event.id || event.eventId || "");
-      if (eventId && !proposalsById.has(eventId)) proposalsById.set(eventId, event);
+      if (!eventId || proposalsById.has(eventId)) return;
+      proposalsById.set(eventId, event);
     });
     const proposals = [...proposalsById.values()];
     const actionableEvents = proposals.filter((event) => event.pipelineStatus === "action-required");
@@ -2656,9 +2702,9 @@ import {
       activeStage &&
       activeStage.status === "review" &&
       !eventStatuses.some((status) =>
-        ["approved", "published", "rejected", "revision", "cancelled"].includes(status),
+        ["approved", "published", "rejected", "revision", "cancelled", "canceled"].includes(status),
       ) &&
-      !["approved", "rejected", "revision", "cancelled"].includes(
+      !["approved", "rejected", "revision", "cancelled", "canceled"].includes(
         String(approval.status || "").trim().toLowerCase().replace(/[\s_-]+/g, " "),
       ) &&
       (

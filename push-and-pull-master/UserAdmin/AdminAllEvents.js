@@ -35,7 +35,6 @@ import { auth, authReady, db, isFirebaseConfigured } from "../UserStudent/fireba
     cleanUrl.searchParams.delete("availability");
     history.replaceState(history.state, "", cleanUrl);
   }
-  let renderedHappeningMarkup = null;
   let shown = 10,
     searchTimer;
   let firestoreEvents = [];
@@ -48,21 +47,28 @@ import { auth, authReady, db, isFirebaseConfigured } from "../UserStudent/fireba
   let unsubscribeEvents = null;
   let loadTimer = null;
   let loadExpired = false;
-  const months = [
-    "January",
-    "February",
-    "March",
-    "April",
-    "May",
-    "June",
-    "July",
-    "August",
-    "September",
-    "October",
-    "November",
-    "December",
-  ];
   const EVENT_PAGE_SIZE = 100;
+  const dateOptions = [
+    ["today", "Today"],
+    ["tomorrow", "Tomorrow"],
+    ["this_week", "This week"],
+    ["this_weekend", "This weekend"],
+    ["next_week", "Next week"],
+    ["this_month", "This month"],
+    ["next_month", "Next month"],
+    ["all", "All Dates"],
+  ];
+  const statusOptions = [
+    "All Statuses",
+    "Draft",
+    "Pending",
+    "Approved",
+    "Published",
+    "Disapproved",
+    "Cancelled",
+    "Rescheduled",
+    "Completed",
+  ];
   const sources = [
     "PUP Official",
     "Organizational",
@@ -86,9 +92,21 @@ import { auth, authReady, db, isFirebaseConfigured } from "../UserStudent/fireba
     q: params.get("q") || "",
     source: params.get("source") || "",
     category: params.get("category") || "",
-    month: params.get("month") || "",
-    year: Number(params.get("year")) || Number(today.slice(0, 4)),
-    status: params.get("status") || "",
+    date: params.get("date") ||
+      (params.get("from") && params.get("to")
+        ? `custom:${params.get("from")}:${params.get("to")}`
+        : params.has("month") &&
+            /^\d{1,2}$/.test(params.get("month")) &&
+            Number(params.get("month")) < 12
+          ? (() => {
+              const year = Number(params.get("year")) || Number(today.slice(0, 4));
+              const month = Number(params.get("month"));
+              const monthNumber = month + 1;
+              const monthKey = `${year}-${String(monthNumber).padStart(2, "0")}`;
+              return `custom:${monthKey}-01:${monthKey}-${String(new Date(year, monthNumber, 0).getDate()).padStart(2, "0")}`;
+            })()
+          : "all"),
+    status: normalizeFilterStatus(params.get("status") || ""),
   };
   if (
     /\bcsc\b/i.test(state.source) ||
@@ -189,7 +207,7 @@ import { auth, authReady, db, isFirebaseConfigured } from "../UserStudent/fireba
     return [...mergedDocuments.values()]
       .map((eventDocument) => {
         const data = eventDocument.data();
-        if (!isPublishedEvent(data)) return null;
+        if (!data || typeof data !== "object") return null;
         const eventDate = eventScheduleDate(data);
         return {
           ...data,
@@ -319,6 +337,21 @@ import { auth, authReady, db, isFirebaseConfigured } from "../UserStudent/fireba
     ];
     for (let value of values) {
       if (value?.toDate) value = value.toDate();
+      if (typeof value === "number") {
+        const parsed = new Date(value < 100000000000 ? value * 1000 : value);
+        if (!Number.isNaN(parsed.getTime())) {
+          const parts = new Intl.DateTimeFormat("en-CA", {
+            timeZone: "Asia/Manila",
+            year: "numeric",
+            month: "2-digit",
+            day: "2-digit",
+          }).formatToParts(parsed);
+          const part = (type) => Number(parts.find((item) => item.type === type)?.value);
+          const key = dateKey(part("year"), part("month"), part("day"));
+          if (key) return key;
+        }
+        continue;
+      }
       if (value instanceof Date) {
         if (Number.isNaN(value.getTime())) continue;
         const parts = new Intl.DateTimeFormat("en-CA", {
@@ -374,7 +407,7 @@ import { auth, authReady, db, isFirebaseConfigured } from "../UserStudent/fireba
     );
   }
   function status(event) {
-    const raw = String(event.status || "")
+    const raw = String(event.status || event.approvalStatus || "")
       .toLowerCase()
       .replace(/[ _-]+/g, " ");
     if (["cancelled", "canceled"].includes(raw)) return "Cancelled";
@@ -406,17 +439,128 @@ import { auth, authReady, db, isFirebaseConfigured } from "../UserStudent/fireba
     );
     return Math.max(0, Math.min(total, total - registeredCount));
   }
+  function normalizedStatus(value) {
+    const normalized = String(value || "")
+      .trim()
+      .toLowerCase()
+      .replace(/[\s_-]+/g, " ");
+    if (normalized === "rejected" || normalized === "disapproved") return "Disapproved";
+    if (normalized === "canceled") return "Cancelled";
+    if (normalized === "complete") return "Completed";
+    if (normalized === "pending approval" || normalized === "pending review") return "Pending";
+    return statusOptions.find((option) =>
+      option.toLowerCase() === normalized,
+    ) || "";
+  }
+  function normalizeFilterStatus(value) {
+    return normalizedStatus(value);
+  }
+  function eventWorkflowStatuses(event) {
+    const statuses = [event.status, event.approvalStatus]
+      .map(normalizedStatus)
+      .filter(Boolean);
+    return statuses.includes("Disapproved") ? ["Disapproved"] : statuses;
+  }
+  function eventWorkflowStatus(event) {
+    const statuses = eventWorkflowStatuses(event);
+    return statuses[0] || "";
+  }
+  function dateFromKey(value) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(value || "")) return null;
+    const [year, month, day] = value.split("-").map(Number);
+    const date = new Date(year, month - 1, day);
+    return date.getFullYear() === year &&
+      date.getMonth() === month - 1 &&
+      date.getDate() === day
+      ? date
+      : null;
+  }
+  function dateKeyFromDate(date) {
+    return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+  }
+  function dateRange(value) {
+    const customRange = /^custom:(\d{4}-\d{2}-\d{2}):(\d{4}-\d{2}-\d{2})$/.exec(value);
+    if (customRange) return [customRange[1], customRange[2]];
+    const start = dateFromKey(today);
+    if (!start) return null;
+    const end = (date, offset) => {
+      const result = new Date(date);
+      result.setDate(result.getDate() + offset);
+      return result;
+    };
+    if (value === "today") return [today, today];
+    if (value === "tomorrow") {
+      const tomorrow = dateKeyFromDate(end(start, 1));
+      return [tomorrow, tomorrow];
+    }
+    if (value === "this_week") {
+      const sunday = end(start, -start.getDay());
+      return [dateKeyFromDate(sunday), dateKeyFromDate(end(sunday, 6))];
+    }
+    if (value === "this_weekend") {
+      const day = start.getDay();
+      const saturday = end(start, day === 0 ? -1 : day === 6 ? 0 : 6 - day);
+      const weekendStart = day === 0 ? start : saturday;
+      return [
+        dateKeyFromDate(weekendStart),
+        dateKeyFromDate(day === 0 ? start : end(saturday, 1)),
+      ];
+    }
+    if (value === "next_week") {
+      const sunday = end(start, 7 - start.getDay());
+      return [dateKeyFromDate(sunday), dateKeyFromDate(end(sunday, 6))];
+    }
+    if (value === "this_month") {
+      return [
+        dateKeyFromDate(new Date(start.getFullYear(), start.getMonth(), 1)),
+        dateKeyFromDate(new Date(start.getFullYear(), start.getMonth() + 1, 0)),
+      ];
+    }
+    if (value === "next_month") {
+      return [
+        dateKeyFromDate(new Date(start.getFullYear(), start.getMonth() + 1, 1)),
+        dateKeyFromDate(new Date(start.getFullYear(), start.getMonth() + 2, 0)),
+      ];
+    }
+    return null;
+  }
+  function creationTime(event) {
+    for (const value of [event.createdAt, event.submittedAt, event.updatedAt]) {
+      if (value == null || value === "") continue;
+      if (value instanceof Date && !Number.isNaN(value.getTime())) return value.getTime();
+      if (typeof value === "number" && Number.isFinite(value)) {
+        return value < 100000000000 ? value * 1000 : value;
+      }
+      if (typeof value.toMillis === "function") {
+        const milliseconds = value.toMillis();
+        if (Number.isFinite(milliseconds)) return milliseconds;
+      }
+      if (typeof value.toDate === "function") {
+        const date = value.toDate();
+        if (date instanceof Date && !Number.isNaN(date.getTime())) return date.getTime();
+      }
+      if (Number.isFinite(value.seconds)) {
+        return value.seconds * 1000 + (Number(value.nanoseconds) || 0) / 1000000;
+      }
+      const text = String(value).trim();
+      const numeric = /^\d+(?:\.\d+)?$/.test(text) ? Number(text) : NaN;
+      const milliseconds = Number.isFinite(numeric)
+        ? numeric < 100000000000 ? numeric * 1000 : numeric
+        : Date.parse(text);
+      if (Number.isFinite(milliseconds)) return milliseconds;
+    }
+    return 0;
+  }
   function matches(event) {
-    const date = (event.dateISO || event.date || "").slice(0, 10),
-      st = status(event),
+    const date = eventScheduleDate(event),
+      workflowStatuses = eventWorkflowStatuses(event),
       query = state.q.trim().toLowerCase();
     const text =
       `${event.title || ""} ${event.organization || event.organizerName || event.organizer || ""} ${event.location || event.venue || ""}`.toLowerCase();
-    const monthMatch =
-      !state.month ||
-      date.startsWith(
-        `${state.year}-${String(Number(state.month) + 1).padStart(2, "0")}`,
-      );
+    const range = state.date === "all" ? null : dateRange(state.date);
+    const dateMatch =
+      state.date === "all" ||
+      Boolean(date && range && date >= range[0] && date <= range[1]);
     const sources = sourceGroups(
       event.source,
       event.eventSource,
@@ -432,25 +576,13 @@ import { auth, authReady, db, isFirebaseConfigured } from "../UserStudent/fireba
           .toString()
           .toLowerCase()
           .includes(state.category.toLowerCase())) &&
-      monthMatch &&
-      (!state.status || st === state.status)
+      dateMatch &&
+      (!state.status ||
+        workflowStatuses.includes(state.status) ||
+        (["Cancelled", "Rescheduled", "Completed"].includes(state.status) &&
+          !workflowStatuses.includes("Disapproved") &&
+          status(event) === state.status))
     );
-  }
-  function dateStart(event) {
-    const date = eventScheduleDate(event);
-    if (!date) return Number.POSITIVE_INFINITY;
-    const [year, month, day] = date.split("-").map(Number);
-    const startMinutes = timeMins(eventTimes(event)[0]) ?? 0;
-    return Date.UTC(year, month - 1, day) + startMinutes * 60000;
-  }
-  function compareSchedule(first, second, direction) {
-    const firstValue = dateStart(first);
-    const secondValue = dateStart(second);
-    const firstValid = Number.isFinite(firstValue);
-    const secondValid = Number.isFinite(secondValue);
-    if (firstValid !== secondValid) return firstValid ? -1 : 1;
-    if (!firstValid) return 0;
-    return (firstValue - secondValue) * direction;
   }
   function render() {
     const activeSearch = toolbar.querySelector("#eventSearch");
@@ -459,55 +591,18 @@ import { auth, authReady, db, isFirebaseConfigured } from "../UserStudent/fireba
     const selectionEnd = restoreSearchFocus ? activeSearch.selectionEnd : null;
     const selectionDirection = restoreSearchFocus ? activeSearch.selectionDirection : null;
     try {
-      const selected = allEvents().filter(matches);
-      const happeningEvents = allEvents()
-        .filter((event) => status(event) === "Happening")
-        .sort((a, b) => compareSchedule(a, b, 1));
-      const happeningMarkup = happeningEvents.length
-        ? `<div class="admin-event-grid">${happeningEvents.map(card).join("")}</div>`
-        : '<div class="admin-empty">No events happening now.</div>';
-      if (happeningMarkup !== renderedHappeningMarkup) {
-        happeningContent.innerHTML = happeningMarkup;
-        renderedHappeningMarkup = happeningMarkup;
-      }
-      happeningSection.hidden = false;
-
-      const headingLabels = {
-        Happening: "Happening Now",
-        Upcoming: "Upcoming",
-        Completed: "Completed",
-        Cancelled: "Cancelled",
-        Rescheduled: "Rescheduled",
-      };
-      const pageTitle = headingLabels[state.status] || "All Events";
-      heading.textContent = pageTitle;
-      document.title = `${pageTitle} · RecoVibe`;
-
-      const groupOrder = state.status
-        ? state.status === "Happening" ? [] : [state.status]
-        : ["Upcoming"];
-      const lowerEvents = selected.filter((event) =>
-        groupOrder.includes(status(event)),
+      const selected = allEvents().filter(matches).sort(
+        (first, second) => creationTime(second) - creationTime(first),
       );
-      const sections = groupOrder
-        .map((group) => {
-          const list = lowerEvents
-            .filter((event) => status(event) === group)
-            .sort((a, b) =>
-              compareSchedule(a, b, ["Completed", "Cancelled"].includes(group) ? -1 : 1),
-            );
-          if (!list.length) return "";
-          return `<section><h2 class="admin-group-title">${group === "Happening" ? "Happening Now" : group}</h2><div class="admin-event-grid">${list.slice(0, shown).map(card).join("")}</div></section>`;
-        })
-        .join("");
-      const canLoadMore = state.status === "Happening"
-        ? eventHasMore
-        : lowerEvents.length > shown || eventHasMore;
-      toolbar.innerHTML = `<input class="admin-search" id="eventSearch" type="search" placeholder="Search events, organizer or venue" aria-label="Search events" value="${esc(state.q)}">${dropdown("source", "All Sources", ["All Sources", ...sources])}${dropdown("category", "All Categories", ["All Categories", ...categories])}${monthDropdown()}${dropdown("status", "Event Status", ["Event Status", "Happening", "Upcoming", "Cancelled", "Completed", "Rescheduled"])}<button type="button" id="clearEvents" class="admin-link-button" ${hasFilters() ? "" : "hidden"}>Clear filters</button>`;
-      const emptyResults = state.status === "Happening"
-        ? ""
-        : `<div class="admin-empty">${state.status ? "No events match these filters." : "No upcoming events."}</div>`;
-      results.innerHTML = `${sections || emptyResults}${eventPageError ? `<p class="admin-error" role="alert">${esc(eventPageError)}</p>` : ""}${canLoadMore ? `<div class="admin-section-heading"><button class="admin-row-action" id="loadMore" type="button" ${eventPageLoading ? "disabled" : ""}>${eventPageLoading ? "Loading..." : "Load more"}</button></div>` : ""}`;
+      heading.textContent = "All Events";
+      document.title = "All Events · RecoVibe";
+      happeningSection.hidden = true;
+      const canLoadMore = selected.length > shown || eventHasMore;
+      toolbar.innerHTML = `<input class="admin-search" id="eventSearch" type="search" placeholder="Search events, organizer or venue" aria-label="Search events" value="${esc(state.q)}">${dropdown("source", "All Sources", ["All Sources", ...sources])}${dropdown("category", "All Categories", ["All Categories", ...categories])}${dateDropdown()}${dropdown("status", "All Statuses", statusOptions)}<button type="button" id="clearEvents" class="admin-link-button" ${hasFilters() ? "" : "hidden"}>Clear filters</button>`;
+      const sections = selected.length
+        ? `<div class="admin-event-grid">${selected.slice(0, shown).map(card).join("")}</div>`
+        : `<div class="admin-empty">${hasFilters() ? "No events match these filters." : "No events are available."}</div>`;
+      results.innerHTML = `${sections}${eventPageError ? `<p class="admin-error" role="alert">${esc(eventPageError)}</p>` : ""}${canLoadMore ? `<div class="admin-section-heading"><button class="admin-row-action" id="loadMore" type="button" ${eventPageLoading ? "disabled" : ""}>${eventPageLoading ? "Loading..." : "Load more"}</button></div>` : ""}`;
       wire();
       if (restoreSearchFocus) {
         const nextSearch = toolbar.querySelector("#eventSearch");
@@ -544,24 +639,8 @@ import { auth, authReady, db, isFirebaseConfigured } from "../UserStudent/fireba
       state.q.trim() ||
       state.source ||
       state.category ||
-      state.month ||
+      state.date !== "all" ||
       state.status,
-    );
-  }
-  function isPublishedEvent(event) {
-    const raw = String(event.status || "")
-      .trim()
-      .toLowerCase()
-      .replace(/[ _-]+/g, " ");
-    return (
-      [
-        "published",
-        "approved",
-        "available to join",
-        "rescheduled",
-      ].includes(raw) ||
-      event.isPublished === true ||
-      event.published === true
     );
   }
   function card(event) {
@@ -570,10 +649,8 @@ import { auth, authReady, db, isFirebaseConfigured } from "../UserStudent/fireba
       time = eventTimes(event),
       caps = capacity(event),
       open = openSlots(event),
-      raw = String(event.status || "")
-        .toLowerCase()
-        .replace(/_/g, " "),
-      st = status(event);
+      st = status(event),
+      workflowStatus = eventWorkflowStatus(event);
     const cats = Array.isArray(event.categories)
       ? event.categories
       : [event.category || event.tag || "General"];
@@ -581,7 +658,12 @@ import { auth, authReady, db, isFirebaseConfigured } from "../UserStudent/fireba
       st === "Happening" ? '<span class="admin-chip chip-happening">Happening</span>' : "",
       st === "Cancelled" ? '<span class="admin-chip chip-cancelled">Cancelled</span>' : "",
       st === "Completed" ? '<span class="admin-chip chip-completed">Completed</span>' : "",
-      event.isRescheduled && st !== "Completed" ? '<span class="admin-chip">Rescheduled</span>' : "",
+      event.isRescheduled && st !== "Completed" && workflowStatus !== "Rescheduled"
+        ? '<span class="admin-chip">Rescheduled</span>'
+        : "",
+      workflowStatus && workflowStatus !== st
+        ? `<span class="admin-chip admin-workflow-chip">${esc(workflowStatus)}</span>`
+        : "",
       open === 0 ? '<span class="admin-chip chip-full">Full</span>' : "",
     ].filter(Boolean);
     const organizer = event.organizerName || event.organizer || event.organization || "Event Organizer";
@@ -597,16 +679,33 @@ import { auth, authReady, db, isFirebaseConfigured } from "../UserStudent/fireba
       ) || options[0];
     return `<div class="admin-filter" data-filter="${key}"><button type="button" aria-haspopup="listbox" aria-expanded="false">${esc(current || selected)}</button><div class="admin-filter-menu" role="listbox" hidden>${options.map((option) => `<button type="button" role="option" aria-selected="${option === selected}" data-value="${esc(option === options[0] ? "" : option)}">${esc(option)}</button>`).join("")}</div></div>`;
   }
-  function monthDropdown() {
-    const label = state.month
-      ? `${months[Number(state.month)]} ${state.year}`
-      : "Date";
-    return `<div class="admin-filter" data-filter="month"><button type="button" aria-haspopup="listbox" aria-expanded="false">${esc(label)}</button><div class="admin-filter-menu" role="listbox" hidden><div class="admin-year-stepper"><button type="button" data-year="-1" aria-label="Previous year">‹</button><strong>${state.year}</strong><button type="button" data-year="1" aria-label="Next year">›</button></div>${months.map((month, index) => `<button type="button" role="option" aria-selected="${String(index) === state.month}" data-value="${index}">${month}</button>`).join("")}<button type="button" role="option" aria-selected="${!state.month}" data-value="">All months</button></div></div>`;
+  function dateFilterLabel(value) {
+    const preset = dateOptions.find(([key]) => key === value);
+    if (preset) return preset[1];
+    const range = /^custom:(\d{4}-\d{2}-\d{2}):(\d{4}-\d{2}-\d{2})$/.exec(value);
+    if (!range) return "All Dates";
+    return range[1] === range[2]
+      ? range[1]
+      : `${range[1]} – ${range[2]}`;
+  }
+  function dateDropdown() {
+    const customRange = /^custom:(\d{4}-\d{2}-\d{2}):(\d{4}-\d{2}-\d{2})$/.exec(state.date);
+    const activeRange = dateRange(state.date);
+    const label = dateFilterLabel(state.date);
+    const options = dateOptions.map(([value, label]) =>
+      `<button type="button" role="option" aria-selected="${state.date === value}" data-value="${value === "all" ? "" : value}">${label}</button>`,
+    ).join("");
+    return `<div class="admin-filter admin-date-filter" data-filter="date"><button type="button" aria-haspopup="listbox" aria-expanded="false" aria-label="Date filter: ${esc(label)}">${esc(label)}</button><div class="admin-filter-menu" role="listbox" hidden>${options}<div class="admin-date-range"><label>From<input type="date" data-date-from value="${esc(customRange?.[1] || activeRange?.[0] || "")}"></label><label>To<input type="date" data-date-to value="${esc(customRange?.[2] || activeRange?.[1] || "")}"></label><button type="button" data-date-apply>Apply</button></div></div></div>`;
   }
   function pushState() {
     const next = new URL(location.href);
+    next.searchParams.delete("from");
+    next.searchParams.delete("to");
+    next.searchParams.delete("month");
+    next.searchParams.delete("year");
     Object.entries(state).forEach(([key, value]) => {
-      if (value) next.searchParams.set(key, String(value));
+      if (value && !(key === "date" && value === "all"))
+        next.searchParams.set(key, String(value));
       else next.searchParams.delete(key);
     });
     history.replaceState({}, "", next);
@@ -628,19 +727,36 @@ import { auth, authReady, db, isFirebaseConfigured } from "../UserStudent/fireba
         if (open) menu.querySelector("[role=option]")?.focus();
       };
       menu.addEventListener("click", (event) => {
-        const year = event.target.closest("[data-year]");
-        if (year) {
-          state.year += Number(year.dataset.year);
+        const applyDate = event.target.closest("[data-date-apply]");
+        if (applyDate) {
+          const fromInput = filter.querySelector("[data-date-from]");
+          const toInput = filter.querySelector("[data-date-to]");
+          const from = fromInput.value;
+          const to = toInput.value;
+          const start = from || to;
+          const end = to || from;
+          fromInput.setCustomValidity("");
+          if (start && end && (!dateFromKey(start) || !dateFromKey(end) || start > end)) {
+            fromInput.setCustomValidity("Enter a valid date range.");
+            fromInput.reportValidity();
+            return;
+          }
+          state.date = start ? `custom:${start}:${end}` : "all";
+          menu.hidden = true;
+          button.setAttribute("aria-expanded", "false");
+          shown = 10;
           pushState();
           render();
-          root.querySelector("[data-filter=month]>button").click();
           return;
         }
         const option = event.target.closest("[role=option]");
         if (!option) return;
         const key = filter.dataset.filter;
-        state[key] = option.dataset.value;
-        if (key === "month" && option.dataset.value === "") state.month = "";
+        if (key === "date") {
+          state.date = option.dataset.value || "all";
+        } else {
+          state[key] = option.dataset.value;
+        }
         shown = 10;
         pushState();
         render();
@@ -663,14 +779,18 @@ import { auth, authReady, db, isFirebaseConfigured } from "../UserStudent/fireba
               ),
             )
           ]?.focus();
-        } else if (event.key === "Enter") document.activeElement.click();
+        } else if (event.key === "Enter") {
+          event.preventDefault();
+          event.stopPropagation();
+          document.activeElement.click();
+        }
       });
     });
     root.querySelector("#clearEvents").onclick = () => {
       Object.keys(state).forEach(
         (key) =>
           (state[key] =
-            key === "year" ? Number(today.slice(0, 4)) : key === "q" ? "" : ""),
+            key === "date" ? "all" : ""),
       );
       pushState();
       shown = 10;
@@ -774,7 +894,6 @@ import { auth, authReady, db, isFirebaseConfigured } from "../UserStudent/fireba
     happeningContent.replaceChildren();
     happeningSection.hidden = true;
     results.innerHTML = '<div class="admin-loading">Loading events...</div>';
-    renderedHappeningMarkup = null;
     loadExpired = false;
     loadTimer = setTimeout(() => {
       loadExpired = true;

@@ -1,5 +1,9 @@
 import { onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
 import {
+  onValue,
+  ref,
+} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
+import {
   collection,
   getDocs,
   limit,
@@ -13,13 +17,15 @@ import {
   authReady,
   db,
   isFirebaseConfigured,
+  rtdb,
 } from "../UserStudent/firebaseConfig.js";
 import { syncOrganizerOrganization } from "../organizationScope.js";
 import {
+  eventBelongsToOrganizerScope,
   getEventPhase,
-  shouldHideOtherOrganizationCancelledEvent,
+  getEventWorkflowStatuses,
+  normalizeEventStatus,
 } from "./eventOrganizerAllEventsVisibility.mjs";
-import { isFullyApproved as isEventFullyApproved } from "../eventWorkflow.js";
 import {
   eventBoundaryMillis as manilaEventBoundaryMillis,
   getCurrentlyLivePublishedEvents,
@@ -34,6 +40,8 @@ import { eventBelongsToCurrentAccount } from "./eventOrganizerOwnership.js";
   const unsubscribeEvents = [];
   const eventSnapshotsBySource = new Map();
   const additionalEventSnapshotsBySource = new Map();
+  const realtimeDraftsById = new Map();
+  let realtimeDraftsLoaded = true;
   const eventSourcesSettled = new Set();
   const eventSourceFailures = new Set();
   let activeEventQueryBases = [];
@@ -51,10 +59,6 @@ import { eventBelongsToCurrentAccount } from "./eventOrganizerOwnership.js";
   const cancelledSection = document.getElementById("cancelledEventsSection");
   const upcomingHeading = document.querySelector("#upcomingEventsSection h2");
   const search = document.getElementById("eventSearch");
-  const status = document.getElementById("eventStatusFilter");
-  const category = document.getElementById("eventCategoryFilter");
-  let organizerId = "";
-  let organizerOrganizationCode = "";
   const eventPageStatus = document.createElement("p");
   const loadMoreEventsButton = document.createElement("button");
   eventPageStatus.className = "organizer-empty";
@@ -78,9 +82,6 @@ import { eventBelongsToCurrentAccount } from "./eventOrganizerOwnership.js";
     window.dispatchEvent(new Event("page-data-ready"));
   };
   const state = {
-    view: "mine",
-    source: "All Sources",
-    category: "all",
     date: "all",
     status: "all",
   };
@@ -114,20 +115,6 @@ import { eventBelongsToCurrentAccount } from "./eventOrganizerOwnership.js";
     Organizational: ["organizational", "organization", "event organizer", "ibits", "organizer"],
     "Others / External": ["others / external", "other / external", "others/external", "admin", "external"],
   };
-  const categoryMatches = {
-    "Academic & Learning": ["academic", "learning"],
-    "Tech & Innovation": ["tech", "innovation"],
-    "Leadership & Career": ["leadership", "career"],
-    "Sports & Fitness": ["sport", "fitness"],
-    "Music & Entertainment": ["music", "entertainment"],
-    "Orgs & Student Acts": ["org", "organization", "student act"],
-    "Social Events": ["social"],
-    "Community & Outreach": ["community", "outreach"],
-    Competitions: ["competition", "hackathon"],
-    "Seminars & Workshops": ["seminar", "workshop"],
-    "Arts & Culture": ["art", "culture"],
-    "University & Campuses": ["university", "campus"],
-  };
   function normalizeSource(source) {
     const value = String(source || "").trim().toLowerCase();
     if (
@@ -155,12 +142,6 @@ import { eventBelongsToCurrentAccount } from "./eventOrganizerOwnership.js";
       event.organizerName,
     ].map((value) => String(value || "").trim()).filter(Boolean).join(" ");
   }
-  function sourceGroups(event) {
-    const value = eventSourceText(event);
-    const normalized = normalizeSource(value);
-    if (normalized !== "Organizational") return [normalized];
-    return ["Organizational", "Others / External"];
-  }
   const today = new Date();
   today.setHours(0, 0, 0, 0);
 
@@ -174,7 +155,7 @@ import { eventBelongsToCurrentAccount } from "./eventOrganizerOwnership.js";
     const date = rawDate instanceof Date
       ? new Date(rawDate)
       : typeof rawDate === "number"
-        ? new Date(rawDate)
+        ? new Date(rawDate < 100000000000 ? rawDate * 1000 : rawDate)
         : new Date(String(rawDate || "").slice(0, 10) + "T00:00:00");
     return Number.isNaN(date.getTime()) ? null : date;
   }
@@ -187,57 +168,9 @@ import { eventBelongsToCurrentAccount } from "./eventOrganizerOwnership.js";
     return getCurrentlyLivePublishedEvents([event], now).length > 0;
   }
 
-  function isApprovedUpcomingEvent(event) {
-    const statusValues = [
-      event.status,
-      event.approvalStatus,
-      event.approval_status,
-      event.adminStatus,
-      event.admin_status,
-      event.publicationStatus,
-      event.eventStatus,
-      event.submissionStatus,
-      event.workflowStatus,
-      event.reviewStatus,
-      event.reviewDecision,
-      event.approval?.status,
-      event.approval?.approvalStatus,
-      event.review?.status,
-      event.review?.decision,
-      event.workflow?.status,
-      event.approvalData?.status,
-      event.approvalData?.approvalStatus,
-    ].map((value) => String(value || "").trim().toLowerCase().replace(/[\s_-]+/g, ""));
-    const excludedStatus = /^(pending|awaitingapproval|awaitingreview|underreview|inreview|reviewing|submitted|draft|rejected|disapproved|revision|needsrevision|cancelled|canceled|completed|complete|ended|finished)/;
-    const hasExplicitApprovalStatus = statusValues.some((status) =>
-      ["approved", "fullyapproved", "approvedandunpublished", "approvedbutunpublished", "published", "publishedlive"].includes(status),
-    );
-    const blockingFlags = [
-      event.pending,
-      event.isPending,
-      event.draft,
-      event.isDraft,
-      event.isRejected,
-      event.rejected,
-      event.revision,
-      event.isRevision,
-      event.revisionRequested,
-      event.needsRevision,
-      event.isCancelled,
-      event.cancelled,
-      event.canceled,
-      event.completed,
-      event.isCompleted,
-    ];
-    const hasIneligibleFlag = blockingFlags.some((value) =>
-      value === true || value === 1 ||
-      ["true", "yes", "1"].includes(String(value || "").trim().toLowerCase()) ||
-      ["pending", "draft", "rejected", "revision", "cancelled", "canceled", "completed"]
-        .includes(String(value || "").trim().toLowerCase().replace(/[\s_-]+/g, "")),
-    );
-    return (isEventFullyApproved(event) || hasExplicitApprovalStatus) &&
-      !hasIneligibleFlag &&
-      !statusValues.some((status) => excludedStatus.test(status));
+  function eventWorkflowStatus(event) {
+    const statuses = getEventWorkflowStatuses(event);
+    return statuses[0] || "";
   }
 
   function dateRangeBounds(value) {
@@ -277,10 +210,37 @@ import { eventBelongsToCurrentAccount } from "./eventOrganizerOwnership.js";
     return null;
   }
 
-  function matches(event, ignoreStatusFilter = false) {
+  function createdAtMillis(event) {
+    for (const value of [event.createdAt, event.submittedAt, event.updatedAt]) {
+      if (value == null || value === "") continue;
+      if (value instanceof Date && !Number.isNaN(value.getTime())) return value.getTime();
+      if (typeof value === "number" && Number.isFinite(value)) {
+        return value < 100000000000 ? value * 1000 : value;
+      }
+      if (typeof value.toMillis === "function") {
+        const milliseconds = value.toMillis();
+        if (Number.isFinite(milliseconds)) return milliseconds;
+      }
+      if (typeof value.toDate === "function") {
+        const date = value.toDate();
+        if (date instanceof Date && !Number.isNaN(date.getTime())) return date.getTime();
+      }
+      if (Number.isFinite(value.seconds)) {
+        return value.seconds * 1000 + (Number(value.nanoseconds) || 0) / 1000000;
+      }
+      const text = String(value).trim();
+      const numeric = /^\d+(?:\.\d+)?$/.test(text) ? Number(text) : NaN;
+      const milliseconds = Number.isFinite(numeric)
+        ? numeric < 100000000000 ? numeric * 1000 : numeric
+        : Date.parse(text);
+      if (Number.isFinite(milliseconds)) return milliseconds;
+    }
+    return 0;
+  }
+
+  function matches(event) {
     const query = search.value.trim().toLowerCase();
     const date = eventDateObject(event);
-    const categoryValues = categoryMatches[state.category] || [];
     const customRange = /^custom:(\d{4}-\d{2}-\d{2}):(\d{4}-\d{2}-\d{2})$/.exec(state.date);
     const range = dateRangeBounds(state.date);
     const filteredDay = date && new Date(date.getFullYear(), date.getMonth(), date.getDate());
@@ -291,48 +251,21 @@ import { eventBelongsToCurrentAccount } from "./eventOrganizerOwnership.js";
         customRange &&
         filteredDay >= new Date(`${customRange[1]}T00:00:00`) &&
         filteredDay <= new Date(`${customRange[2]}T00:00:00`));
-    const eventStatus = String(event.status || "")
-      .trim()
-      .toLowerCase()
-      .replace(/[ _-]+/g, " ");
+    const workflowStatuses = getEventWorkflowStatuses(event);
     const phase = eventPhase(event);
-    if (
-      state.view === "all" &&
-      shouldHideOtherOrganizationCancelledEvent(
-        event,
-        phase,
-        organizerId,
-        organizerOrganizationCode,
-      )
-    ) {
-      return false;
-    }
     const isCancelled = phase === "cancelled";
     const isRescheduled = phase === "rescheduled" ||
-      event.rescheduled === true || eventStatus === "rescheduled";
+      event.rescheduled === true ||
+      normalizeEventStatus(event.status) === "Rescheduled";
     const isCompleted = phase === "completed";
-    const isHappening = isCurrentlyLivePublishedEvent(event);
-    const isUpcoming = phase === "upcoming" && !isCancelled && !isRescheduled &&
-      isApprovedUpcomingEvent(event);
-    const statusMatches = ignoreStatusFilter ||
-      state.status === "all" ||
-      (state.status === "ongoing" && isHappening) ||
-      (state.status === "upcoming" && isUpcoming) ||
-      (state.status === "canceled" && isCancelled) ||
-      (state.status === "completed" && isCompleted) ||
-      (state.status === "rescheduled" && isRescheduled);
+    const statusMatches = state.status === "all" ||
+      workflowStatuses.includes(state.status) ||
+      (!workflowStatuses.includes("Disapproved") &&
+        ((state.status === "Cancelled" && isCancelled) ||
+          (state.status === "Rescheduled" && isRescheduled) ||
+          (state.status === "Completed" && isCompleted)));
 
     return (
-      (state.view === "all" ||
-        eventBelongsToCurrentAccount(event, auth?.currentUser)) &&
-      (state.source === "All Sources" ||
-        sourceGroups(event).includes(state.source === "CSC" ? "Organizational" : state.source)) &&
-      (state.category === "all" ||
-        categoryValues.some((value) =>
-          String(event.category || event.eventType || "")
-            .toLowerCase()
-            .includes(value),
-        )) &&
       dateMatches &&
       statusMatches &&
       (!query ||
@@ -367,10 +300,13 @@ import { eventBelongsToCurrentAccount } from "./eventOrganizerOwnership.js";
     );
     const eventId = escape(event.eventId || event.id || "");
     const phase = eventPhase(event);
-    const phaseLabel = phase === "unknown"
-      ? String(event.status || "Schedule TBA")
-      : phase.charAt(0).toUpperCase() + phase.slice(1);
-    return `<article class="published-event-card" id="organizer-event-card-${eventId}" data-event-id="${eventId}"><div class="published-event-content" id="published-event-content-${eventId}"><div class="published-event-heading"><div><h2 class="published-event-title" id="published-event-title-${eventId}">${escape(event.title)}</h2><p class="published-event-source" id="published-event-source-${eventId}">${escape(normalizeSource(eventSourceText(event)))}</p></div></div><div class="published-event-meta" id="published-event-meta-${eventId}"><span id="published-event-date-label-${eventId}" class="visually-hidden">${escape(dateLabel)}</span><span class="published-event-meta-time" id="published-event-time-${eventId}">${escape(event.time || "Time TBA")}</span><span class="published-event-meta-location" id="published-event-location-${eventId}">${escape(event.location || "Location TBA")}${event.room ? `&nbsp;·&nbsp;${escape(event.room)}` : ""}</span></div><div class="published-event-footer"><div class="published-event-summary" id="published-event-summary-${eventId}"><div class="published-event-tags" id="published-event-category-group-${eventId}"><span id="published-event-category-${eventId}">${escape(event.category || "General")}</span></div><span class="published-event-capacity" id="published-event-capacity-${eventId}">${openSlots} of ${totalSlots} Slots Open</span><span class="published-event-phase published-event-phase--${escape(phase)}">${escape(phaseLabel)}</span></div><div class="published-event-actions"><button type="button" id="published-event-details-${eventId}" data-preview-id="${eventId}">View Details</button></div></div></div><div class="published-event-date" id="published-event-date-${eventId}" aria-label="${escape(dateLabel)}"><span class="published-event-month" id="published-event-month-${eventId}">${date ? date.toLocaleDateString("en-US", { month: "short" }) : "TBA"}</span><strong class="published-event-day" id="published-event-day-${eventId}">${date ? date.getDate() : ""}</strong><span class="published-event-year" id="published-event-year-${eventId}">${date ? date.getFullYear() : ""}</span></div></article>`;
+    const workflowStatus = eventWorkflowStatus(event);
+    const phaseLabel = workflowStatus ||
+      (phase === "unknown"
+        ? String(event.status || "Schedule TBA")
+        : phase.charAt(0).toUpperCase() + phase.slice(1));
+    const phaseClass = workflowStatus ? workflowStatus.toLowerCase() : phase;
+    return `<article class="published-event-card" id="organizer-event-card-${eventId}" data-event-id="${eventId}"><div class="published-event-content" id="published-event-content-${eventId}"><div class="published-event-heading"><div><h2 class="published-event-title" id="published-event-title-${eventId}">${escape(event.title)}</h2><p class="published-event-source" id="published-event-source-${eventId}">${escape(normalizeSource(eventSourceText(event)))}</p></div></div><div class="published-event-meta" id="published-event-meta-${eventId}"><span id="published-event-date-label-${eventId}" class="visually-hidden">${escape(dateLabel)}</span><span class="published-event-meta-time" id="published-event-time-${eventId}">${escape(event.time || "Time TBA")}</span><span class="published-event-meta-location" id="published-event-location-${eventId}">${escape(event.location || "Location TBA")}${event.room ? `&nbsp;·&nbsp;${escape(event.room)}` : ""}</span></div><div class="published-event-footer"><div class="published-event-summary" id="published-event-summary-${eventId}"><div class="published-event-tags" id="published-event-category-group-${eventId}"><span id="published-event-category-${eventId}">${escape(event.category || "General")}</span></div><span class="published-event-capacity" id="published-event-capacity-${eventId}">${openSlots} of ${totalSlots} Slots Open</span><span class="published-event-phase published-event-phase--${escape(phaseClass)}">${escape(phaseLabel)}</span></div><div class="published-event-actions"><button type="button" id="published-event-details-${eventId}" data-preview-id="${eventId}">View Details</button></div></div></div><div class="published-event-date" id="published-event-date-${eventId}" aria-label="${escape(dateLabel)}"><span class="published-event-month" id="published-event-month-${eventId}">${date ? date.toLocaleDateString("en-US", { month: "short" }) : "TBA"}</span><strong class="published-event-day" id="published-event-day-${eventId}">${date ? date.getDate() : ""}</strong><span class="published-event-year" id="published-event-year-${eventId}">${date ? date.getFullYear() : ""}</span></div></article>`;
   }
 
   function renderList(element, list, emptyText = "No events match your filters.") {
@@ -398,52 +334,35 @@ import { eventBelongsToCurrentAccount } from "./eventOrganizerOwnership.js";
 
   function render() {
     const sortByCreatedAt = (first, second) =>
-      new Date(second.createdAt || 0).getTime() -
-      new Date(first.createdAt || 0).getTime();
+      createdAtMillis(second) - createdAtMillis(first);
     const visible = events
       .filter(matches)
       .sort(sortByCreatedAt);
-    const happeningNow = events
-      .filter((event) =>
-        matches(event, true) && isCurrentlyLivePublishedEvent(event),
-      )
-      .sort(sortByCreatedAt);
+    const happeningNow = visible
+      .filter((event) => isCurrentlyLivePublishedEvent(event));
     const completed = visible
-      .filter((event) => eventPhase(event) === "completed")
-      .sort((first, second) => {
-        const firstStart = manilaEventBoundaryMillis(first) ?? 0;
-        const secondStart = manilaEventBoundaryMillis(second) ?? 0;
-        const firstEnd = manilaEventBoundaryMillis(first, true) ?? firstStart;
-        const secondEnd = manilaEventBoundaryMillis(second, true) ?? secondStart;
-        return secondEnd - firstEnd || secondStart - firstStart;
-      });
-    const cancelled = visible.filter((event) => eventPhase(event) === "cancelled");
+      .filter((event) =>
+        eventWorkflowStatus(event) === "Completed" ||
+        (eventWorkflowStatus(event) !== "Cancelled" &&
+          eventPhase(event) === "completed"),
+      );
+    const cancelled = visible.filter((event) =>
+      eventWorkflowStatus(event) === "Cancelled" ||
+      (eventWorkflowStatus(event) !== "Completed" &&
+        eventPhase(event) === "cancelled"),
+    );
     const upcoming = visible.filter((event) =>
-      isApprovedUpcomingEvent(event) &&
-      (
-        eventPhase(event) === "upcoming" ||
-        (eventPhase(event) === "rescheduled" &&
-          (manilaEventBoundaryMillis(event) ?? 0) > Date.now())
-      ) &&
       !happeningNow.includes(event) &&
       !completed.includes(event) &&
       !cancelled.includes(event),
-    ).sort(
-      (first, second) =>
-        (manilaEventBoundaryMillis(first) ?? 0) -
-        (manilaEventBoundaryMillis(second) ?? 0),
     );
     if (upcomingHeading) {
-      const headingLabel = state.status === "all"
-        ? "Upcoming"
-        : state.status.charAt(0).toUpperCase() + state.status.slice(1);
+      const headingLabel = state.status === "all" ? "Events" : state.status;
       upcomingHeading.textContent = headingLabel;
     }
-    if (upcomingSection) {
-      upcomingSection.hidden = !["all", "upcoming", "rescheduled"].includes(state.status);
-    }
-    if (completedSection) completedSection.hidden = state.status !== "completed";
-    if (cancelledSection) cancelledSection.hidden = state.status !== "canceled";
+    if (upcomingSection) upcomingSection.hidden = !upcoming.length;
+    if (completedSection) completedSection.hidden = !completed.length;
+    if (cancelledSection) cancelledSection.hidden = !cancelled.length;
     renderList(happeningNowRows, happeningNow, "No ongoing events");
     renderList(upcomingRows, upcoming);
     renderList(completedRows, completed, "No completed events");
@@ -523,22 +442,6 @@ import { eventBelongsToCurrentAccount } from "./eventOrganizerOwnership.js";
     modal.setAttribute("aria-hidden", "true");
   }
 
-  function closeMenus() {
-    document
-      .querySelectorAll(".filter-menu.show")
-      .forEach((menu) => menu.classList.remove("show"));
-    document
-      .querySelectorAll('.filter-button[aria-expanded="true"]')
-      .forEach((button) => button.setAttribute("aria-expanded", "false"));
-  }
-
-  function createDropdown(filter, label, options) {
-    const wrapper = document.createElement("div");
-    wrapper.className = `filter-dropdown filter-dropdown--${filter}`;
-    wrapper.innerHTML = `<button type="button" class="filter-button" data-filter="${filter}" aria-expanded="false">${label}</button><div class="filter-menu" data-menu="${filter}">${options.map((option) => `<button type="button" class="filter-option${option.value === options[0].value ? " active" : ""}" data-value="${escape(option.value)}">${escape(option.label)}</button>`).join("")}</div>`;
-    return wrapper;
-  }
-
   function createDateRangePicker(host, select) {
     const wrapper = document.createElement("div");
     const trigger = document.createElement("button");
@@ -607,13 +510,9 @@ import { eventBelongsToCurrentAccount } from "./eventOrganizerOwnership.js";
       { value: "next_week", label: "Next week" },
       { value: "this_month", label: "This month" },
       { value: "next_month", label: "Next month" },
-      { value: "all", label: "All time" },
+      { value: "all", label: "All Dates" },
     ];
     const options = [...baseOptions];
-    ["upcoming", "past"].forEach((value) => {
-      const oldOption = [...select.options].find((option) => option.value === value);
-      if (oldOption) options.push({ value, label: oldOption.textContent.trim() });
-    });
     let applied = { value: select.value || "all", start: "", end: "" };
     let pending = { ...applied };
     let shownMonth = new Date(today.getFullYear(), today.getMonth(), 1);
@@ -957,8 +856,13 @@ import { eventBelongsToCurrentAccount } from "./eventOrganizerOwnership.js";
   function setupDropdowns() {
     const toolbar = search.parentElement;
     toolbar.querySelector(".organizer-button")?.remove();
-    const filterBar = document.createElement("div");
-    filterBar.className = "filter-bar";
+    const filterBar = document.getElementById("eventFilters");
+    const statusFilter = document.getElementById("organizerStatusFilter");
+    if (!filterBar || !statusFilter) {
+      throw new Error("All Events filters are missing from the page.");
+    }
+    statusFilter.value = "all";
+    state.status = "all";
     const dateOptions = [
       { value: "today", label: "Today" },
       { value: "tomorrow", label: "Tomorrow" },
@@ -967,7 +871,7 @@ import { eventBelongsToCurrentAccount } from "./eventOrganizerOwnership.js";
       { value: "next_week", label: "Next week" },
       { value: "this_month", label: "This month" },
       { value: "next_month", label: "Next month" },
-      { value: "all", label: "All time" },
+      { value: "all", label: "All Dates" },
     ];
     const dateFilter = document.createElement("select");
     dateFilter.id = "organizerDateFilter";
@@ -976,75 +880,15 @@ import { eventBelongsToCurrentAccount } from "./eventOrganizerOwnership.js";
     dateFilter.value = "all";
     const dateRangeHost = document.createElement("div");
     dateRangeHost.className = "filter-dropdown filter-dropdown--date";
-    filterBar.append(
-      createDropdown("events", "My Events", [
-        { value: "mine", label: "My Events" },
-        { value: "all", label: "All Events" },
-      ]),
-      createDropdown("sources", "All Sources", [
-        "All Sources",
-        "PUP Official",
-        "Organizational",
-        "Others / External",
-      ].map((value) => ({ value, label: value }))),
-      createDropdown("category", "Category", [
-        { value: "all", label: "All Categories" },
-        ...Object.keys(categoryMatches).map((value) => ({
-          value,
-          label: value,
-        })),
-      ]),
-      dateRangeHost,
-      createDropdown("status", "Event Status", [
-        { value: "all", label: "All Statuses" },
-        { value: "upcoming", label: "Upcoming" },
-        { value: "canceled", label: "Canceled" },
-        { value: "completed", label: "Completed" },
-        { value: "rescheduled", label: "Rescheduled" },
-      ]),
-    );
+    filterBar.insertBefore(dateRangeHost, statusFilter.parentElement);
     createDateRangePicker(dateRangeHost, dateFilter);
     dateFilter.addEventListener("change", () => {
       state.date = dateFilter.value;
       render();
     });
-    toolbar.insertBefore(filterBar, status);
-    status.hidden = true;
-    category.hidden = true;
-    filterBar.addEventListener("click", (event) => {
-      const button = event.target.closest(".filter-button");
-      const option = event.target.closest(".filter-option");
-      if (option) {
-        const filter = option
-          .closest(".filter-dropdown")
-          .querySelector(".filter-button").dataset.filter;
-        const stateKey =
-          filter === "events"
-            ? "view"
-            : filter === "sources"
-              ? "source"
-              : filter;
-        state[stateKey] = option.dataset.value;
-        option.parentElement
-          .querySelectorAll(".filter-option")
-          .forEach((item) => item.classList.toggle("active", item === option));
-        option
-          .closest(".filter-dropdown")
-          .querySelector(".filter-button").childNodes[0].textContent =
-          option.textContent;
-        closeMenus();
-        render();
-        return;
-      }
-      if (button) {
-        const menu = button.nextElementSibling;
-        const open = menu.classList.contains("show");
-        closeMenus();
-        if (!open) {
-          menu.classList.add("show");
-          button.setAttribute("aria-expanded", "true");
-        }
-      }
+    statusFilter.addEventListener("change", () => {
+      state.status = statusFilter.value;
+      render();
     });
   }
 
@@ -1078,14 +922,8 @@ import { eventBelongsToCurrentAccount } from "./eventOrganizerOwnership.js";
     .addEventListener("click", (event) => {
       if (event.target.id === "organizerEventModal") closeDetails();
     });
-  document.addEventListener("click", (event) => {
-    if (!event.target.closest(".filter-dropdown")) closeMenus();
-  });
   document.addEventListener("keydown", (event) => {
-    if (event.key === "Escape") {
-      closeMenus();
-      closeDetails();
-    }
+    if (event.key === "Escape") closeDetails();
   });
   setupDropdowns();
   render();
@@ -1101,6 +939,8 @@ import { eventBelongsToCurrentAccount } from "./eventOrganizerOwnership.js";
       unsubscribeEvents.length = 0;
       eventSnapshotsBySource.clear();
       additionalEventSnapshotsBySource.clear();
+      realtimeDraftsById.clear();
+      realtimeDraftsLoaded = !rtdb;
       eventSourcesSettled.clear();
       eventSourceFailures.clear();
       eventCursorsBySource.clear();
@@ -1114,8 +954,6 @@ import { eventBelongsToCurrentAccount } from "./eventOrganizerOwnership.js";
         return;
       }
 
-      organizerId = user.uid;
-      organizerOrganizationCode = "";
       isLoading = true;
       loadError = "";
       render();
@@ -1123,38 +961,31 @@ import { eventBelongsToCurrentAccount } from "./eventOrganizerOwnership.js";
       try {
         organizationCode = await syncOrganizerOrganization();
       } catch (error) {
-        console.warn("Could not verify organizer organization; loading public schedule events.", {
+        console.warn("Could not verify organizer organization; loading only account-owned events.", {
           code: error?.code || "unknown",
         });
       }
       if (auth.currentUser?.uid !== user.uid) return;
-      organizerOrganizationCode = organizationCode;
       const eventsRef = collection(db, "events");
       const eventQueries = [
-        ["public-status", query(eventsRef, where("status", "in", [
-          "approved", "Approved", "APPROVED",
-          "published", "Published", "PUBLISHED",
-          "completed", "Completed", "COMPLETED",
-          "ended", "Ended", "ENDED",
-          "rescheduled", "Rescheduled", "RESCHEDULED",
-          "ongoing", "Ongoing", "ONGOING",
-          "upcoming", "Upcoming", "UPCOMING",
-          "active", "Active", "ACTIVE",
-        ]))],
-        ["public-publication-status", query(eventsRef, where("publicationStatus", "in", [
-          "published", "Published", "PUBLISHED",
-        ]))],
-        ["public-published", query(eventsRef, where("published", "==", true))],
-        ["public-is-published", query(eventsRef, where("isPublished", "==", true))],
         ["owner-organizer-uid", query(eventsRef, where("organizerUid", "==", user.uid))],
         ["owner-organizer-id", query(eventsRef, where("organizerId", "==", user.uid))],
         ["owner-created-by", query(eventsRef, where("createdBy", "==", user.uid))],
       ];
       if (organizationCode) {
-        eventQueries.push([
+        [
+          "organizationCode",
+          "orgCode",
+          "organizationId",
+          "orgId",
+          "organizerOrganization",
           "organization",
-          query(eventsRef, where("organizationCode", "==", organizationCode)),
-        ]);
+        ].forEach((field) => {
+          eventQueries.push([
+            `organization-${field}`,
+            query(eventsRef, where(field, "==", organizationCode)),
+          ]);
+        });
       }
       activeEventQueryBases = eventQueries;
 
@@ -1181,20 +1012,12 @@ import { eventBelongsToCurrentAccount } from "./eventOrganizerOwnership.js";
             }
           });
         });
-        events = [...mergedDocuments.values()]
+        const firestoreEvents = [...mergedDocuments.values()]
           .map((eventDocument) => {
             const data = eventDocument.data();
-            const statuses = [data.status, data.publicationStatus]
-              .map((value) => String(value || "").trim().toLowerCase().replace(/[ _-]+/g, " "));
-            const isDisplayable =
-              statuses.some((value) =>
-                ["approved", "published", "completed", "complete", "ended", "rescheduled", "ongoing", "upcoming", "active"].includes(value),
-              ) ||
-              data.published === true ||
-              data.isPublished === true ||
-              data.isApproved === true ||
-              isApprovedUpcomingEvent(data);
-            if (!isDisplayable) return null;
+            if (!eventBelongsToOrganizerScope(data, user.uid, organizationCode)) {
+              return null;
+            }
             const eventDate = data.eventDate || data.dateISO || data.dateStart || data.date || "";
             const createdAt = data.createdAt?.toDate
               ? data.createdAt.toDate().toISOString()
@@ -1232,9 +1055,22 @@ import { eventBelongsToCurrentAccount } from "./eventOrganizerOwnership.js";
             };
           })
           .filter(Boolean);
-        isLoading = eventSourcesSettled.size < eventQueries.length;
+        const eventsById = new Map(
+          firestoreEvents.map((event) => [
+            String(event.eventId || event.id),
+            event,
+          ]),
+        );
+        realtimeDraftsById.forEach((draft, id) => {
+          if (!eventsById.has(String(id))) eventsById.set(String(id), draft);
+        });
+        events = [...eventsById.values()];
+        isLoading = eventSourcesSettled.size < eventQueries.length ||
+          !realtimeDraftsLoaded;
         loadError = eventSourcesSettled.size === eventQueries.length &&
-          eventSourceFailures.size === eventQueries.length
+          eventSourceFailures.size === eventQueries.length &&
+          realtimeDraftsLoaded &&
+          realtimeDraftsById.size === 0
           ? "Could not load events. Please try again later."
           : "";
         render();
@@ -1248,35 +1084,86 @@ import { eventBelongsToCurrentAccount } from "./eventOrganizerOwnership.js";
       };
       refreshEventSources = refreshEvents;
 
-      eventQueries.forEach(([source, eventsQuery]) => {
-        const unsubscribe = onSnapshot(
-          query(eventsQuery, limit(EVENT_PAGE_SIZE)),
+      if (rtdb) {
+        const unsubscribeDrafts = onValue(
+          ref(rtdb, `drafts/${user.uid}`),
           (snapshot) => {
-            eventSnapshotsBySource.set(source, new Map(
-              snapshot.docs.map((eventDocument) => [eventDocument.id, eventDocument]),
-            ));
-            if (!additionalEventSnapshotsBySource.has(source)) {
-              eventCursorsBySource.set(source, snapshot.docs.at(-1) || null);
-              if (snapshot.size === EVENT_PAGE_SIZE) {
-                eventSourcesHaveMore.add(source);
-              } else {
-                eventSourcesHaveMore.delete(source);
+            realtimeDraftsById.clear();
+            const draftRecords = snapshot.val() || {};
+            Object.entries(draftRecords).forEach(([id, draft]) => {
+              if (
+                !draft ||
+                String(draft.status || "").trim().toLowerCase() !== "draft" ||
+                typeof draft.name !== "string" ||
+                (draft.organizerUid && draft.organizerUid !== user.uid)
+              ) {
+                return;
               }
-            }
-            eventSourcesSettled.add(source);
-            eventSourceFailures.delete(source);
+              const eventDate = draft.dateISO || draft.date ||
+                (draft.startAt ? String(draft.startAt).substring(0, 10) : "");
+              realtimeDraftsById.set(id, {
+                ...draft,
+                id,
+                eventId: id,
+                organizerUid: user.uid,
+                organizerId: draft.organizerId || user.uid,
+                title: draft.eventName || draft.name,
+                dateISO: eventDate,
+                status: "draft",
+              });
+            });
+            realtimeDraftsLoaded = true;
             refreshEvents();
           },
           (error) => {
-            console.warn(`Unable to load All Events source (${source}):`, {
+            console.warn("Unable to load current organizer drafts:", {
+              code: error?.code || "unknown",
+            });
+            realtimeDraftsLoaded = true;
+            refreshEvents();
+          },
+        );
+        unsubscribeEvents.push(unsubscribeDrafts);
+      }
+
+      eventQueries.forEach(([source, eventsQuery]) => {
+        try {
+            const unsubscribe = onSnapshot(
+              query(eventsQuery, limit(EVENT_PAGE_SIZE)),
+              (snapshot) => {
+                eventSnapshotsBySource.set(source, new Map(
+                  snapshot.docs.map((eventDocument) => [eventDocument.id, eventDocument]),
+                ));
+                if (!additionalEventSnapshotsBySource.has(source)) {
+                  eventCursorsBySource.set(source, snapshot.docs.at(-1) || null);
+                  if (snapshot.size === EVENT_PAGE_SIZE) {
+                    eventSourcesHaveMore.add(source);
+                  } else {
+                    eventSourcesHaveMore.delete(source);
+                  }
+              }
+                eventSourcesSettled.add(source);
+                eventSourceFailures.delete(source);
+                refreshEvents();
+              },
+              (error) => {
+                console.warn(`Unable to load All Events source (${source}):`, {
+                  code: error?.code || "unknown",
+                });
+                eventSourcesSettled.add(source);
+                eventSourceFailures.add(source);
+                refreshEvents();
+              },
+            );
+            unsubscribeEvents.push(unsubscribe);
+        } catch (error) {
+            console.warn(`Unable to subscribe to All Events source (${source}):`, {
               code: error?.code || "unknown",
             });
             eventSourcesSettled.add(source);
             eventSourceFailures.add(source);
             refreshEvents();
-          },
-        );
-        unsubscribeEvents.push(unsubscribe);
+        }
       });
     })).catch((error) => {
       console.error("Could not restore organizer authentication state:", error);

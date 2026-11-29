@@ -8,7 +8,7 @@ import { app, auth, authReady, db, rtdb, functions, isFirebaseConfigured } from 
 import { onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
 import { httpsCallable } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-functions.js";
 import { ref, onValue, off, update, get, push, set, remove } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
-import { addDoc, collection, doc, getDoc, getDocs, onSnapshot, serverTimestamp, updateDoc } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+import { addDoc, collection, doc, getDoc, getDocs, onSnapshot, serverTimestamp, setDoc, updateDoc } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 import { deleteObject, getDownloadURL, getStorage, ref as storageRef, uploadBytes } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-storage.js";
 import { getStages, resolveApprovalStages } from "../eventWorkflow.js";
 
@@ -26,6 +26,33 @@ function sanitizeRtdbValue(value) {
       Object.entries(value)
         .filter(([, entry]) => entry !== undefined)
         .map(([key, entry]) => [key, sanitizeRtdbValue(entry)]),
+    );
+  }
+  return value;
+}
+
+function sanitizeDraftValue(value) {
+  if (value === undefined) return null;
+  if (typeof value === "number" && !Number.isFinite(value)) return null;
+  if (value instanceof Date) {
+    return Number.isNaN(value.getTime()) ? null : value.toISOString();
+  }
+  if (value && typeof value.toDate === "function" && typeof value.toMillis === "function") {
+    const date = value.toDate();
+    return date instanceof Date && !Number.isNaN(date.getTime())
+      ? date.toISOString()
+      : null;
+  }
+  if (Array.isArray(value)) {
+    return value
+      .filter((entry) => entry !== undefined)
+      .map((entry) => sanitizeDraftValue(entry));
+  }
+  if (value && typeof value === "object" && !(value instanceof Blob)) {
+    return Object.fromEntries(
+      Object.entries(value)
+        .filter(([, entry]) => entry !== undefined)
+        .map(([key, entry]) => [key, sanitizeDraftValue(entry)]),
     );
   }
   return value;
@@ -1046,6 +1073,7 @@ loadCachedOrganizations();
     isReusingEvent: false,
     editingEventId: null,
     draftId: null,
+    firestoreDraftId: null,
     clientRequestId: null,
     dirty: false,
     selectedCategories: [],
@@ -1086,6 +1114,7 @@ loadCachedOrganizations();
     submissionEventId: null,
     reuseLoading: false,
     reuseError: null,
+    hapSelectionTouched: false,
     selectedApprovers: systemApprovalStages.map((s) => s.id),
   };
 
@@ -1114,14 +1143,69 @@ loadCachedOrganizations();
     return raw;
   }
 
+  function getCoreApprovalRole(stage) {
+    const identities = [
+      stage.id,
+      stage.key,
+      stage.name,
+      stage.label,
+      stage.reviewer,
+      stage.reviewerName,
+      ...(Array.isArray(stage.aliases) ? stage.aliases : []),
+    ].map((value) => String(value || "").trim().toLowerCase().replace(/[^a-z0-9]/g, ""));
+
+    if (identities.some((value) =>
+      ["orgadv", "orgadviser", "orgadvisor", "organizationadviser", "organizationadvisor"]
+        .some((alias) => value.includes(alias)),
+    )) {
+      return "org_adv";
+    }
+    if (identities.some((value) =>
+      value === "hap" ||
+      value.includes("headofacademicprograms") ||
+      value.includes("qaccoordinator"),
+    )) {
+      return "hap";
+    }
+    return "";
+  }
+
   function applyApprovalStagesForOrganization(code) {
     const resolved = resolveApprovalStages(approvalSettingsSnapshot, code);
     const selected = new Set((state.selectedApprovers || []).map(String));
-    systemApprovalStages = normalizeApprovalStages(resolved.stages);
+    const normalizedOrganizationCode = String(code || "")
+      .trim()
+      .toUpperCase()
+      .replace(/[^A-Z0-9]/g, "");
+    const isCscOrganization = getCanonicalOrganizationCode(code) === "CSC" ||
+      normalizedOrganizationCode === "CSC" ||
+      normalizedOrganizationCode === "EO013CSC";
+    systemApprovalStages = normalizeApprovalStages(resolved.stages).map((stage) => {
+      if (isCscOrganization) {
+        return stage;
+      }
+      const role = getCoreApprovalRole(stage);
+      if (role === "org_adv") {
+        return { ...stage, required: true, notApplicable: false };
+      }
+      if (role === "hap") {
+        return { ...stage, required: false, notApplicable: false };
+      }
+      return stage;
+    });
     systemApprovalStagesSource = resolved.source;
+    const shouldDefaultHap = !isCscOrganization &&
+      !state.isCopied &&
+      !state.isReusingEvent &&
+      !state.draftId &&
+      !state.editingEventId &&
+      !state.hapSelectionTouched;
     state.selectedApprovers = systemApprovalStages
       .filter((stage) => !stage.notApplicable &&
-        (stage.required || selected.has(stage.id) || selected.has(stage.name)))
+        (stage.required ||
+          selected.has(stage.id) ||
+          selected.has(stage.name) ||
+          (shouldDefaultHap && getCoreApprovalRole(stage) === "hap")))
       .map((stage) => stage.id);
     renderApprovers();
   }
@@ -3613,6 +3697,7 @@ loadCachedOrganizations();
         return;
       }
       state.draftId = draftId;
+      state.firestoreDraftId = String(draft.firestoreDraftId || draft.eventId || "") || null;
       if (draft.eventId) {
         if (draft.isResubmission === true) {
           state.submissionEventId = String(draft.eventId);
@@ -3843,17 +3928,6 @@ loadCachedOrganizations();
         }
       }
 
-      function serializeFormForServer(status) {
-        const payload = serializeEvent(status);
-        payload.favorite = Boolean(state.addAsFavorite);
-        ["id", "eventId", "organizer", "organizerName", "organizerId", "organizerUid",
-          "createdBy", "createdByRole", "creatorRole", "source"].forEach((key) => delete payload[key]);
-        payload.status = status.toLowerCase();
-        payload.approvers = [...state.selectedApprovers];
-        if (state.draftId) payload.draftId = state.draftId;
-        return payload;
-      }
-
       if (form.requirements) {
         if (Array.isArray(ev.requirements) && ev.requirements.length) {
           form.requirements.value = ev.requirements.map((r) => "• " + String(r).replace(/^[•\-\*]\s*/, "")).join("\n");
@@ -3929,7 +4003,7 @@ loadCachedOrganizations();
     if (continueButton) {
       continueButton.hidden = false;
       continueButton.textContent = step === 6
-        ? "Continue →"
+        ? root.dataset.reviewSubmitLabel || "Submit for Approval"
         : "Continue →";
     }
     if (submitButton) submitButton.hidden = true;
@@ -4016,6 +4090,7 @@ loadCachedOrganizations();
   function setupEventHandlers() {
     const backStepButton = document.getElementById("btnWizardBack");
     const continueStepButton = document.getElementById("btnWizardContinue");
+    let submitEventHandler = null;
     root.querySelectorAll("[data-wizard-edit-step]").forEach((button) => {
       button.addEventListener("click", () => {
         const step = Number(button.dataset.wizardEditStep);
@@ -4032,12 +4107,20 @@ loadCachedOrganizations();
       root.querySelector(`[data-wizard-step="${state.activeWizardStep}"]`)?.focus();
     });
     continueStepButton?.addEventListener("click", () => {
-      if (!validateForm(state.activeWizardStep)) {
-        showToast("Complete the required fields in this step before continuing.");
+      if (state.activeWizardStep === 6) {
+        if (typeof submitEventHandler !== "function") {
+          console.error("[CreateEvent] Step 6 submission stopped: submission handler is unavailable.");
+          showToast("Couldn't start event submission. Please refresh and try again.");
+          return;
+        }
+        void submitEventHandler();
         return;
       }
-      if (state.activeWizardStep >= 6) {
-        document.getElementById("btnSubmitApproval")?.click();
+      if (!validateForm(state.activeWizardStep)) {
+        console.warn("[CreateEvent] Wizard navigation stopped by validation.", {
+          step: state.activeWizardStep,
+        });
+        showToast("Complete the required fields in this step before continuing.");
         return;
       }
       state.activeWizardStep += 1;
@@ -4156,13 +4239,14 @@ loadCachedOrganizations();
               state.isActionBusy = true;
               setRequestBusy(saveDraftButton, true, "Save as Draft");
               try {
-                const saveDraftFn = httpsCallable(functions, "saveEventDraft");
-                const result = await saveDraftFn(serializeFormForServer("draft"));
-                const savedDraftId = result?.data?.draftId;
-                if (!savedDraftId) throw new Error("The draft could not be saved.");
-                state.draftId = savedDraftId;
+                const savedDraft = await saveDraftWithFallback();
+                const savedDraftId = savedDraft.draftId;
                 state.dirty = false;
                 draftConfirmationOpen = false;
+                if (!savedDraftId) {
+                  showToast("Draft saved to Firestore, but it couldn't be synced to your Drafts list.");
+                  return;
+                }
                 try {
                   sessionStorage.setItem("recovibeEventNotice", "Draft saved.");
                 } catch (storageError) {
@@ -4170,7 +4254,7 @@ loadCachedOrganizations();
                 }
                 location.href = `${redirectListUrl}?draft=${encodeURIComponent(savedDraftId)}`;
               } catch (error) {
-                console.error("Could not save event draft:", error);
+                console.error("Could not save event draft:", getDraftErrorDetails(error));
                 showServerFieldErrors(error);
                 showToast(getFriendlyFunctionError(error, "Couldn't save your draft. Please try again."));
               } finally {
@@ -4192,9 +4276,20 @@ loadCachedOrganizations();
     // the primary action without a click handler.
     const btnSubmit = document.getElementById("btnSubmitApproval");
     if (btnSubmit) {
-      btnSubmit.addEventListener("click", async () => {
+      submitEventHandler = async () => {
         try {
+          if (state.isActionBusy) {
+            console.warn("[CreateEvent] Submission stopped: another event action is already in progress.");
+            showToast("An event action is already in progress. Please wait.");
+            return;
+          }
+          if (!document.getElementById("createEventMainForm")) {
+            console.error("[CreateEvent] Submission stopped: #createEventMainForm was not found.");
+            showToast("The event form is unavailable. Please refresh and try again.");
+            return;
+          }
           if (!validateForm()) {
+            console.warn("[CreateEvent] Submission stopped by form validation.");
             const message = "Please resolve all marked errors before submitting.";
             showToast(message);
             alert(message);
@@ -4211,11 +4306,15 @@ loadCachedOrganizations();
             onConfirm: async (closeModal) => {
               const confirmationCheckbox = document.getElementById("confirmModalCheckbox");
               if (!confirmationCheckbox?.checked) {
+                console.warn("[CreateEvent] Submission stopped: confirmation checkbox is not checked.");
                 alert("Please confirm that the event details are accurate before submitting.");
                 confirmationCheckbox?.focus();
                 return;
               }
-              if (state.isActionBusy) return;
+              if (state.isActionBusy) {
+                console.warn("[CreateEvent] Submission stopped: another event action is already in progress.");
+                return;
+              }
               state.isActionBusy = true;
               const confirmButton = document.getElementById("confirmModalPrimaryBtn");
               const confirmButtonText = confirmButton?.textContent || "";
@@ -4409,7 +4508,8 @@ loadCachedOrganizations();
           console.error("Could not start event submission:", error);
           alert(safeUserFacingErrorMessage(error?.message || String(error)) || "Could not submit the event.");
         }
-      });
+      };
+      btnSubmit.addEventListener("click", submitEventHandler);
     } else if (root.querySelector("#createEventMainForm")) {
       console.error("Submit button #btnSubmitApproval was not rendered.");
     }
@@ -4673,13 +4773,14 @@ loadCachedOrganizations();
             state.isActionBusy = true;
             setRequestBusy(btnSaveDraft, true, "Save as Draft");
             try {
-              const saveDraftFn = httpsCallable(functions, "saveEventDraft");
-              const result = await saveDraftFn(serializeFormForServer("draft"));
-              const savedDraftId = result?.data?.draftId;
-              if (!savedDraftId) throw new Error("The draft could not be saved.");
-              state.draftId = savedDraftId;
+              const savedDraft = await saveDraftWithFallback();
+              const savedDraftId = savedDraft.draftId;
               state.dirty = false;
               draftConfirmationOpen = false;
+              if (!savedDraftId) {
+                showToast("Draft saved to Firestore, but it couldn't be synced to your Drafts list.");
+                return;
+              }
               try {
                 sessionStorage.setItem("recovibeEventNotice", "Draft saved.");
               } catch (storageError) {
@@ -4687,7 +4788,7 @@ loadCachedOrganizations();
               }
               location.href = `${redirectListUrl}?draft=${encodeURIComponent(savedDraftId)}`;
             } catch (error) {
-              console.error("Could not save event draft:", error);
+              console.error("Could not save event draft:", getDraftErrorDetails(error));
               showServerFieldErrors(error);
               showToast(getFriendlyFunctionError(error, "Couldn't save your draft. Please try again."));
             } finally {
@@ -4737,15 +4838,12 @@ loadCachedOrganizations();
           onConfirm: async () => {
             if (nameVal.length >= 3) {
               try {
-                if (functions) {
-                  const saveDraftFn = httpsCallable(functions, "saveEventDraft");
-                  const result = await saveDraftFn(serializeFormForServer("draft"));
-                  if (result?.data?.draftId) {
-                    sessionStorage.setItem("recovibeEventNotice", "Draft saved.");
-                  }
+                const savedDraft = await saveDraftWithFallback();
+                if (savedDraft.draftId) {
+                  sessionStorage.setItem("recovibeEventNotice", "Draft saved.");
                 }
               } catch (err) {
-                console.warn("Could not save draft before leaving:", err);
+                console.error("Could not save draft before leaving:", getDraftErrorDetails(err));
               }
             }
             state.dirty = false;
@@ -4946,6 +5044,7 @@ loadCachedOrganizations();
       if (input && !stage.required && !stage.notApplicable &&
           !(hasSelectedVenue && isSirAbelidaApprovalStage(stage))) {
         input.addEventListener("change", () => {
+          if (getCoreApprovalRole(stage) === "hap") state.hapSelectionTouched = true;
           updateStepTags();
           state.dirty = true;
         });
@@ -5686,7 +5785,14 @@ loadCachedOrganizations();
     const checkbox = document.getElementById("confirmModalCheckbox");
     const checkboxTextEl = document.getElementById("confirmModalCheckboxText");
 
-    if (!modal) return;
+    if (!modal || !primaryBtn) {
+      console.error("[CreateEvent] Confirmation could not be opened: required modal controls are missing.", {
+        modalFound: Boolean(modal),
+        primaryButtonFound: Boolean(primaryBtn),
+      });
+      showToast("Couldn't open the confirmation dialog. Please refresh and try again.");
+      return;
+    }
 
     if (titleEl) titleEl.textContent = title || "Confirm Action";
     if (textEl) {
@@ -5833,8 +5939,14 @@ loadCachedOrganizations();
         : null;
       if (clickedButton !== primaryBtn) return;
       event.preventDefault();
-      if (confirmationInProgress) return;
+      if (confirmationInProgress) {
+        console.warn("[CreateEvent] Confirmation action ignored because it is already in progress.");
+        return;
+      }
       if (needsCheckbox && !checkbox?.checked) {
+        console.warn("[CreateEvent] Confirmation action stopped: required confirmation checkbox is unavailable or unchecked.", {
+          checkboxFound: Boolean(checkbox),
+        });
         alert("Please confirm that the event details are accurate before submitting.");
         checkbox?.focus();
         return;
@@ -8935,7 +9047,11 @@ loadCachedOrganizations();
   function serializeEvent(status) {
     const form = document.getElementById("createEventMainForm");
     const selectedApprovalStages = getSelectedApprovalStages();
-    const approvalSteps = getApprovalStepsForSubmission();
+    const approvalSteps = String(status).trim().toLowerCase() === "draft"
+      ? [...new Set(selectedApprovalStages
+          .map((stage) => String(stage.id || stage.key || "").trim())
+          .filter(Boolean))]
+      : getApprovalStepsForSubmission();
     const sirAbelidaStage = selectedApprovalStages.find(isSirAbelidaApprovalStage);
     const sirAbelidaStepId = sirAbelidaStage
       ? String(sirAbelidaStage.id || sirAbelidaStage.key || "")
@@ -9144,6 +9260,195 @@ loadCachedOrganizations();
       hap2Approved: false,
       hap3Approved: false,
     };
+  }
+
+  function serializeFormForServer(status) {
+    const payload = serializeEvent(status);
+    payload.favorite = Boolean(state.addAsFavorite);
+    ["id", "eventId", "organizer", "organizerName", "organizerId", "organizerUid",
+      "createdBy", "createdByRole", "creatorRole", "source"].forEach((key) => delete payload[key]);
+    payload.status = String(status).trim().toLowerCase();
+
+    const validStageIds = new Set(
+      getFormApprovalStageOptions()
+        .map((stage) => String(stage.id || "").trim())
+        .filter(Boolean),
+    );
+    const selectedStageIds = [...new Set(
+      getSelectedApprovalStages()
+        .map((stage) => String(stage.id || stage.key || "").trim())
+        .filter((stageId) => stageId && validStageIds.has(stageId)),
+    )];
+    const venueNames = getSelectedVenues()
+      .map((venue) => String(venue || "").trim())
+      .filter(Boolean);
+    payload.venue = String(payload.venue || venueNames[0] || "");
+    payload.location = String(payload.location || payload.venue || "");
+    payload.venues = venueNames;
+    payload.maxCapacity = Number.isFinite(payload.maxCapacity) ? payload.maxCapacity : null;
+    payload.capacity = payload.maxCapacity;
+    payload.openSlots = payload.maxCapacity;
+    payload.slots = payload.maxCapacity;
+
+    const contactPerson = payload.contactPerson && typeof payload.contactPerson === "object"
+      ? payload.contactPerson
+      : {};
+    payload.contactPerson = {
+      name: String(contactPerson.name ?? payload.contactName ?? ""),
+      email: String(contactPerson.email ?? payload.contactEmail ?? ""),
+      phone: String(contactPerson.phone ?? payload.contactPhone ?? ""),
+    };
+    payload.contactName = String(payload.contactName ?? payload.contactPerson.name ?? "");
+    payload.contactEmail = String(payload.contactEmail ?? payload.contactPerson.email ?? "");
+    payload.contactPhone = String(payload.contactPhone ?? payload.contactPerson.phone ?? "");
+
+    payload.approvers = selectedStageIds;
+    payload.approvalSteps = [...new Set(
+      (Array.isArray(payload.approvalSteps) ? payload.approvalSteps : selectedStageIds)
+        .map((stageId) => String(stageId || "").trim())
+        .filter((stageId) => stageId && validStageIds.has(stageId) &&
+          selectedStageIds.includes(stageId)),
+    )];
+    const seenStageIds = new Set();
+    payload.approvalStages = (Array.isArray(payload.approvalStages) ? payload.approvalStages : [])
+      .filter((stage) => {
+        if (!stage || typeof stage !== "object" || Array.isArray(stage)) return false;
+        const stageId = String(stage.id || "").trim();
+        if (!selectedStageIds.includes(stageId) || seenStageIds.has(stageId)) return false;
+        seenStageIds.add(stageId);
+        return true;
+      });
+    if (state.draftId) payload.draftId = state.draftId;
+    if (state.firestoreDraftId) payload.firestoreDraftId = state.firestoreDraftId;
+    return sanitizeDraftValue(payload);
+  }
+
+  function getDraftErrorDetails(error) {
+    return {
+      code: error?.code ?? null,
+      message: error?.message || String(error),
+      error,
+    };
+  }
+
+  function isDraftCallableUnavailable(error) {
+    const code = String(error?.code || "").trim().toLowerCase().replace(/^functions\//, "");
+    const message = String(error?.message || error || "").toLowerCase();
+    return ["internal", "unavailable", "deadline-exceeded", "unknown"].includes(code) ||
+      /cors|failed to fetch|network|preflight|load failed/.test(message);
+  }
+
+  async function saveDraftDirectlyToFirestore(draftPayload) {
+    const user = auth?.currentUser;
+    if (!db || !user) {
+      throw new Error("Firestore and a signed-in user are required to save this draft directly.");
+    }
+
+    const existingDocumentId = String(
+      state.firestoreDraftId ||
+      state.editingEventId ||
+      state.submissionEventId ||
+      "",
+    ).trim();
+    const organizationCode = getCurrentApprovalOrganizationCode();
+    const firestoreRef = existingDocumentId
+      ? doc(db, "events", existingDocumentId)
+      : doc(collection(db, "events"));
+    const firestoreDraftId = firestoreRef.id;
+    const firestoreDraftPayload = sanitizeDraftValue({
+      ...draftPayload,
+      id: firestoreDraftId,
+      eventId: firestoreDraftId,
+      status: "draft",
+      approvalStatus: "draft",
+      organizerUid: user.uid,
+      organizerId: user.uid,
+      createdBy: user.uid,
+      createdByRole: currentRole === "Event Organizer" ? "event_organizer" : "teacher",
+      creatorRole: currentRole,
+      ...(organizationCode
+        ? {
+            organizationCode,
+            organizerOrganization: organizationCode,
+            orgCode: organizationCode,
+            orgId: organizationCode,
+            organization: organizationCode,
+            organizationName: organizationCode,
+            organizerOrg: organizationCode,
+          }
+        : {}),
+      ...(draftPayload.eventSource ? { source: draftPayload.eventSource } : {}),
+      startAt: `${draftPayload.date || ""} ${draftPayload.timeStart || ""}`.trim(),
+      endAt: `${draftPayload.dateEnd || draftPayload.date || ""} ${draftPayload.timeEnd || ""}`.trim(),
+    });
+    const firestoreWrite = {
+      ...firestoreDraftPayload,
+      updatedAt: serverTimestamp(),
+      ...(existingDocumentId ? {} : { createdAt: serverTimestamp() }),
+    };
+    await setDoc(firestoreRef, firestoreWrite, { merge: true });
+    state.firestoreDraftId = firestoreDraftId;
+
+    let draftId = "";
+    if (rtdb) {
+      const requestedDraftId = state.draftId || firestoreDraftId;
+      try {
+        const draftRef = ref(rtdb, `drafts/${user.uid}/${requestedDraftId}`);
+        const existingDraftSnapshot = await get(draftRef);
+        const existingDraft = existingDraftSnapshot.exists()
+          ? existingDraftSnapshot.val()
+          : null;
+        const now = Date.now();
+        await set(draftRef, sanitizeDraftValue({
+          ...draftPayload,
+          draftId: requestedDraftId,
+          firestoreDraftId,
+          eventId: firestoreDraftId,
+          name: String(draftPayload.eventName || draftPayload.title || "Untitled Event").slice(0, 120),
+          status: "draft",
+          organizerUid: user.uid,
+          organizerName: String(readOnlyOrganizerValue || ""),
+          createdByRole: "organizer",
+          createdAt: typeof existingDraft?.createdAt === "number"
+            ? existingDraft.createdAt
+            : now,
+          updatedAt: now,
+        }));
+        draftId = requestedDraftId;
+        state.draftId = draftId;
+      } catch (error) {
+        console.error("[CreateEvent] Firestore draft saved, but Realtime Database sync failed:", getDraftErrorDetails(error));
+      }
+    }
+
+    return { draftId, firestoreDraftId };
+  }
+
+  async function saveDraftWithFallback() {
+    const draftPayload = serializeFormForServer("draft");
+    if (functions) {
+      try {
+        const saveDraftFn = httpsCallable(functions, "saveEventDraft");
+        const result = await saveDraftFn(draftPayload);
+        const draftId = result?.data?.draftId;
+        if (!draftId) throw new Error("The draft could not be saved.");
+        state.draftId = String(draftId);
+        state.firestoreDraftId = String(
+          result?.data?.firestoreDraftId ||
+          result?.data?.eventId ||
+          state.firestoreDraftId ||
+          "",
+        ) || null;
+        return {
+          draftId: state.draftId,
+          firestoreDraftId: state.firestoreDraftId,
+        };
+      } catch (error) {
+        if (!isDraftCallableUnavailable(error)) throw error;
+        console.warn("[CreateEvent] saveEventDraft callable unavailable; using Firestore fallback:", getDraftErrorDetails(error));
+      }
+    }
+    return saveDraftDirectlyToFirestore(draftPayload);
   }
 
   function persistEvent(eventObj) {

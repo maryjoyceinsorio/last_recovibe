@@ -151,7 +151,9 @@ import { getCurrentStageKey, getStages } from "../eventWorkflow.js";
       osas: ["osas", "osasreview"],
     };
     return Object.keys(aliases).find((key) =>
-      aliases[key].some((alias) => values.includes(alias)),
+      aliases[key].some((alias) => values.some((value) =>
+        value === alias || (alias.length >= 8 && value.includes(alias)),
+      )),
     ) || null;
   }
   function getApprovalPosition(adminProfile) {
@@ -184,7 +186,12 @@ import { getCurrentStageKey, getStages } from "../eventWorkflow.js";
       return normalized;
     };
     const resolveStage = (values) => stageOrder.find((key) =>
-      values.some((value) => aliases[key].includes(normalize(value))),
+      values.some((value) => {
+        const normalized = normalize(value);
+        return aliases[key].some((alias) =>
+          normalized === alias || (alias.length >= 8 && normalized.includes(alias)),
+        );
+      }),
     );
     const normalizeOrg = (value) => {
       const normalized = String(value ?? "").trim().toLowerCase().replace(/[^a-z0-9]/g, "");
@@ -284,13 +291,30 @@ import { getCurrentStageKey, getStages } from "../eventWorkflow.js";
     });
     const explicitStep = Number(event.currentStep ?? event.approvalCurrentStep ?? event.approval?.currentStep ?? event.approval?.approvalCurrentStep);
     const requestedStep = Number(event.approvalCurrentStep);
-    const currentStageKey = Number.isInteger(requestedStep) && requestedStep >= 1
-      ? stages.find((stage) => stage.step === requestedStep)?.key || null
-      : stages.find((stage) => !["ok", "approved", "complete", "completed"].includes(
+    const isCscEvent = [
+      event.organizationCode,
+      event.orgCode,
+      event.organizationId,
+      event.organization,
+      event.org,
+    ].some((value) => {
+      const normalized = normalize(value);
+      return normalized === "csc" ||
+        normalized === "centralstudentcouncil" ||
+        normalized.endsWith("csc");
+    });
+    const compactCscFlow = isCscEvent && !getStages(event).some((stageKey) =>
+      resolveStage([stageKey]) === "org_adv",
+    );
+    const currentStageKey = compactCscFlow
+      ? resolveStage([getCurrentStageKey(event)])
+      : Number.isInteger(requestedStep) && requestedStep >= 1
+        ? stages.find((stage) => stage.step === requestedStep)?.key || null
+        : stages.find((stage) => !["ok", "approved", "complete", "completed"].includes(
           String(stage.source.status || "").trim().toLowerCase().replace(/[\s_-]+/g, " "),
         ))?.key || null;
     const currentStage = stages.find((stage) => stage.key === currentStageKey);
-    const activeStage = stages.find((stage) => {
+    const activeStage = compactCscFlow ? currentStage : stages.find((stage) => {
       const status = String(stage.source.status || "").trim().toLowerCase().replace(/[\s_-]+/g, " ");
       return !["ok", "approved", "complete", "completed"].includes(status);
     });
@@ -302,7 +326,8 @@ import { getCurrentStageKey, getStages } from "../eventWorkflow.js";
       !["review", "reviewing", "in review", "in progress", "", "pending", "waiting", "wait"].includes(
         String(currentStage.source.status || "").trim().toLowerCase().replace(/[\s_-]+/g, " "),
       ) ||
-      (Number.isInteger(explicitStep) && explicitStep > 0 && explicitStep !== activeStage.step)
+      (!compactCscFlow && Number.isInteger(explicitStep) &&
+        explicitStep > 0 && explicitStep !== activeStage.step)
     ) return false;
     const assignment = event.approverAssignments?.[currentStage.key] || {};
     const assignedUid = String(

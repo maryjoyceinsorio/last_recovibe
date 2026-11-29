@@ -32,10 +32,83 @@ const STAGE_KEY_ALIASES = new Map([
 
 function canonicalStageKey(value) {
   const normalized = normalizeStageKey(value);
-  return EVENT_APPROVAL_STAGES.find((stage) =>
+  const exactMatch = EVENT_APPROVAL_STAGES.find((stage) =>
     normalizeStageKey(stage.key) === normalized ||
     normalizeStageKey(stage.label) === normalized,
-  )?.key || STAGE_KEY_ALIASES.get(normalized) || null;
+  );
+  if (exactMatch) return exactMatch.key;
+  const aliasMatch = STAGE_KEY_ALIASES.get(normalized);
+  if (aliasMatch) return aliasMatch;
+  if (
+    normalized.includes("headofacademicprograms") ||
+    normalized.includes("qaccoordinator")
+  ) return "hap";
+  if (
+    normalized.includes("organizationadviser") ||
+    normalized.includes("organizationadvisor") ||
+    normalized.includes("orgadviser") ||
+    normalized.includes("orgadvisor")
+  ) return "org_adv";
+  if (
+    normalized.includes("laboratoryhead") ||
+    normalized.includes("propertycustodian") ||
+    normalized.includes("administrativeofficer")
+  ) return "sir_abelida";
+  return null;
+}
+
+function stageMatchesValue(stage, value) {
+  const normalized = normalizeStageKey(value);
+  if (!normalized) return false;
+  const identifiers = [
+    stage?.id,
+    stage?.key,
+    stage?.name,
+    stage?.label,
+    stage?.reviewerName,
+    stage?.reviewer,
+    ...(Array.isArray(stage?.aliases) ? stage.aliases : []),
+  ];
+  return identifiers.some((identifier) =>
+    normalizeStageKey(identifier) === normalized,
+  ) || Boolean(
+    canonicalStageKey(value) &&
+    identifiers.some((identifier) =>
+      canonicalStageKey(identifier) === canonicalStageKey(value),
+    ),
+  );
+}
+
+function getSnapshotStageForValue(proposal, value) {
+  if (!hasStageSnapshot(proposal)) return null;
+  return proposal.approvalStages.find((stage) =>
+    stage && typeof stage === "object" && stageMatchesValue(stage, value),
+  ) || null;
+}
+
+function isCscOrganizationCode(value) {
+  const normalized = normalizeStageKey(value);
+  return normalized === "centralstudentcouncil" ||
+    normalized === "csc" ||
+    normalized.endsWith("csc");
+}
+
+function isCscProposal(proposal) {
+  return [
+    proposal?.organizationCode,
+    proposal?.orgCode,
+    proposal?.organizationId,
+    proposal?.organization,
+    proposal?.org,
+  ].some(isCscOrganizationCode);
+}
+
+function hasOrganizationAdviserStage(stageKeys, proposal) {
+  return stageKeys.some((stageKey) => {
+    const stage = getSnapshotStageForValue(proposal, stageKey);
+    return stageMatchesValue(stage || { id: stageKey }, "org_adv") ||
+      canonicalStageKey(stageKey) === "org_adv";
+  });
 }
 
 function normalizeConfiguredStages(stages) {
@@ -48,10 +121,6 @@ function normalizeConfiguredStages(stages) {
     reviewerEmail: String(stage.reviewerEmail || stage.email || "").trim().toLowerCase(),
     order: index,
   }));
-}
-
-function isCscOrganizationCode(value) {
-  return ["csc", "centralstudentcouncil"].includes(normalizeStageKey(value));
 }
 
 function isOrganizationAdviserStage(stage) {
@@ -132,11 +201,13 @@ function getSnapshotStages(proposal) {
   const stages = normalizeConfiguredStages(
     proposal.approvalStages.filter((stage) => stage && typeof stage === "object"),
   ).sort((left, right) => left.order - right.order);
-  const selectedIds = Array.isArray(proposal.approvalSteps)
-    ? new Set(proposal.approvalSteps.map(String))
+  const selectedValues = Array.isArray(proposal.approvalSteps)
+    ? proposal.approvalSteps.map(String)
     : null;
   return stages.filter((stage) =>
-    !stage.notApplicable && (!selectedIds || selectedIds.has(stage.id)),
+    !stage.notApplicable &&
+    !(isCscProposal(proposal) && isOrganizationAdviserStage(stage)) &&
+    (!selectedValues || selectedValues.some((value) => stageMatchesValue(stage, value))),
   );
 }
 
@@ -145,13 +216,16 @@ export function getStages(proposal) {
     return getSnapshotStages(proposal).map((stage) => stage.id);
   }
   if (!proposal || !Object.prototype.hasOwnProperty.call(proposal, "approvalSteps")) {
-    return EVENT_APPROVAL_STAGES.map((stage) => stage.key);
+    return EVENT_APPROVAL_STAGES
+      .filter((stage) => !(isCscProposal(proposal) && stage.key === "org_adv"))
+      .map((stage) => stage.key);
   }
   if (!Array.isArray(proposal.approvalSteps)) return [];
 
   const seen = new Set();
   return proposal.approvalSteps
     .map(canonicalStageKey)
+    .filter((stageKey) => !(isCscProposal(proposal) && stageKey === "org_adv"))
     .filter((stageKey) => {
       if (!stageKey || seen.has(stageKey)) return false;
       seen.add(stageKey);
@@ -159,34 +233,25 @@ export function getStages(proposal) {
     });
 }
 
-export function getCurrentStageKey(proposal) {
-  const stageKeys = getStages(proposal);
+function resolveCurrentStageKey(proposal, stages) {
+  const stageKeys = stages.map((stage) => stage.key);
   if (!stageKeys.length) return null;
-
   const rawCurrentStage = String(proposal?.approvalCurrentStage || "").trim();
-  const explicitStageKey = stageKeys.includes(rawCurrentStage)
+  const explicitStage = stageKeys.includes(rawCurrentStage)
     ? rawCurrentStage
-    : canonicalStageKey(rawCurrentStage);
-  const workflow = getEventStage(proposal);
-  const explicitStageIsApproved = workflow.stages.some(
-    (stage) => stage.key === explicitStageKey && stage.approved,
-  );
-  if (explicitStageIsApproved) return workflow.currentStageKey;
-  if (explicitStageKey && stageKeys.includes(explicitStageKey)) {
-    return explicitStageKey;
-  }
-
-  const history = Array.isArray(proposal?.approvalHistory) ? proposal.approvalHistory : [];
-  if (history.some((entry) => {
-    const entryStage = [entry?.stage, entry?.stageKey, entry?.key]
-      .find((value) => String(value || "").trim());
-    return Boolean(
-      hasStageSnapshot(proposal)
-        ? stageKeys.some((key) => normalizeStageKey(key) === normalizeStageKey(entryStage))
-        : canonicalStageKey(entryStage),
-    );
-  })) {
-    return getEventStage(proposal).currentStageKey;
+    : stages.find((stage) => stageMatchesValue(stage, rawCurrentStage))?.key ||
+      stages.find((stage) => canonicalStageKey(rawCurrentStage) &&
+        canonicalStageKey(stage.key) === canonicalStageKey(rawCurrentStage))?.key;
+  const stageStates = stages.map((stage) => ({
+    ...stage,
+    approved: getStageHistoryEntries(proposal, stage).some(
+      (entry) => normalizeDecision(entry.decision) === "approved",
+    ),
+  }));
+  const unapprovedStages = stageStates.filter((stage) => !stage.approved);
+  if (!unapprovedStages.length) return null;
+  if (explicitStage && unapprovedStages.some((stage) => stage.key === explicitStage)) {
+    return explicitStage;
   }
 
   const rawStep = proposal?.approvalCurrentStep ??
@@ -198,21 +263,25 @@ export function getCurrentStageKey(proposal) {
     ? NaN
     : Number(rawStep);
   if (Number.isInteger(step) && step >= 0) {
-    if (step === 0) return stageKeys[0];
-    const oneBasedIndex = step - 1;
-    if (oneBasedIndex >= 0 && oneBasedIndex < stageKeys.length) return stageKeys[oneBasedIndex];
+    const adviserExcluded = !hasOrganizationAdviserStage(stageKeys, proposal);
+    const stepIndex = adviserExcluded ? step : step === 0 ? 0 : step - 1;
+    const stepStage = stageStates[stepIndex];
+    if (stepStage && !stepStage.approved) return stepStage.key;
   }
+  return unapprovedStages[0].key;
+}
+
+export function getCurrentStageKey(proposal) {
   return getEventStage(proposal).currentStageKey;
 }
 
-function getStageHistoryEntries(event, stageKey) {
-  const normalizedKey = normalizeStageKey(stageKey);
+function getStageHistoryEntries(event, stage) {
   return (Array.isArray(event?.approvalHistory) ? event.approvalHistory : [])
     .filter((entry) => {
       if (!entry || typeof entry !== "object") return false;
       const entryStage = [entry.stage, entry.stageKey, entry.key, entry.stageId]
         .find((value) => String(value || "").trim());
-      return normalizeStageKey(entryStage) === normalizedKey;
+      return stageMatchesValue(stage, entryStage);
     });
 }
 
@@ -223,12 +292,12 @@ export function getEventStage(event) {
       ? dynamicStages.find((candidate) => candidate.id === stageKey)
       : EVENT_APPROVAL_STAGES.find((candidate) => candidate.key === stageKey);
     if (!stage) return null;
-    const approvedEntries = getStageHistoryEntries(event, stage.key || stage.id)
+    const approvedEntries = getStageHistoryEntries(event, stage)
       .filter((entry) => normalizeDecision(entry.decision) === "approved");
     const approvedEntry = approvedEntries[approvedEntries.length - 1] || null;
     return {
       ...stage,
-      key: stage.key || stage.id,
+      key: stageKey,
       label: stage.label || stage.name,
       index,
       step: index + 1,
@@ -236,7 +305,10 @@ export function getEventStage(event) {
       approvedEntry,
     };
   }).filter(Boolean);
-  const currentStageIndex = stages.findIndex((stage) => !stage.approved);
+  const currentStageKey = resolveCurrentStageKey(event, stages);
+  const currentStageIndex = currentStageKey
+    ? stages.findIndex((stage) => stage.key === currentStageKey)
+    : -1;
   const firstIncompleteIndex = currentStageIndex < 0
     ? stages.length - 1
     : currentStageIndex;
@@ -251,8 +323,8 @@ export function getEventStage(event) {
           : "pending",
     })),
     currentStageIndex: firstIncompleteIndex,
-    currentStageKey: currentStageIndex < 0 ? null : stages[currentStageIndex].key,
-    isFullyApproved: stages.length > 0 && currentStageIndex < 0,
+    currentStageKey,
+    isFullyApproved: stages.length > 0 && !currentStageKey,
   };
 }
 

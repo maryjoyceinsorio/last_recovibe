@@ -277,21 +277,27 @@
               type="search"
               placeholder="Search events"
               aria-label="Search events"
-            /><select id="eventStatusFilter" aria-label="Filter by status">
-              <option value="all">All Statuses</option>
-              <option>Draft</option>
-              <option>Pending</option>
-              <option>Approved</option>
-              <option>Completed</option>
-              <option>Rejected</option></select
-            ><select id="eventCategoryFilter" aria-label="Filter by category">
-              <option value="all">All Categories</option>
-              <option>Academic &amp; Learning</option>
-              <option>Tech &amp; Innovation</option>
-              <option>Leadership &amp; Career</option>
-              <option>Sports &amp; Fitness</option>
-              <option>Social Events</option></select
-            ><a class="organizer-button" href="EventOrganizerCreateEvent.html"
+            />
+            <div class="filter-bar" id="eventFilters">
+              <div class="filter-dropdown filter-dropdown--status">
+                <select
+                  id="organizerStatusFilter"
+                  class="filter-button"
+                  aria-label="Filter by status"
+                >
+                  <option value="all" selected>All Statuses</option>
+                  <option value="Draft">Draft</option>
+                  <option value="Pending">Pending</option>
+                  <option value="Approved">Approved</option>
+                  <option value="Published">Published</option>
+                  <option value="Disapproved">Disapproved</option>
+                  <option value="Cancelled">Cancelled</option>
+                  <option value="Rescheduled">Rescheduled</option>
+                  <option value="Completed">Completed</option>
+                </select>
+              </div>
+            </div>
+            <a class="organizer-button" href="EventOrganizerCreateEvent.html"
               >Create Event</a
             >
           </div>

@@ -17,6 +17,10 @@ import {
 import { fetchMonthHolidays } from "../holidayService.js";
 import { getEventDateRange } from "../UserStudent/calendarDateRange.mjs";
 import { isFullyApproved as isEventFullyApproved } from "../eventWorkflow.js";
+import {
+  CALENDAR_EVENT_OVERRIDES_KEY,
+  isCalendarEventActive,
+} from "../calendarEventVisibility.mjs";
 
 (() => {
   const monthNames = [
@@ -330,13 +334,7 @@ import { isFullyApproved as isEventFullyApproved } from "../eventWorkflow.js";
   }
 
   function isExcludedCalendarEvent(event) {
-    const status = String(
-      event.status || event.publicationStatus || event.approvalStatus || "",
-    )
-      .trim()
-      .toLowerCase()
-      .replace(/[\s_-]+/g, "");
-    return ["cancelled", "canceled", "rejected", "disapproved"].includes(status);
+    return !isCalendarEventActive(event);
   }
 
   function isApprovedUpcomingEvent(event) {
@@ -1345,6 +1343,16 @@ import { isFullyApproved as isEventFullyApproved } from "../eventWorkflow.js";
 
   // --- Event Listeners Setup ---
   function setupEventListeners() {
+    window.addEventListener("storage", (event) => {
+      if (event.key !== CALENDAR_EVENT_OVERRIDES_KEY) return;
+      renderCalendar();
+      renderUpcomingList();
+    });
+    window.addEventListener("recovibeCalendarEventsChanged", () => {
+      renderCalendar();
+      renderUpcomingList();
+    });
+
     if (calendarDays?.parentElement) {
       noticeElement = document.createElement("div");
       noticeElement.setAttribute("role", "status");

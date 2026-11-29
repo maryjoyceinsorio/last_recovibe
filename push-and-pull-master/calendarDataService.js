@@ -1,4 +1,5 @@
 import { fetchMonthHolidays } from "./holidayService.js";
+import { isCalendarEventActive } from "./calendarEventVisibility.mjs";
 
 let approvedEventsPromise;
 
@@ -218,6 +219,7 @@ function matchesStudentPreferences(event, preferences) {
 function isPublicCalendarEvent(event) {
   const id = String(event.eventId || event.id || "");
   if (id.startsWith("demo-event-")) return false;
+  if (!isCalendarEventActive(event)) return false;
   if (
     id.startsWith("holiday:") ||
     event.isHoliday ||

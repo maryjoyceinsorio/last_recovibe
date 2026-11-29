@@ -1489,7 +1489,8 @@ select:focus-visible {
   background: #f1eee8;
   color: #655b50;
 }
-.published-event-phase--cancelled {
+.published-event-phase--cancelled,
+.published-event-phase--disapproved {
   border-color: #edc3c3;
   background: #fff0f0;
   color: #9c3434;

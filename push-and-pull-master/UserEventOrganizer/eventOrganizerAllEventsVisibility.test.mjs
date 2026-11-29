@@ -1,14 +1,113 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  eventBelongsToOrganizerScope,
+  getEventWorkflowStatuses,
   getEventPhase,
   isExplicitlyCompletedEvent,
+  normalizeEventStatus,
   shouldHideOtherOrganizationCancelledEvent,
 } from "./eventOrganizerAllEventsVisibility.mjs";
 
 const now = Date.parse("2026-11-26T07:00:00Z");
 const eventBoundaryMillis = (event, isEnd = false) =>
   isEnd ? event.endMillis ?? null : event.startMillis ?? null;
+
+test("restricts All Events to the current organizer or consistent organization identity", () => {
+  for (const ownerField of ["organizerUid", "organizerId", "createdBy"]) {
+    assert.equal(
+      eventBelongsToOrganizerScope(
+        { [ownerField]: "current-user", organizationCode: "OTHER" },
+        "current-user",
+        "CURRENT",
+      ),
+      true,
+    );
+  }
+  for (const organizationField of [
+    "organizationCode",
+    "orgCode",
+    "organizationId",
+    "orgId",
+    "organizerOrganization",
+    "organization",
+  ]) {
+    assert.equal(
+      eventBelongsToOrganizerScope(
+        { [organizationField]: "current" },
+        "current-user",
+        "CURRENT",
+      ),
+      true,
+    );
+  }
+  assert.equal(
+    eventBelongsToOrganizerScope({ organizationCode: "OTHER", status: "published" }, "current-user", "CURRENT"),
+    false,
+  );
+  assert.equal(
+    eventBelongsToOrganizerScope(
+      { organizationCode: "CURRENT", orgCode: "OTHER" },
+      "current-user",
+      "CURRENT",
+    ),
+    false,
+  );
+});
+
+test("normalizes the organizer status filter aliases case-insensitively", () => {
+  assert.deepEqual(getEventWorkflowStatuses({ status: "Draft" }), ["Draft"]);
+  assert.deepEqual(
+    getEventWorkflowStatuses({ approval: { status: "draft" } }),
+    ["Draft"],
+  );
+  assert.deepEqual(
+    getEventWorkflowStatuses({ review: { decision: "Rejected" } }),
+    ["Disapproved"],
+  );
+  for (const [status, expected] of [
+    ["draft", "Draft"],
+    ["pending", "Pending"],
+    ["approved", "Approved"],
+    ["published", "Published"],
+    ["disapproved", "Disapproved"],
+    ["cancelled", "Cancelled"],
+    ["rescheduled", "Rescheduled"],
+    ["completed", "Completed"],
+  ]) {
+    assert.equal(normalizeEventStatus(status.toUpperCase()), expected);
+  }
+  for (const status of [
+    "submitted",
+    "pending approval",
+    "under review",
+    "in review",
+    "for revision",
+  ]) {
+    assert.equal(normalizeEventStatus(status.toUpperCase()), "Pending");
+  }
+  assert.equal(normalizeEventStatus("rejected"), "Disapproved");
+  assert.equal(normalizeEventStatus("approved but unpublished"), "Approved");
+});
+
+test("includes published flags and prevents published events matching Approved", () => {
+  assert.deepEqual(
+    getEventWorkflowStatuses({ status: "approved", isPublished: true }),
+    ["Published"],
+  );
+  assert.deepEqual(
+    getEventWorkflowStatuses({ status: "approved" }),
+    ["Approved"],
+  );
+  assert.deepEqual(
+    getEventWorkflowStatuses({ status: "cancelled", published: true }),
+    ["Cancelled", "Published"],
+  );
+  assert.deepEqual(
+    getEventWorkflowStatuses({ status: "rejected", published: true }),
+    ["Disapproved"],
+  );
+});
 
 test("classifies cancellation and completion from any loaded status field", () => {
   assert.equal(

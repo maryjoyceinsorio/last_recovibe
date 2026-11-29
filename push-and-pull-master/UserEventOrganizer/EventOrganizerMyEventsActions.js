@@ -7,11 +7,14 @@ import {
   updateDoc,
 } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 import {
+  get,
   push,
   ref,
   remove,
   set,
+  update,
 } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
+import { recordCalendarEventOverride } from "../calendarEventVisibility.mjs";
 
 const tableBody = document.getElementById("eventTableBody");
 const searchInput = document.getElementById("eventSearch");
@@ -48,6 +51,86 @@ let pendingDraftDelete = null;
 const optimisticDeletedDraftIds = new Set();
 const requestedDraftId = new URLSearchParams(window.location.search).get("draft") || "";
 let requestedDraftRevealed = false;
+
+function recordCalendarEventChange(eventId, status, isDeleted = false) {
+  try {
+    recordCalendarEventOverride(eventId, { status, isDeleted });
+    window.dispatchEvent(new Event("recovibeCalendarEventsChanged"));
+    return true;
+  } catch (error) {
+    console.warn("[My Events] Could not publish the calendar event change:", error);
+    return false;
+  }
+}
+
+function removeStoredCalendarEvent(eventId) {
+  const keys = [
+    "recovibePublicEvents",
+    "recovibeOrganizerEvents",
+    "recovibeTeacherEvents",
+  ];
+  let succeeded = true;
+  keys.forEach((key) => {
+    try {
+      const stored = JSON.parse(localStorage.getItem(key) || "[]");
+      if (!Array.isArray(stored)) return;
+      const remaining = stored.filter((event) =>
+        String(event?.eventId || event?.id || "") !== String(eventId),
+      );
+      if (remaining.length !== stored.length) {
+        localStorage.setItem(key, JSON.stringify(remaining));
+      }
+    } catch (error) {
+      succeeded = false;
+      console.warn(`[My Events] Could not remove ${eventId} from ${key}:`, error);
+    }
+  });
+  return succeeded;
+}
+
+async function removeRealtimeEventCopies(eventId, uid) {
+  if (!rtdb) return [];
+  const paths = [
+    `events/${eventId}`,
+    `publicEvents/${eventId}`,
+    `organizerEvents/${uid}/${eventId}`,
+  ];
+  const results = await Promise.all(paths.map(async (path) => {
+    try {
+      await remove(ref(rtdb, path));
+      return null;
+    } catch (error) {
+      console.error(`[My Events] Could not remove RTDB calendar record ${path}:`, error);
+      return { path, error };
+    }
+  }));
+  return results.filter(Boolean);
+}
+
+async function updateRealtimeCalendarCopies(eventId, status, now = Date.now()) {
+  if (!rtdb) return [];
+  const paths = [`events/${eventId}`, `publicEvents/${eventId}`];
+  const failures = [];
+  for (const path of paths) {
+    try {
+      const eventRef = ref(rtdb, path);
+      const snapshot = await get(eventRef);
+      if (!snapshot.exists()) continue;
+      await update(eventRef, {
+        status,
+        approvalStatus: status,
+        published: false,
+        isPublished: false,
+        cancelledAt: now,
+        updatedAt: now,
+      });
+    } catch (error) {
+      console.error(`[My Events] Could not update RTDB calendar record ${path}:`, error);
+      failures.push({ path, error });
+    }
+  }
+  return failures;
+}
 
 function normalized(value) {
   return String(value || "").trim().toLowerCase().replace(/[_\s]+/g, "-");
@@ -348,8 +431,15 @@ async function confirmDraftDelete() {
       throw new Error("Your session is unavailable. Sign in again and retry.");
     }
     await remove(ref(rtdb, `drafts/${uid}/${eventId}`));
+    const overrideRecorded = recordCalendarEventChange(eventId, "deleted", true);
+    const cleanupFailures = await removeRealtimeEventCopies(eventId, uid);
+    const storedCopiesRemoved = removeStoredCalendarEvent(eventId);
     closeDraftDeleteConfirmation(false);
-    showActionStatus("Draft deleted.");
+    showActionStatus(
+      cleanupFailures.length || !storedCopiesRemoved || !overrideRecorded
+        ? "Draft deleted, but some calendar feeds may need to refresh."
+        : "Draft deleted.",
+    );
   } catch (error) {
     console.error("Could not delete event draft:", error);
     optimisticDeletedDraftIds.delete(eventId);
@@ -890,17 +980,31 @@ async function confirmEventCancellation() {
   setFeedback(cancelFeedback, "");
 
   try {
-    const { event, eventRef } = await getOwnedPublishedEvent(selectedEventId);
-    const update = { status: "cancelled", updatedAt: serverTimestamp() };
-    if (Object.prototype.hasOwnProperty.call(event, "approvalStatus")) {
-      update.approvalStatus = "cancelled";
-    }
-    await updateDoc(eventRef, update);
+    const { eventRef } = await getOwnedPublishedEvent(selectedEventId);
+    const cancelledAt = serverTimestamp();
+    await updateDoc(eventRef, {
+      status: "cancelled",
+      approvalStatus: "cancelled",
+      published: false,
+      isPublished: false,
+      cancelledAt,
+      updatedAt: serverTimestamp(),
+    });
+    const overrideRecorded = recordCalendarEventChange(selectedEventId, "cancelled");
+    const mirrorFailures = await updateRealtimeCalendarCopies(
+      selectedEventId,
+      "cancelled",
+      Date.now(),
+    );
     closeDialogs(false);
     if (tracker && !tracker.hidden) {
       document.getElementById("btnTrackerClose")?.click();
     }
-    showActionStatus("Event canceled. The published event status has been updated.");
+    showActionStatus(
+      mirrorFailures.length || !overrideRecorded
+        ? "Event canceled, but some calendar feeds may need to refresh."
+        : "Event canceled. The published event status has been updated.",
+    );
   } catch (error) {
     console.error("Could not cancel published event:", error);
     setFeedback(cancelFeedback, errorDescription(error, "Canceling the event"));

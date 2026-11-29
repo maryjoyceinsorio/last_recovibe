@@ -20,6 +20,11 @@ import {
 } from "../UserStudent/firebaseConfig.js";
 import { fetchMonthHolidays } from "../holidayService.js";
 import {
+  CALENDAR_EVENT_OVERRIDES_KEY,
+  isCalendarEventActive,
+  readCalendarEventOverrides,
+} from "../calendarEventVisibility.mjs";
+import {
   getDocs,
 } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 import { teacherEventReadFilters, teacherEventsQuery } from "./TeacherEventQuery.js";
@@ -385,7 +390,10 @@ import { teacherEventReadFilters, teacherEventsQuery } from "./TeacherEventQuery
       map.set(String(hol.id), hol);
     });
 
-    return [...map.values()];
+    const visibilityOverrides = readCalendarEventOverrides();
+    return [...map.values()].filter((event) =>
+      isCalendarEventActive(event, visibilityOverrides),
+    );
   }
 
   function getFilteredEvents() {
@@ -893,6 +901,7 @@ import { teacherEventReadFilters, teacherEventsQuery } from "./TeacherEventQuery
         const publicSnapshot = await getDocs(teacherEventsQuery(db, uid));
         publicSnapshot.docs.forEach((document) => {
           const data = document.data();
+          if (!isCalendarEventActive(data)) return;
           const ev = normalizeEvent(document.id, data);
           if (ev && !seen.has(ev.id)) {
             seen.add(ev.id);
@@ -917,7 +926,7 @@ import { teacherEventReadFilters, teacherEventsQuery } from "./TeacherEventQuery
     if (Array.isArray(window.RECOVIBE_EVENTS)) {
       window.RECOVIBE_EVENTS.forEach((data) => {
         const id = String(data.id || data.eventId || "");
-        if (!id || seen.has(id)) return;
+        if (!id || seen.has(id) || !isCalendarEventActive(data)) return;
         const s = String(data.status || "").trim().toLowerCase();
         if (
           ["published", "completed", "approved", "rescheduled"].includes(s) ||
@@ -941,7 +950,7 @@ import { teacherEventReadFilters, teacherEventsQuery } from "./TeacherEventQuery
         if (Array.isArray(stored)) {
           stored.forEach((data) => {
             const id = String(data.id || data.eventId || "");
-            if (!id || seen.has(id)) return;
+            if (!id || seen.has(id) || !isCalendarEventActive(data)) return;
             const s = String(data.status || "").trim().toLowerCase();
             if (
               ["published", "completed", "approved", "rescheduled"].includes(s) ||
@@ -994,7 +1003,7 @@ import { teacherEventReadFilters, teacherEventsQuery } from "./TeacherEventQuery
           const rtdbUnpub = [];
 
           Object.entries(val).forEach(([id, data]) => {
-            if (!data) return;
+            if (!data || !isCalendarEventActive(data)) return;
             if (!isUnpublishedEvent(data)) return;
 
             const ev = normalizeEvent(id, data, true);
@@ -1263,6 +1272,16 @@ import { teacherEventReadFilters, teacherEventsQuery } from "./TeacherEventQuery
 
   // --- Event Listeners Setup ---
   function setupEventListeners() {
+    window.addEventListener("storage", (event) => {
+      if (event.key !== CALENDAR_EVENT_OVERRIDES_KEY) return;
+      renderCalendar();
+      renderUpcomingList();
+    });
+    window.addEventListener("recovibeCalendarEventsChanged", () => {
+      renderCalendar();
+      renderUpcomingList();
+    });
+
     monthSelect?.addEventListener("change", () => {
       setCalendarMonth(state.date.getFullYear(), Number(monthSelect.value));
     });

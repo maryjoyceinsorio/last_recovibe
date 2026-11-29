@@ -32,6 +32,7 @@ import {
   isFullyApproved as isEventFullyApproved,
 } from "../eventWorkflow.js";
 import { eventBoundaryMillis } from "./eventOrganizerDashboardDates.js";
+import { recordCalendarEventOverride } from "../calendarEventVisibility.mjs";
 
 (() => {
   "use strict";
@@ -67,6 +68,86 @@ import { eventBoundaryMillis } from "./eventOrganizerDashboardDates.js";
     if (pageLoadSignaled) return;
     pageLoadSignaled = true;
     window.dispatchEvent(new Event("page-data-ready"));
+  }
+
+  function recordCalendarEventChange(eventId, status, isDeleted = false) {
+    try {
+      recordCalendarEventOverride(eventId, { status, isDeleted });
+      window.dispatchEvent(new Event("recovibeCalendarEventsChanged"));
+      return true;
+    } catch (error) {
+      console.warn("[My Events] Could not publish the calendar event change:", error);
+      return false;
+    }
+  }
+
+  function removeStoredCalendarEvent(eventId) {
+    const keys = [
+      "recovibePublicEvents",
+      "recovibeOrganizerEvents",
+      "recovibeTeacherEvents",
+    ];
+    let succeeded = true;
+    keys.forEach((key) => {
+      try {
+        const stored = JSON.parse(localStorage.getItem(key) || "[]");
+        if (!Array.isArray(stored)) return;
+        const remaining = stored.filter((event) =>
+          String(event?.eventId || event?.id || "") !== String(eventId),
+        );
+        if (remaining.length !== stored.length) {
+          localStorage.setItem(key, JSON.stringify(remaining));
+        }
+      } catch (error) {
+        succeeded = false;
+        console.warn(`[My Events] Could not remove ${eventId} from ${key}:`, error);
+      }
+    });
+    return succeeded;
+  }
+
+  async function removeRealtimeEventCopies(eventId, uid) {
+    if (!rtdb) return [];
+    const paths = [
+      `events/${eventId}`,
+      `publicEvents/${eventId}`,
+      `organizerEvents/${uid}/${eventId}`,
+    ];
+    const results = await Promise.all(paths.map(async (path) => {
+      try {
+        await remove(ref(rtdb, path));
+        return null;
+      } catch (error) {
+        console.error(`[My Events] Could not remove RTDB calendar record ${path}:`, error);
+        return { path, error };
+      }
+    }));
+    return results.filter(Boolean);
+  }
+
+  async function updateRealtimeCalendarCopies(eventId, status, now = Date.now()) {
+    if (!rtdb) return [];
+    const paths = [`events/${eventId}`, `publicEvents/${eventId}`];
+    const failures = [];
+    for (const path of paths) {
+      try {
+        const eventRef = ref(rtdb, path);
+        const snapshot = await get(eventRef);
+        if (!snapshot.exists()) continue;
+        await update(eventRef, {
+          status,
+          approvalStatus: status,
+          published: false,
+          isPublished: false,
+          cancelledAt: now,
+          updatedAt: now,
+        });
+      } catch (error) {
+        console.error(`[My Events] Could not update RTDB calendar record ${path}:`, error);
+        failures.push({ path, error });
+      }
+    }
+    return failures;
   }
 
   const searchInput = document.getElementById("eventSearch");
@@ -1116,14 +1197,15 @@ import { eventBoundaryMillis } from "./eventOrganizerDashboardDates.js";
           const actions = getAvailableActions(event);
           console.log({ id: eventId, displayStatus: statusDisplay, actions });
 
-          const isDraft = normalizeStatus(event.status) === "draft";
+          const isDraft = [event.status, event.approvalStatus]
+            .some((status) => normalizeStatus(status) === "draft");
           return `
             <tr data-event-id="${eventId}" data-draft="${String(isDraft)}"${new URLSearchParams(location.search).get("new") === String(eventId) ? ' class="new-event-highlight"' : ""}>
               <td data-label="Event">
                 <strong>${escapeHtml(event.title || event.eventName || event.name || "Untitled Event")}</strong>
                 <small class="event-category-badge">${escapeHtml(category)}</small>
               </td>
-              <td data-label="Approval progress">${isDraft ? '<span class="event-approval-progress">Not submitted</span>' : buildApprovalColumnMarkup(event)}</td>
+              <td data-label="Approval progress">${isDraft ? '<span class="event-approval-progress">Draft</span>' : buildApprovalColumnMarkup(event)}</td>
               <td data-label="Date &amp; time">
                 ${escapeHtml(formatDate(eventDate))}
                 <small>${escapeHtml(event.venue || event.location || "Venue TBA")}</small>
@@ -1595,26 +1677,50 @@ import { eventBoundaryMillis } from "./eventOrganizerDashboardDates.js";
     const event = findOrganizerEvent(requestedEventId);
     const activeUser = auth?.currentUser;
     if (!event || !event.firestoreSubmission || !firestoreDb || !activeUser ||
-        activeUser.uid !== organizerId || String(event.organizerUid || "") !== activeUser.uid) {
+        activeUser.uid !== organizerId) {
       showEventNotice("Couldn't verify that you own this event. Refresh the page and try again.");
       return;
     }
     if (!window.confirm("Delete this event? This cannot be undone.")) return;
 
     const eventId = String(event.eventId || event.id);
-    deletedFirestoreEventIds.add(eventId);
-    organizerEvents = organizerEvents.filter((item) =>
-      String(item.eventId || item.id) !== eventId,
-    );
-    if (activeTrackingEventId === eventId) closeApprovalTracker();
-    renderEvents();
-
     try {
       const eventRef = doc(firestoreDb, "events", eventId);
+      const snapshot = await getDoc(eventRef);
+      if (!snapshot.exists()) throw new Error("This event is no longer available.");
+      const latestEvent = snapshot.data();
+      const isUidOwner = [
+        latestEvent.organizerUid,
+        latestEvent.organizerId,
+        latestEvent.createdBy,
+      ].some((ownerId) => String(ownerId || "") === activeUser.uid);
+      const isOrgOwner = isUidOwner
+        ? false
+        : await canAttemptOrganizationOwnedWrite(latestEvent, activeUser);
+      if (!isUidOwner && !isOrgOwner) {
+        throw new Error("You don't have permission to delete this event.");
+      }
+      if (auth?.currentUser?.uid !== activeUser.uid || organizerId !== activeUser.uid) {
+        throw new Error("Your sign-in session changed. Please refresh and try again.");
+      }
+
+      deletedFirestoreEventIds.add(eventId);
+      organizerEvents = organizerEvents.filter((item) =>
+        String(item.eventId || item.id) !== eventId,
+      );
+      if (activeTrackingEventId === eventId) closeApprovalTracker();
+      renderEvents();
       await deleteDoc(eventRef);
       firestoreEventsById.delete(eventId);
       firestoreApprovalsById.delete(eventId);
-      showEventNotice("Event deleted.");
+      const overrideRecorded = recordCalendarEventChange(eventId, "deleted", true);
+      const cleanupFailures = await removeRealtimeEventCopies(eventId, activeUser.uid);
+      const storedCopiesRemoved = removeStoredCalendarEvent(eventId);
+      showEventNotice(
+        cleanupFailures.length || !storedCopiesRemoved || !overrideRecorded
+          ? "Event deleted, but some calendar feeds may need to refresh."
+          : "Event deleted.",
+      );
       renderOwnedEvents();
     } catch (error) {
       console.error("Could not delete event:", error);
@@ -1624,6 +1730,27 @@ import { eventBoundaryMillis } from "./eventOrganizerDashboardDates.js";
         ? "You don't have permission to delete this event."
         : error?.message || "Couldn't delete this event. Please try again.";
       showEventNotice(message);
+    }
+  }
+
+  async function deleteRealtimeDraft(eventId) {
+    if (!rtdb || !organizerId) {
+      showEventNotice("Your session is unavailable. Sign in again and retry.");
+      return;
+    }
+    try {
+      await remove(ref(rtdb, `drafts/${organizerId}/${eventId}`));
+      const overrideRecorded = recordCalendarEventChange(eventId, "deleted", true);
+      const cleanupFailures = await removeRealtimeEventCopies(eventId, organizerId);
+      const storedCopiesRemoved = removeStoredCalendarEvent(eventId);
+      showEventNotice(
+        cleanupFailures.length || !storedCopiesRemoved || !overrideRecorded
+          ? "Draft deleted, but some calendar feeds may need to refresh."
+          : "Draft deleted.",
+      );
+    } catch (error) {
+      console.error("Could not delete event draft:", error);
+      showEventNotice("Couldn't delete this draft. Please try again.");
     }
   }
 
@@ -1654,10 +1781,270 @@ import { eventBoundaryMillis } from "./eventOrganizerDashboardDates.js";
     return { event, eventRef, latestEvent, activeUser, activeEventId };
   }
 
+  function normalizeOrganizationIdentity(value) {
+    const identity = String(value ?? "").trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
+    if (
+      identity === "CSC" ||
+      identity.includes("EO013CSC") ||
+      identity.includes("CENTRALSTUDENTCOUNCIL")
+    ) {
+      return "CSC";
+    }
+    return identity;
+  }
+
+  function getOrganizationIdentities(record) {
+    const identities = new Set();
+    const fields = [
+      "organizationCode",
+      "orgCode",
+      "organizationId",
+      "orgId",
+      "organization",
+      "organizationName",
+      "organizerOrganization",
+      "accountCode",
+      "accountNumber",
+    ];
+    const addValue = (value) => {
+      if (Array.isArray(value)) {
+        value.forEach(addValue);
+        return;
+      }
+      if (value && typeof value === "object") {
+        ["code", "id", "name", "organizationCode", "orgCode"].forEach((key) => {
+          addValue(value[key]);
+        });
+        return;
+      }
+      const identity = normalizeOrganizationIdentity(value);
+      if (identity) identities.add(identity);
+    };
+    fields.forEach((field) => addValue(record?.[field]));
+    const hasEventOrganizationKey = [
+      record?.organizationId,
+      record?.orgId,
+      record?.organizationCode,
+      record?.orgCode,
+    ].some((value) => String(value ?? "").trim() !== "");
+    if (!hasEventOrganizationKey && normalizeOrganizationIdentity(record?.source) === "CSC") {
+      identities.add("CSC");
+    }
+    return identities;
+  }
+
+  async function isCurrentOrganizationOwner(latestEvent, activeUser) {
+    const eventIdentities = getOrganizationIdentities(latestEvent);
+    let profileReadError = null;
+    for (const collectionName of ["adminUser", "users", "eventOrganizations"]) {
+      try {
+        const profileSnapshot = await getDoc(doc(firestoreDb, collectionName, activeUser.uid));
+        if (!profileSnapshot.exists()) continue;
+
+        const profileIdentities = getOrganizationIdentities(profileSnapshot.data());
+        if ([...eventIdentities].some((identity) => profileIdentities.has(identity))) {
+          return true;
+        }
+      } catch (error) {
+        console.warn(
+          `[My Events] Could not read ${collectionName} profile while checking event ownership:`,
+          error,
+        );
+        profileReadError = profileReadError || error;
+      }
+    }
+    if (profileReadError) throw profileReadError;
+    return false;
+  }
+
+  async function canAttemptOrganizationOwnedWrite(latestEvent, activeUser) {
+    try {
+      return await isCurrentOrganizationOwner(latestEvent, activeUser);
+    } catch (error) {
+      if (error?.code !== "permission-denied") throw error;
+      console.warn(
+        "[My Events] Could not read the organization profile; Firestore rules will decide whether this write is allowed.",
+        error,
+      );
+      return true;
+    }
+  }
+
+  async function cancelFirestoreProposal(
+    eventId,
+    { allowLegacy = false, requirePending = false, returnNullIfMissing = false } = {},
+  ) {
+    const event = findOrganizerEvent(eventId);
+    const activeUser = auth?.currentUser;
+    if (!event || (!event.firestoreSubmission && !allowLegacy) || !firestoreDb ||
+        !activeUser || activeUser.uid !== organizerId) {
+      throw new Error("Couldn't verify that you own this event. Refresh the page and try again.");
+    }
+
+    const activeEventId = String(event.eventId || event.id);
+    const eventRef = doc(firestoreDb, "events", activeEventId);
+    const snapshot = await getDoc(eventRef);
+    if (!snapshot.exists()) {
+      if (returnNullIfMissing) return null;
+      throw new Error("This event is no longer available.");
+    }
+
+    const latestEvent = snapshot.data();
+    const isUidOwner = [latestEvent.organizerUid, latestEvent.organizerId, latestEvent.createdBy]
+      .some((ownerId) => String(ownerId || "") === activeUser.uid);
+    const isOrgOwner = isUidOwner
+      ? false
+      : await canAttemptOrganizationOwnedWrite(latestEvent, activeUser);
+    if (!isUidOwner && !isOrgOwner) {
+      throw new Error("You don't have permission to update this event.");
+    }
+    if (auth?.currentUser?.uid !== activeUser.uid || organizerId !== activeUser.uid) {
+      throw new Error("Your sign-in session changed. Please refresh and try again.");
+    }
+
+    const statuses = [latestEvent.status, latestEvent.approvalStatus]
+      .map((status) => String(status ?? "").trim().toLowerCase().replace(/[\s_-]+/g, " "));
+    const isCompleted = statuses.some((status) =>
+      ["complete", "completed", "ended"].includes(status),
+    );
+    if (isCompleted) throw new Error("Completed events cannot be cancelled.");
+
+    const isActiveProposal = [latestEvent.status, latestEvent.approvalStatus]
+      .some((status) => normalizeStatus(status) === "pending");
+    const isPublished = latestEvent.published === true ||
+      latestEvent.isPublished === true ||
+      normalizeStatus(latestEvent.status) === "published" ||
+      normalizeStatus(latestEvent.publicationStatus) === "published";
+    if (
+      statuses.includes("cancelled") ||
+      isPublished ||
+      ((requirePending || isOrgOwner) && !isActiveProposal)
+    ) {
+      throw new Error("Only an active, pending event proposal can be cancelled.");
+    }
+
+    const now = Date.now();
+    await updateDoc(eventRef, {
+      status: "cancelled",
+      approvalStatus: "cancelled",
+      published: false,
+      isPublished: false,
+      cancelledAt: now,
+      updatedAt: now,
+      approvalHistory: arrayUnion({
+        action: "cancelled",
+        by: activeUser.displayName || activeUser.email || "Event Organizer",
+        at: now,
+        note: "Cancelled by organizer.",
+      }),
+    });
+
+    return { event, activeEventId };
+  }
+
+  async function cancelRealtimeProposal(eventId) {
+    if (!rtdb) return null;
+    const event = findOrganizerEvent(eventId);
+    const activeUser = auth?.currentUser;
+    if (!event || !activeUser || activeUser.uid !== organizerId) {
+      throw new Error("Couldn't verify that you own this event. Refresh the page and try again.");
+    }
+
+    const activeEventId = String(event.eventId || event.id);
+    const eventRef = ref(rtdb, `events/${activeEventId}`);
+    const snapshot = await get(eventRef);
+    if (!snapshot.exists()) return null;
+
+    const latestEvent = snapshot.val();
+    const isUidOwner = [latestEvent.organizerUid, latestEvent.organizerId, latestEvent.createdBy]
+      .some((ownerId) => String(ownerId || "") === activeUser.uid);
+    const isOrgOwner = isUidOwner
+      ? false
+      : await canAttemptOrganizationOwnedWrite(latestEvent, activeUser);
+    if (!isUidOwner && !isOrgOwner) {
+      throw new Error("You don't have permission to update this event.");
+    }
+    if (auth?.currentUser?.uid !== activeUser.uid || organizerId !== activeUser.uid) {
+      throw new Error("Your sign-in session changed. Please refresh and try again.");
+    }
+
+    const statuses = [latestEvent.status, latestEvent.approvalStatus]
+      .map((status) => String(status ?? "").trim().toLowerCase().replace(/[\s_-]+/g, " "));
+    const isActiveProposal = [latestEvent.status, latestEvent.approvalStatus]
+      .some((status) => normalizeStatus(status) === "pending");
+    const isTerminal = statuses.some((status) =>
+      ["cancelled", "complete", "completed", "ended"].includes(status),
+    );
+    const isPublished = latestEvent.published === true ||
+      latestEvent.isPublished === true ||
+      normalizeStatus(latestEvent.status) === "published" ||
+      normalizeStatus(latestEvent.publicationStatus) === "published";
+    if (isTerminal || isPublished || !isActiveProposal) {
+      throw new Error("Only an active, pending event proposal can be cancelled.");
+    }
+
+    const now = Date.now();
+    const updates = {
+      [`events/${activeEventId}/status`]: "cancelled",
+      [`events/${activeEventId}/approvalStatus`]: "cancelled",
+      [`events/${activeEventId}/published`]: false,
+      [`events/${activeEventId}/isPublished`]: false,
+      [`events/${activeEventId}/cancelledAt`]: now,
+      [`events/${activeEventId}/updatedAt`]: now,
+    };
+    const approvalRef = ref(rtdb, `approvals/${activeEventId}`);
+    const approvalSnapshot = await get(approvalRef);
+    if (approvalSnapshot.exists()) {
+      updates[`approvals/${activeEventId}/status`] = "cancelled";
+      updates[`approvals/${activeEventId}/approvalStatus`] = "cancelled";
+    }
+    await update(ref(rtdb), updates);
+
+    return { event, activeEventId };
+  }
+
+  async function ensureFirestoreCancellationState(eventId, activeUser, now) {
+    if (!firestoreDb) return null;
+    try {
+      const eventRef = doc(firestoreDb, "events", eventId);
+      const snapshot = await getDoc(eventRef);
+      if (!snapshot.exists()) return null;
+      const latestEvent = snapshot.data();
+      const isUidOwner = [
+        latestEvent.organizerUid,
+        latestEvent.organizerId,
+        latestEvent.createdBy,
+      ].some((ownerId) => String(ownerId || "") === activeUser.uid);
+      const isOrgOwner = isUidOwner
+        ? false
+        : await canAttemptOrganizationOwnedWrite(latestEvent, activeUser);
+      if (!isUidOwner && !isOrgOwner) {
+        throw new Error("You don't have permission to update this event.");
+      }
+      await updateDoc(eventRef, {
+        status: "cancelled",
+        approvalStatus: "cancelled",
+        published: false,
+        isPublished: false,
+        cancelledAt: now,
+        updatedAt: now,
+      });
+      return null;
+    } catch (error) {
+      console.error("[My Events] Could not synchronize the Firestore cancellation state:", error);
+      return error;
+    }
+  }
+
   async function handleCancelEvent(eventId) {
     const event = findOrganizerEvent(eventId);
+    const activeUser = auth?.currentUser;
     if (!event) {
       window.alert("This event is no longer available. Refresh your submissions and try again.");
+      return;
+    }
+    if (!activeUser || activeUser.uid !== organizerId) {
+      window.alert("Your sign-in session changed. Please refresh and try again.");
       return;
     }
     if (!window.confirm("Are you sure you want to cancel this event proposal?")) return;
@@ -1665,43 +2052,71 @@ import { eventBoundaryMillis } from "./eventOrganizerDashboardDates.js";
     try {
       let activeEventId;
       if (event.firestoreSubmission) {
-        const ownedEvent = await getOwnedFirestoreEvent(eventId);
-        const { eventRef, latestEvent, activeUser } = ownedEvent;
-        activeEventId = ownedEvent.activeEventId;
-        if (normalizeStatus(latestEvent.status) === "completed") {
-          throw new Error("Completed events cannot be cancelled.");
-        }
-
-        const now = Date.now();
-        await updateDoc(eventRef, {
-          status: "cancelled",
-          approvalStatus: "cancelled",
-          cancelledAt: now,
-          updatedAt: now,
-          approvalHistory: arrayUnion({
-            action: "cancelled",
-            by: activeUser.displayName || activeUser.email || "Event Organizer",
-            at: now,
-            note: "Cancelled by organizer.",
-          }),
-        });
-        event.status = "cancelled";
-        event.approvalStatus = "cancelled";
+        const cancelledEvent = await cancelFirestoreProposal(eventId);
+        activeEventId = cancelledEvent.activeEventId;
+        cancelledEvent.event.status = "cancelled";
+        cancelledEvent.event.approvalStatus = "cancelled";
       } else {
         if (!functions) throw new Error("The cancellation service is unavailable. Try again later.");
-        await httpsCallable(functions, "cancelEvent")({
-          eventId,
-          reason: "Cancelled by organizer.",
-        });
+        try {
+          await httpsCallable(functions, "cancelEvent")({
+            eventId,
+            reason: "Cancelled by organizer.",
+          });
+        } catch (serviceError) {
+          console.error("[My Events] cancelEvent service failed; attempting verified Firestore fallback:", serviceError);
+          let cancelledEvent;
+          try {
+            cancelledEvent = await cancelFirestoreProposal(eventId, {
+              allowLegacy: true,
+              requirePending: true,
+              returnNullIfMissing: true,
+            });
+            if (!cancelledEvent) cancelledEvent = await cancelRealtimeProposal(eventId);
+            if (!cancelledEvent) {
+              throw new Error("This event is no longer available.");
+            }
+          } catch (fallbackError) {
+            console.error("[My Events] Firestore cancellation fallback failed:", fallbackError);
+            if (fallbackError?.code === "permission-denied") throw fallbackError;
+            throw serviceError;
+          }
+          activeEventId = cancelledEvent.activeEventId;
+          cancelledEvent.event.status = "cancelled";
+          cancelledEvent.event.approvalStatus = "cancelled";
+        }
         event.status = "cancelled";
         activeEventId = String(event.eventId || event.id);
       }
 
+      if (auth?.currentUser?.uid !== activeUser.uid || organizerId !== activeUser.uid) {
+        throw new Error("Your sign-in session changed. Please refresh and try again.");
+      }
+      const now = Date.now();
+      event.status = "cancelled";
+      event.approvalStatus = "cancelled";
+      event.published = false;
+      event.isPublished = false;
+      const overrideRecorded = recordCalendarEventChange(activeEventId, "cancelled");
+      const firestoreSyncError = await ensureFirestoreCancellationState(
+        activeEventId,
+        activeUser,
+        now,
+      );
+      const mirrorFailures = await updateRealtimeCalendarCopies(
+        activeEventId,
+        "cancelled",
+        now,
+      );
       const approval = getApprovalForEvent(event);
       if (approval) approval.status = "cancelled";
       renderEvents();
       if (String(activeTrackingEventId) === activeEventId) closeApprovalTracker();
-      window.alert("Event proposal has been cancelled.");
+      window.alert(
+        firestoreSyncError || mirrorFailures.length || !overrideRecorded
+          ? "Event proposal canceled, but some calendar feeds may need to refresh."
+          : "Event proposal has been cancelled.",
+      );
     } catch (err) {
       console.error("Cancel event error:", err);
       window.alert(err.message || "Could not cancel event.");
@@ -1885,10 +2300,7 @@ import { eventBoundaryMillis } from "./eventOrganizerDashboardDates.js";
 
       if (action === "delete-draft") {
         if (!window.confirm("Delete this draft? This cannot be undone.")) return;
-        remove(ref(rtdb, `drafts/${organizerId}/${eventId}`)).catch((error) => {
-          console.error("Could not delete event draft:", error);
-          showEventNotice("Couldn't delete this draft. Please try again.");
-        });
+        void deleteRealtimeDraft(eventId);
       } else if (action === "delete-event") {
         handleDeleteEvent(eventId);
       } else if (action === "view") {
@@ -1971,10 +2383,7 @@ import { eventBoundaryMillis } from "./eventOrganizerDashboardDates.js";
       const event = findOrganizerEvent(activeTrackingEventId);
       if (event && normalizeStatus(event.status) === "draft") {
         if (!window.confirm("Delete this draft? This cannot be undone.")) return;
-        remove(ref(rtdb, `drafts/${organizerId}/${activeTrackingEventId}`)).catch((error) => {
-          console.error("Could not delete event draft:", error);
-          showEventNotice("Couldn't delete this draft. Please try again.");
-        });
+        void deleteRealtimeDraft(activeTrackingEventId);
       } else {
         handleDeleteEvent(activeTrackingEventId);
       }

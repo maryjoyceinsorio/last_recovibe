@@ -15,6 +15,11 @@ import {
   clampEventDateRangeToGrid,
   getEventDateRange,
 } from "./calendarDateRange.mjs";
+import {
+  CALENDAR_EVENT_OVERRIDES_KEY,
+  isCalendarEventActive,
+  readCalendarEventOverrides,
+} from "../calendarEventVisibility.mjs";
 import { onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
 import {
   collection,
@@ -309,6 +314,7 @@ import {
 
   function visibleEvents() {
     const filterPanel = document.querySelector(".filter-panel");
+    const visibilityOverrides = readCalendarEventOverrides();
     const checked = filterPanel
       ? [...filterPanel.querySelectorAll(".filter-option input")]
           .filter((input) => input.checked)
@@ -316,6 +322,9 @@ import {
       : [];
     return events.filter((event) => {
       const holiday = isHolidayEvent(event);
+      if (!isCalendarEventActive(event, visibilityOverrides)) {
+        return false;
+      }
       if (!holiday && !isStudentEventStatus(event.status || event.publicationStatus)) {
         return false;
       }
@@ -1035,6 +1044,10 @@ import {
     renderCalendar();
   });
   window.addEventListener("storage", (event) => {
+    if (event.key === CALENDAR_EVENT_OVERRIDES_KEY) {
+      renderCalendar();
+      return;
+    }
     if (
       event.key === "recovibePreferences" ||
       (event.key && event.key.startsWith("recovibePreferences:")) ||
@@ -1061,6 +1074,7 @@ import {
     });
     renderCalendar();
   });
+  window.addEventListener("recovibeCalendarEventsChanged", renderCalendar);
   window.addEventListener("online", refreshCalendarData);
   let resizeFrame = 0;
   window.addEventListener("resize", () => {
