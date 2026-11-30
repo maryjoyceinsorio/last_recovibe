@@ -907,6 +907,32 @@ body {
   }
 }
 
+body #notificationMain {
+  width: 100%;
+  max-width: none;
+  margin: 0;
+  padding: 24px 32px !important;
+}
+
+.student-notifications,
+.notification-toolbar,
+.notification-search,
+.notification-feed,
+.notification-list {
+  width: 100%;
+  max-width: none;
+}
+
+.student-notifications {
+  margin: 0;
+}
+
+@media (max-width: 560px) {
+  body #notificationMain {
+    padding: 24px 12px !important;
+  }
+}
+
 .notification-toolbar,
 .notification-toolbar-left,
 .notification-toolbar-actions,
@@ -1034,5 +1060,12 @@ body {
     max-width: 100%;
     white-space: normal;
     overflow-wrap: anywhere;
+  }
+}
+
+@media (max-width: 560px) {
+  .student-notifications {
+    padding-right: 0;
+    padding-left: 0;
   }
 }

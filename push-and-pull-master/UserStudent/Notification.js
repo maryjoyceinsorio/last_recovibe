@@ -57,6 +57,8 @@ const notificationRoot = document.getElementById("notificationMain");
 
 let currentUid = "";
 let studentProfile = {};
+let accountCreatedAtMillis = 0;
+let accountCreationResolved = false;
 let notificationItems = [];
 let notificationsLoading = true;
 let notificationError = "";
@@ -119,6 +121,7 @@ function escapeHTML(value) {
 }
 
 function toMillis(value) {
+  if (value instanceof Date) return Number.isFinite(value.getTime()) ? value.getTime() : 0;
   if (value && typeof value.toMillis === "function") return value.toMillis();
   if (value && typeof value.toDate === "function") return value.toDate().getTime();
   if (value && typeof value.seconds === "number") return value.seconds * 1000;
@@ -136,6 +139,34 @@ function toMillis(value) {
     return Number.isFinite(parsed) ? parsed : 0;
   }
   return 0;
+}
+
+function getAccountCreatedAtMillis(user, profile = {}) {
+  try {
+    const authCreatedAt = toMillis(user?.metadata?.creationTime);
+    if (authCreatedAt > 0) return authCreatedAt;
+    const timestamps = [
+      profile.createdAt,
+      profile.created_at,
+      profile.accountCreatedAt,
+      profile.accountCreatedAtMillis,
+    ].map(toMillis).filter((timestamp) => timestamp > 0);
+    return timestamps.length ? Math.min(...timestamps) : 0;
+  } catch (error) {
+    console.warn("[Student Notifications] Could not read the account creation time:", {
+      code: error?.code || "unknown",
+      message: error?.message || String(error),
+    });
+    try {
+      return toMillis(user?.metadata?.creationTime);
+    } catch (fallbackError) {
+      console.warn("[Student Notifications] Could not read Firebase Auth creation metadata:", {
+        code: fallbackError?.code || "unknown",
+        message: fallbackError?.message || String(fallbackError),
+      });
+      return 0;
+    }
+  }
 }
 
 function formatRelativeTime(timestamp) {
@@ -548,6 +579,8 @@ function mergedItems() {
   return [...merged.values()]
     .filter((item) =>
       !state.purged?.[item.id] &&
+      accountCreationResolved &&
+      (!accountCreatedAtMillis || item.createdAtMillis >= accountCreatedAtMillis) &&
       (!state.dismissed?.[item.id] || item.deletedAt),
     )
     .sort((a, b) => b.createdAtMillis - a.createdAtMillis);
@@ -1265,6 +1298,9 @@ function restartSubscriptions() {
 async function initializeStudent(user) {
   if (!user?.uid) return;
   currentUid = user.uid;
+  studentProfile = {};
+  accountCreatedAtMillis = getAccountCreatedAtMillis(user);
+  accountCreationResolved = accountCreatedAtMillis > 0;
   readState(currentUid);
   try {
     const cachedProfile = JSON.parse(
@@ -1279,6 +1315,12 @@ async function initializeStudent(user) {
         String(user.email || "").trim().toLowerCase()
     ) {
       studentProfile = cachedProfile;
+      const cachedUid = String(cachedProfile.uid || cachedProfile.userId || cachedProfile.id || "");
+      accountCreatedAtMillis = getAccountCreatedAtMillis(
+        user,
+        cachedUid === user.uid ? cachedProfile : {},
+      );
+      accountCreationResolved = accountCreatedAtMillis > 0;
       renderStudentSidebar(studentProfile);
     }
   } catch (error) {
@@ -1295,13 +1337,17 @@ async function initializeStudent(user) {
   const version = startSubscriptions(currentUid, false);
   try {
     studentProfile = await loadStudentProfile(user);
+    accountCreatedAtMillis = getAccountCreatedAtMillis(user, studentProfile);
+    accountCreationResolved = true;
     renderStudentSidebar(studentProfile);
   } catch (error) {
     debug("Could not load student profile for event visibility:", error);
     studentProfile = {};
+    accountCreationResolved = true;
   }
   if (auth?.currentUser?.uid !== user.uid) return;
   if (version !== null) {
+    syncItems(version);
     subscribeToDerivedSources(currentUid, version);
     settleInitialLoadSource("profile");
   }
@@ -1335,6 +1381,9 @@ function initializePage() {
       stopSubscriptions();
       if (!user) {
         currentUid = "";
+        accountCreatedAtMillis = 0;
+        accountCreationResolved = false;
+        studentProfile = {};
         notificationItems = [];
         notificationsLoading = false;
         notificationError = "Sign in to view your notifications.";

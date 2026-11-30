@@ -281,6 +281,7 @@
       <span>Loading...</span>
     </div>
         <section class="organizer-panel">
+          <h1 class="organizer-all-events-title">All Events</h1>
           <div class="organizer-toolbar">
             <input
               id="eventSearch"
@@ -289,6 +290,34 @@
               aria-label="Search events"
             />
             <div class="filter-bar" id="eventFilters">
+              <div class="filter-dropdown filter-dropdown--scope">
+                <select
+                  id="organizerScopeFilter"
+                  class="filter-button"
+                  aria-label="Filter by event scope"
+                >
+                  <option value="all" selected>All Events</option>
+                  <option value="mine">My Events</option>
+                </select>
+              </div>
+              <div class="filter-dropdown filter-dropdown--date">
+                <select
+                  id="organizerDateFilter"
+                  class="filter-button"
+                  aria-label="Filter by date"
+                >
+                  <option value="all" selected>All Dates</option>
+                  <option value="today">Today</option>
+                  <option value="tomorrow">Tomorrow</option>
+                  <option value="this_week">This Week</option>
+                  <option value="this_weekend">This Weekend</option>
+                  <option value="next_week">Next Week</option>
+                  <option value="this_month">This Month</option>
+                  <option value="next_month">Next Month</option>
+                  <option value="upcoming">Upcoming</option>
+                  <option value="past">Past</option>
+                </select>
+              </div>
               <div class="filter-dropdown filter-dropdown--status">
                 <select
                   id="organizerStatusFilter"
@@ -296,15 +325,15 @@
                   aria-label="Filter by status"
                 >
                   <option value="all" selected>All Statuses</option>
-                  <option value="Draft">Draft</option>
-                  <option value="Pending">Pending</option>
-                  <option value="Approved">Approved</option>
-                  <option value="Published">Published</option>
-                  <option value="Disapproved">Disapproved</option>
-                  <option value="Cancelled">Cancelled</option>
-                  <option value="Rescheduled">Rescheduled</option>
-                  <option value="Completed">Completed</option>
-                  <option value="Expired">Expired</option>
+                  <option value="draft">Draft</option>
+                  <option value="pending">Pending</option>
+                  <option value="approved">Approved</option>
+                  <option value="published">Published</option>
+                  <option value="disapproved">Disapproved</option>
+                  <option value="cancelled">Cancelled</option>
+                  <option value="rescheduled">Rescheduled</option>
+                  <option value="completed">Completed</option>
+                  <option value="expired">Expired</option>
                 </select>
               </div>
             </div>
@@ -312,55 +341,8 @@
               >Create Event</a
             >
           </div>
-          <div class="organizer-events-section" id="happeningNowSection">
-            <div class="organizer-events-section-heading">
-              <h2>Happening Now</h2>
-            </div>
-            <div
-              class="published-event-list"
-              id="happeningNowEvents"
-              aria-live="polite"
-            ></div>
-          </div>
-          <div class="organizer-events-section" id="upcomingEventsSection">
-            <div class="organizer-events-section-heading">
-              <h2>Upcoming / Active Events</h2>
-            </div>
-            <div
-              class="published-event-list"
-              id="upcomingEvents"
-              aria-live="polite"
-            ></div>
-          </div>
-          <div class="organizer-events-section" id="completedEventsSection" hidden>
-            <div class="organizer-events-section-heading">
-              <h2>Completed</h2>
-            </div>
-            <div
-              class="published-event-list"
-              id="completedEvents"
-              aria-live="polite"
-            ></div>
-          </div>
-          <div class="organizer-events-section" id="expiredEventsSection" hidden>
-            <div class="organizer-events-section-heading">
-              <h2>Expired</h2>
-            </div>
-            <div
-              class="published-event-list"
-              id="expiredEvents"
-              aria-live="polite"
-            ></div>
-          </div>
-          <div class="organizer-events-section" id="cancelledEventsSection" hidden>
-            <div class="organizer-events-section-heading">
-              <h2>Cancelled / Disapproved</h2>
-            </div>
-            <div
-              class="published-event-list"
-              id="cancelledEvents"
-              aria-live="polite"
-            ></div>
+          <div id="organizerEventResults" aria-live="polite">
+            <div class="organizer-event-empty">Loading events...</div>
           </div>
           <div
             class="organizer-load-more-wrap"

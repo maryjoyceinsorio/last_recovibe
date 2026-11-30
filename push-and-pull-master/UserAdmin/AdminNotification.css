@@ -1559,3 +1559,32 @@ body {
 .admin-notification-card::after {
   pointer-events: none;
 }
+
+.admin-main {
+  width: 100%;
+  max-width: none;
+  padding: 24px 32px 48px;
+}
+
+.admin-content,
+.admin-notifications,
+.notification-controls,
+.admin-section,
+.admin-cards,
+.notification-list {
+  width: 100%;
+  max-width: none;
+}
+
+@media (max-width: 650px) {
+  .admin-main {
+    padding: 24px 16px 40px;
+  }
+}
+
+@media (max-width: 420px) {
+  .admin-main {
+    padding-right: 12px;
+    padding-left: 12px;
+  }
+}

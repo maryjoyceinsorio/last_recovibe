@@ -116,6 +116,7 @@ const btnExportCsv = document.getElementById("btnExportCsv");
 let currentEvents = [];
 let currentEventId = null;
 let currentEventReadOnly = false;
+let attendanceVerificationError = "";
 const locallyCompletedEventIds = new Set();
 const locallyDownloadedEventIds = new Set();
 let downloadedStorageOwnerUid = "";
@@ -140,6 +141,10 @@ function showEventLoadFailure(error) {
     message: error?.message || String(error),
   };
   console.error("[Scan Attendance] Published event load failed:", details, error);
+  currentEventId = null;
+  currentEventReadOnly = false;
+  attendanceVerificationError = "";
+  applyAttendanceMode(null);
   if (eventSelect) {
     eventSelect.disabled = false;
     eventSelect.replaceChildren(
@@ -296,7 +301,7 @@ function eventIsScanReady(data, eventId = "") {
     return false;
   }
   const isReady = statuses.some((status) =>
-    ["approved", "published", "rescheduled", "completed", "complete", "ended", "finished"].includes(status),
+    ["approved", "published", "ongoing", "in progress", "rescheduled", "completed", "complete", "ended", "finished"].includes(status),
   ) || data.published === true || data.isPublished === true ||
     data.completed === true || data.isCompleted === true || data.ended === true;
   const event = eventId ? { ...data, id: String(eventId) } : data;
@@ -433,9 +438,180 @@ function eventIsReadOnly(event) {
     eventHasEnded(event);
 }
 
+function attendanceEventBoundaryMillis(event, isEnd = false) {
+  const schedule = event?.schedule && typeof event.schedule === "object"
+    ? event.schedule
+    : {};
+  const boundaryKeys = isEnd
+    ? ["endAt", "endsAt", "endDateTime", "end"]
+    : ["startAt", "startsAt", "startDateTime", "start"];
+  const timeOnly = (value) => typeof value === "string" &&
+    /^\s*\d{1,2}(?::\d{2})?(?::\d{2})?\s*(?:am|pm)?\s*$/i.test(value);
+  const normalizedEvent = { ...event };
+  const normalizedSchedule = { ...schedule };
+  if (isEnd) {
+    normalizedEvent.endAt = event.attendanceEndBoundary || event.endAt;
+  } else {
+    normalizedEvent.startAt = event.attendanceStartBoundary || event.startAt;
+  }
+  const timeValue = boundaryKeys
+    .map((key) => normalizedEvent[key] || normalizedSchedule[key])
+    .find(timeOnly);
+  if (timeValue) {
+    const timeKey = isEnd ? "endTime" : "startTime";
+    normalizedEvent[timeKey] = normalizedEvent[timeKey] || timeValue;
+  }
+  boundaryKeys.forEach((key) => {
+    if (timeOnly(normalizedEvent[key])) normalizedEvent[key] = null;
+    if (timeOnly(normalizedSchedule[key])) normalizedSchedule[key] = null;
+  });
+  normalizedEvent.schedule = normalizedSchedule;
+  return eventBoundaryMillis(normalizedEvent, isEnd);
+}
+
+function getAttendanceScanBlockReason(event, now = Date.now()) {
+  try {
+    if (!event || typeof event !== "object" || Array.isArray(event)) {
+      return "This event is no longer open for attendance scanning.";
+    }
+    if (eventIsManuallyCompleted(event)) {
+      return "This event is no longer open for attendance scanning.";
+    }
+
+    const hasStoredStatus = Object.prototype.hasOwnProperty.call(event, "storedStatus");
+    const statuses = [
+      event.storedStatus,
+      ...(hasStoredStatus ? [] : [event.status]),
+      event.approvalStatus,
+      event.approval_status,
+      event.eventStatus,
+      event.event_status,
+      event.adminStatus,
+      event.admin_status,
+      event.publicationStatus,
+      event.publication_status,
+      event.moderationStatus,
+      event.reviewStatus,
+      event.submissionStatus,
+    ].map((value) =>
+      String(value || "").trim().toLowerCase().replace(/[ _-]+/g, " "),
+    ).filter(Boolean);
+    const closureStatuses = [
+      ...statuses,
+      ...(hasStoredStatus ? [event.status] : []),
+    ].map((value) =>
+      String(value || "").trim().toLowerCase().replace(/[ _-]+/g, " "),
+    ).filter(Boolean);
+    const closedStatuses = [
+      "cancelled",
+      "canceled",
+      "rejected",
+      "disapproved",
+      "archived",
+      "expired",
+      "deleted",
+      "draft",
+      "pending",
+      "submitted",
+      "pending approval",
+      "pending review",
+      "under review",
+      "in review",
+      "for revision",
+      "revision",
+      "needs revision",
+      "revision requested",
+      "changes requested",
+      "awaiting approval",
+      "awaiting review",
+      "awaiting publication",
+      "approval pending",
+      "approved pending publish",
+      "approved pending publication",
+      "ready to publish",
+      "ready for publication",
+      "completed",
+      "complete",
+      "ended",
+      "finished",
+    ];
+    if (
+      closureStatuses.some((status) =>
+        closedStatuses.includes(status) || status.startsWith("pending "),
+      ) ||
+      [
+        event.cancelled,
+        event.canceled,
+        event.isCancelled,
+        event.isCanceled,
+        event.rejected,
+        event.isRejected,
+        event.disapproved,
+        event.isDeleted,
+        event.draft,
+        event.isDraft,
+        event.archived,
+        event.isArchived,
+        event.completed,
+        event.isCompleted,
+        event.ended,
+        event.isEnded,
+      ].some((value) =>
+        value === true || value === 1 ||
+        ["true", "yes", "1"].includes(String(value || "").trim().toLowerCase()),
+      )
+    ) {
+      return "This event is no longer open for attendance scanning.";
+    }
+
+    const isPublishedOrOngoing = statuses.some((status) =>
+      ["published", "ongoing", "in progress"].includes(status),
+    ) || [event.published, event.isPublished, event.isLive].some((value) =>
+      value === true || value === 1 ||
+      ["true", "yes", "1"].includes(String(value || "").trim().toLowerCase()),
+    );
+    if (!isPublishedOrOngoing) {
+      return "This event is no longer open for attendance scanning.";
+    }
+
+    const startAt = attendanceEventBoundaryMillis(event);
+    if (!Number.isFinite(startAt)) {
+      return "The event schedule could not be verified, so attendance scanning is disabled.";
+    }
+    if (now < startAt) {
+      return "Attendance scanning is not open yet. Scanning opens once the event begins.";
+    }
+
+    const endAt = attendanceEventBoundaryMillis(event, true);
+    if (Number.isFinite(endAt) && now >= endAt) {
+      return "This event is no longer open for attendance scanning.";
+    }
+    return "";
+  } catch (error) {
+    console.error("[Scan Attendance] Could not verify event scanning eligibility:", {
+      eventId: event?.id || "unknown",
+      code: error?.code || "unknown",
+    }, error);
+    return "The event status and schedule could not be verified, so attendance scanning is disabled.";
+  }
+}
+
 function applyAttendanceMode(event) {
   currentEventReadOnly = Boolean(event && eventIsReadOnly(event));
   const completedInFirestore = Boolean(event && hasStoredCompletedStatus(event));
+  const scanBlockReason = event
+    ? attendanceVerificationError || getAttendanceScanBlockReason(event)
+    : "";
+  const scanControlsDisabled = !event ||
+    currentEventReadOnly ||
+    Boolean(scanBlockReason) ||
+    !currentEventId;
+  if (
+    scanControlsDisabled &&
+    ["starting", "running", "paused"].includes(cameraStatus)
+  ) {
+    void stopCameraScanner();
+  }
   [
     walkInToggle,
     btnToggleCamera,
@@ -447,14 +623,14 @@ function applyAttendanceMode(event) {
     btnConfirmWalkInModal,
     btnAcceptManualConfirm,
   ].forEach((control) => {
-    if (control) control.disabled = currentEventReadOnly || !currentEventId;
+    if (control) control.disabled = scanControlsDisabled;
   });
   if (btnManualSubmit) {
-    btnManualSubmit.disabled = currentEventReadOnly || !currentEventId ||
+    btnManualSubmit.disabled = scanControlsDisabled ||
       !rtdb || !auth?.currentUser || !manualSelectedStudentUid || manualCheckInInProgress;
   }
   if (btnManualWalkInSubmit) {
-    btnManualWalkInSubmit.disabled = currentEventReadOnly || !currentEventId ||
+    btnManualWalkInSubmit.disabled = scanControlsDisabled ||
       !isWalkInAllowed || !rtdb || !auth?.currentUser;
   }
   if (btnCompleteEvent) {
@@ -466,11 +642,21 @@ function applyAttendanceMode(event) {
     btnDownloadAttendance.disabled = !event || !currentEventReadOnly || !currentEventId;
   }
   if (btnExportCsv) btnExportCsv.disabled = !currentEventId;
-  if (btnWalkInConfirm) btnWalkInConfirm.disabled = currentEventReadOnly || !currentEventId;
-  if (attendanceReadOnlyNotice) attendanceReadOnlyNotice.hidden = !currentEventReadOnly;
+  if (btnWalkInConfirm) btnWalkInConfirm.disabled = scanControlsDisabled;
+  if (attendanceReadOnlyNotice) {
+    attendanceReadOnlyNotice.hidden = !currentEventReadOnly && !scanBlockReason;
+    if (scanBlockReason) {
+      attendanceReadOnlyNotice.textContent = scanBlockReason;
+    } else if (currentEventReadOnly) {
+      attendanceReadOnlyNotice.textContent =
+        "This event has ended or was completed. Check-ins are disabled, but you can still review and export its attendance roster.";
+    }
+  }
   if (manualSearchResult) {
     manualSearchResult.querySelectorAll("button[data-manual-student-uid]").forEach((button) => {
-      button.disabled = currentEventReadOnly || button.disabled;
+      button.disabled = scanControlsDisabled ||
+        button.dataset.checkedIn === "true" ||
+        manualCheckInInProgress;
     });
   }
 }
@@ -478,16 +664,20 @@ function applyAttendanceMode(event) {
 function normalizeAttendanceEvent(id, data) {
   const schedule = data.schedule && typeof data.schedule === "object" ? data.schedule : {};
   const rawStart =
-    data.startAt || data.startTime || data.timeStart ||
-    schedule.timeStart || schedule.startTime || schedule.start || data.time || "";
-  const rawEnd = data.endAt || data.endTime || data.timeEnd ||
-    schedule.timeEnd || schedule.endTime || schedule.end || "";
+    data.startAt || data.startsAt || data.startDateTime || data.startTime || data.timeStart ||
+    schedule.startAt || schedule.startDateTime || schedule.timeStart ||
+    schedule.startTime || schedule.start || data.time || "";
+  const rawEnd =
+    data.endAt || data.endsAt || data.endDateTime || data.endTime || data.timeEnd ||
+    schedule.endAt || schedule.endDateTime || schedule.timeEnd ||
+    schedule.endTime || schedule.end || "";
   const startDate = normalizeEventDate(
-    data.eventDate || data.dateISO || data.date || data.dateStart ||
+    data.eventDate || data.dateISO || data.date || data.dateStart || data.eventStartDate ||
     schedule.date || schedule.startDate || rawStart,
   );
   const endDate = normalizeEventDate(
-    data.endDate || data.endDateISO || data.dateEnd || data.dateEndISO || startDate,
+    data.endDate || data.endDateISO || data.dateEnd || data.dateEndISO ||
+    data.eventEndDate || schedule.endDate || schedule.dateEnd || startDate,
   );
   const timeRange = String(rawStart).match(/(\d{1,2}(?::\d{2})?\s*(?:am|pm)?)\s*(?:-|–|to)\s*(\d{1,2}(?::\d{2})?\s*(?:am|pm)?)/i);
   const status = String(data.status || "").trim().toLowerCase();
@@ -496,6 +686,8 @@ function normalizeAttendanceEvent(id, data) {
     ...data,
     id: String(id),
     name: data.eventName || data.title || data.name || "Untitled event",
+    attendanceStartBoundary: rawStart,
+    attendanceEndBoundary: rawEnd,
     dateISO: startDate,
     dateEndISO: endDate || startDate,
     startAt: normalizeEventTime(timeRange ? timeRange[1] : rawStart),
@@ -881,7 +1073,14 @@ if (btnDismissBanner) {
 
 if (btnWalkInConfirm) {
   btnWalkInConfirm.addEventListener("click", async () => {
-    if (!pendingWalkInToken || !currentEventId || currentEventReadOnly) return;
+    const selectedEvent = currentEvents.find((event) => String(event.id) === String(currentEventId));
+    const blockReason = attendanceVerificationError ||
+      getAttendanceScanBlockReason(selectedEvent);
+    if (!pendingWalkInToken || !currentEventId || !selectedEvent || blockReason) {
+      if (blockReason) showScanStatusToast(blockReason, "warning");
+      applyAttendanceMode(selectedEvent || null);
+      return;
+    }
     const tokenToProcess = pendingWalkInToken;
     const confirmed = window.confirm("Are you sure you want to check in this student as a walk-in attendee?");
     if (!confirmed) return;
@@ -904,6 +1103,7 @@ async function loadEventsList() {
   eventLoadInProgress = true;
   const loadContextVersion = authContextVersion;
   const loadOrganizerUid = organizerUid;
+  const previouslySelectedEventId = currentEventId;
   let loadOrganizationCode = "";
   const isCurrentLoad = () =>
     loadContextVersion === authContextVersion && loadOrganizerUid === organizerUid;
@@ -961,6 +1161,15 @@ async function loadEventsList() {
       }
     });
     currentEvents = [...eventsMap.values()];
+    if (
+      previouslySelectedEventId &&
+      !eventsMap.has(String(previouslySelectedEventId))
+    ) {
+      showScanStatusToast(
+        "This event is no longer open for attendance scanning.",
+        "warning",
+      );
+    }
     console.log("[Scan Attendance] Attendance events found:", currentEvents.length);
     await populateEventDropdown();
   } catch (error) {
@@ -1131,6 +1340,7 @@ async function populateEventDropdown() {
   if (currentEvents.length === 0) {
     currentEventId = null;
     currentEventReadOnly = false;
+    attendanceVerificationError = "";
     stopCameraScanner();
     [activeAttendanceRef, activeEventAttendanceRef, activeEventAttendanceV2Ref].forEach((attendanceRef) => {
       if (attendanceRef) off(attendanceRef);
@@ -1164,7 +1374,7 @@ async function populateEventDropdown() {
   if (scanEventCard) scanEventCard.style.display = "";
   if (scanLayoutGrid) scanLayoutGrid.style.display = "";
   if (scanRosterSection) scanRosterSection.style.display = "";
-  setAttendanceControlsDisabled(false);
+  setAttendanceControlsDisabled(true);
   if (btnManualSubmit) btnManualSubmit.disabled = true;
 
   if (!eventSelect) return;
@@ -1214,6 +1424,9 @@ async function populateEventDropdown() {
 
 async function showEventDetails(eventId) {
   if (!eventId) return;
+  attendanceVerificationError = "";
+  currentEventId = null;
+  applyAttendanceMode(null);
   clearManualSearch(true);
   console.log("[Scan Attendance] Loading event details:", eventId);
   await stopCameraScanner();
@@ -1249,6 +1462,7 @@ async function showEventDetails(eventId) {
   if (existingIndex >= 0) currentEvents[existingIndex] = ev;
   else currentEvents.push(ev);
   currentEventId = String(eventId);
+  attendanceVerificationError = "";
   clearManualSearch(true);
   if (eventSelect) {
     if (
@@ -1299,9 +1513,80 @@ async function showEventDetails(eventId) {
     applyWalkInState(Boolean(ev.allowWalkIn));
   }
   applyAttendanceMode(ev);
+  const scanBlockReason = getAttendanceScanBlockReason(ev);
+  if (scanBlockReason) showScanStatusToast(scanBlockReason, "warning");
 
   // Subscribe to real-time attendance for selected event (Task 7 & 8)
   subscribeAttendance(eventId);
+}
+
+async function refreshSelectedEventForAttendance(eventId) {
+  const selectedEvent = currentEvents.find((event) => String(event.id) === String(eventId));
+  if (!eventId || String(eventId) !== String(currentEventId)) return null;
+  if (!selectedEvent) {
+    attendanceVerificationError = "Please select an event before recording attendance.";
+    currentEventId = null;
+    applyAttendanceMode(null);
+    showScanStatusToast(attendanceVerificationError, "warning");
+    await stopCameraScanner();
+    return null;
+  }
+
+  try {
+    if (!db) throw new Error("Firestore is not configured.");
+    const snapshot = await withTimeout(
+      getDoc(doc(db, "events", String(eventId))),
+      15000,
+      "Timed out verifying the selected event.",
+    );
+    if (String(currentEventId) !== String(eventId)) return null;
+    if (!snapshot.exists()) {
+      throw new Error("This event is no longer available for attendance scanning.");
+    }
+
+    const data = snapshot.data();
+    const eventOrganizationCode = String(
+      data.organizationCode || data.orgCode || data.organizationId || data.orgId || "",
+    ).trim().replace(/\s+/g, " ").toUpperCase();
+    if (
+      !eventIsOwnedByOrganizer(data) ||
+      eventOrganizationCode !== organizerOrganizationCode
+    ) {
+      throw new Error("This event is no longer available for attendance scanning.");
+    }
+
+    const latestEvent = normalizeAttendanceEvent(snapshot.id, data);
+    if (locallyCompletedEventIds.has(latestEvent.id)) {
+      latestEvent.status = "completed";
+    }
+    const eventIndex = currentEvents.findIndex((event) =>
+      String(event.id) === String(latestEvent.id),
+    );
+    if (eventIndex >= 0) currentEvents[eventIndex] = latestEvent;
+    else currentEvents.push(latestEvent);
+
+    attendanceVerificationError = "";
+    const blockReason = getAttendanceScanBlockReason(latestEvent);
+    applyAttendanceMode(latestEvent);
+    if (blockReason) {
+      showScanStatusToast(blockReason, "warning");
+      await stopCameraScanner();
+      return null;
+    }
+    return latestEvent;
+  } catch (error) {
+    if (String(currentEventId) !== String(eventId)) return null;
+    console.error("[Scan Attendance] Could not verify the selected event before check-in:", {
+      eventId: String(eventId),
+      code: error?.code || "unknown",
+    }, error);
+    attendanceVerificationError =
+      "Could not verify the event status and schedule. Attendance scanning is disabled.";
+    applyAttendanceMode(selectedEvent);
+    showScanStatusToast(attendanceVerificationError, "error");
+    await stopCameraScanner();
+    return null;
+  }
 }
 
 // Tasks 7 & 8: Real-time Attendance Listener & Table
@@ -1874,12 +2159,8 @@ function downloadCsv(content, filename) {
 // Task 3: Camera Scanner with html5-qrcode
 async function startCameraScanner() {
   if (!currentEventId) return;
-  const selectedEvent = currentEvents.find((event) => String(event.id) === String(currentEventId));
-  if (selectedEvent && eventIsReadOnly(selectedEvent)) {
-    applyAttendanceMode(selectedEvent);
-    await stopCameraScanner();
-    return;
-  }
+  const selectedEvent = await refreshSelectedEventForAttendance(currentEventId);
+  if (!selectedEvent) return;
   if (!window.isSecureContext && location.hostname !== "localhost" && location.hostname !== "127.0.0.1") {
     if (cameraErrorBox) cameraErrorBox.hidden = false;
     if (cameraErrorTitle) cameraErrorTitle.textContent = "Secure connection required";
@@ -1907,6 +2188,24 @@ async function startCameraScanner() {
       html5QrCodeInstance = new window.Html5Qrcode("qrReader");
     }
 
+    const currentSelectedEvent = currentEvents.find((event) =>
+      String(event.id) === String(currentEventId),
+    );
+    const currentBlockReason = attendanceVerificationError ||
+      getAttendanceScanBlockReason(currentSelectedEvent);
+    if (
+      String(currentEventId) !== String(selectedEvent.id) ||
+      !currentSelectedEvent ||
+      currentBlockReason
+    ) {
+      const message = currentBlockReason ||
+        "This event is no longer open for attendance scanning.";
+      applyAttendanceMode(currentSelectedEvent || null);
+      showScanStatusToast(message, "warning");
+      await stopCameraScanner();
+      return;
+    }
+
     const config = {
       fps: 10,
       qrbox: (viewfinderWidth, viewfinderHeight) => {
@@ -1925,6 +2224,20 @@ async function startCameraScanner() {
     );
 
     cameraStatus = "running";
+    const startedEvent = currentEvents.find((event) =>
+      String(event.id) === String(currentEventId),
+    );
+    const startedBlockReason = attendanceVerificationError ||
+      getAttendanceScanBlockReason(startedEvent);
+    if (!startedEvent || startedBlockReason) {
+      applyAttendanceMode(startedEvent || null);
+      showScanStatusToast(
+        startedBlockReason || "This event is no longer open for attendance scanning.",
+        "warning",
+      );
+      await stopCameraScanner();
+      return;
+    }
     if (scannerLiveDot) scannerLiveDot.classList.remove("dot-paused", "dot-error");
     if (btnToggleCameraLabel) btnToggleCameraLabel.textContent = "Pause camera";
   } catch (err) {
@@ -1967,12 +2280,9 @@ async function pauseCameraScanner() {
 }
 
 async function resumeCameraScanner() {
-  const selectedEvent = currentEvents.find((event) => String(event.id) === String(currentEventId));
-  if (selectedEvent && eventIsReadOnly(selectedEvent)) {
-    applyAttendanceMode(selectedEvent);
-    await stopCameraScanner();
-    return;
-  }
+  if (!currentEventId) return;
+  const selectedEvent = await refreshSelectedEventForAttendance(currentEventId);
+  if (!selectedEvent) return;
   if (cameraPausedBox) cameraPausedBox.hidden = true;
   if (html5QrCodeInstance && cameraStatus === "paused") {
     try {
@@ -1991,7 +2301,8 @@ async function resumeCameraScanner() {
 }
 
 async function stopCameraScanner() {
-  if (html5QrCodeInstance && (cameraStatus === "running" || cameraStatus === "paused")) {
+  if (html5QrCodeInstance &&
+    ["starting", "running", "paused"].includes(cameraStatus)) {
     try {
       await html5QrCodeInstance.stop();
     } catch (e) {
@@ -2022,8 +2333,9 @@ if (btnRetryCamera) {
     try {
       await startCameraScanner();
     } finally {
-      btnRetryCamera.disabled = false;
       btnRetryCamera.textContent = oldText;
+      const selectedEvent = currentEvents.find((event) => String(event.id) === String(currentEventId));
+      applyAttendanceMode(selectedEvent || null);
     }
   });
 }
@@ -2160,8 +2472,14 @@ if (walkInConfirmModalOverlay) {
 // QR Code Scanned Callback
 async function onScanSuccess(decodedText) {
   const selectedEvent = currentEvents.find((event) => String(event.id) === String(currentEventId));
-  if (selectedEvent && eventIsReadOnly(selectedEvent)) {
-    applyAttendanceMode(selectedEvent);
+  const blockReason = attendanceVerificationError ||
+    getAttendanceScanBlockReason(selectedEvent);
+  if (!selectedEvent || blockReason) {
+    applyAttendanceMode(selectedEvent || null);
+    showScanStatusToast(
+      blockReason || "This event is no longer open for attendance scanning.",
+      "warning",
+    );
     await stopCameraScanner();
     return;
   }
@@ -2201,16 +2519,15 @@ async function processAttendance({ eventId, token, allowWalkIn }) {
     return;
   }
   const selectedEvent = currentEvents.find((event) => String(event.id) === String(eventId));
-  if (selectedEvent && eventIsReadOnly(selectedEvent)) {
-    applyAttendanceMode(selectedEvent);
+  const blockReason = attendanceVerificationError ||
+    getAttendanceScanBlockReason(selectedEvent);
+  if (!selectedEvent || blockReason) {
+    applyAttendanceMode(selectedEvent || null);
+    showScanStatusToast(
+      blockReason || "This event is no longer open for attendance scanning.",
+      "warning",
+    );
     await stopCameraScanner();
-    showResultBanner({
-      type: "error",
-      title: "Event is read-only",
-      name: selectedEvent.name,
-      meta: "",
-      note: "This event has ended or was completed. Check-ins are disabled, but its attendance roster can still be exported.",
-    });
     return;
   }
 
@@ -2253,16 +2570,21 @@ async function handleLocalAttendanceProcessing(eventId, token, allowWalkIn, regi
     throw new Error("Sign in and connect to Firebase before recording attendance.");
   }
   const selectedEvent = currentEvents.find((event) => String(event.id) === String(eventId));
+  const scanBlockReason = attendanceVerificationError ||
+    getAttendanceScanBlockReason(selectedEvent);
   if (
     String(eventId) !== String(currentEventId) ||
     !selectedEvent ||
-    eventIsReadOnly(selectedEvent)
+    scanBlockReason
   ) {
     if (selectedEvent && String(eventId) === String(currentEventId)) {
       applyAttendanceMode(selectedEvent);
       void stopCameraScanner();
     }
-    throw new Error("This event has ended or was completed and is now read-only.");
+    const message = scanBlockReason ||
+      "This event is no longer open for attendance scanning.";
+    showScanStatusToast(message, "warning");
+    throw new Error(message);
   }
 
   const rawToken = String(token || "").trim();
@@ -2467,17 +2789,15 @@ async function handleLocalAttendanceProcessing(eventId, token, allowWalkIn, regi
   }
 
   // Record attendance
-  const latestSelectedEvent = currentEvents.find((event) => String(event.id) === String(eventId));
-  if (
-    String(eventId) !== String(currentEventId) ||
-    !latestSelectedEvent ||
-    eventIsReadOnly(latestSelectedEvent)
-  ) {
-    if (latestSelectedEvent && String(eventId) === String(currentEventId)) {
-      applyAttendanceMode(latestSelectedEvent);
-      void stopCameraScanner();
-    }
-    throw new Error("This event has ended or was completed and is now read-only.");
+  const latestSelectedEvent = await refreshSelectedEventForAttendance(eventId);
+  if (!latestSelectedEvent) {
+    throw new Error(
+      attendanceVerificationError ||
+      getAttendanceScanBlockReason(
+        currentEvents.find((event) => String(event.id) === String(eventId)),
+      ) ||
+      "This event is no longer open for attendance scanning.",
+    );
   }
   const now = Date.now();
   const scannedBy = organizerDisplayName || auth?.currentUser?.displayName || auth?.currentUser?.email || "Event Organizer";
@@ -2677,9 +2997,13 @@ function renderManualSearchResults(matches, term, eventId, preferredUid = "") {
       row.type = "button";
       row.className = "manual-search-result-row";
       row.dataset.manualStudentUid = student.uid;
+      row.dataset.checkedIn = String(Boolean(student.checkedIn));
       row.setAttribute("aria-pressed", String(isSelected));
       row.disabled = student.checkedIn || manualCheckInInProgress ||
-        currentEventReadOnly || eventIsReadOnly(
+        currentEventReadOnly || Boolean(attendanceVerificationError) ||
+        Boolean(getAttendanceScanBlockReason(
+          currentEvents.find((event) => String(event.id) === String(eventId)),
+        )) || eventIsReadOnly(
           currentEvents.find((event) => String(event.id) === String(eventId)),
         );
       const details = document.createElement("div");
@@ -2727,6 +3051,8 @@ function renderManualSearchResults(matches, term, eventId, preferredUid = "") {
       !auth?.currentUser ||
       String(currentEventId) !== String(eventId) ||
       currentEventReadOnly ||
+      Boolean(attendanceVerificationError) ||
+      Boolean(getAttendanceScanBlockReason(currentEvent)) ||
       eventIsReadOnly(currentEvent) ||
       !selectedStudent;
   }
@@ -2951,9 +3277,12 @@ async function searchManualStudents(term, eventId, requestId) {
 
 function runManualSearch(immediate = false) {
   const selectedEvent = currentEvents.find((event) => String(event.id) === String(currentEventId));
-  if (selectedEvent && eventIsReadOnly(selectedEvent)) {
-    applyAttendanceMode(selectedEvent);
+  const blockReason = attendanceVerificationError ||
+    getAttendanceScanBlockReason(selectedEvent);
+  if (!selectedEvent || blockReason) {
+    applyAttendanceMode(selectedEvent || null);
     void stopCameraScanner();
+    if (blockReason) showScanStatusToast(blockReason, "warning");
     return;
   }
   if (manualSearchTimer) {
@@ -3001,6 +3330,14 @@ async function checkInManualSearchResult(student) {
 
   const eventId = currentEventId;
   const currentEvent = currentEvents.find((event) => String(event.id) === String(eventId));
+  const blockReason = attendanceVerificationError ||
+    getAttendanceScanBlockReason(currentEvent);
+  if (!currentEvent || blockReason) {
+    applyAttendanceMode(currentEvent || null);
+    if (blockReason) showScanStatusToast(blockReason, "warning");
+    void stopCameraScanner();
+    return;
+  }
   if (currentEventReadOnly || eventIsReadOnly(currentEvent)) {
     if (currentEvent) applyAttendanceMode(currentEvent);
     return;
@@ -3088,8 +3425,11 @@ if (manualCheckInForm) {
   manualCheckInForm.addEventListener("submit", (event) => {
     event.preventDefault();
     const selectedEvent = currentEvents.find((item) => String(item.id) === String(currentEventId));
-    if (selectedEvent && eventIsReadOnly(selectedEvent)) {
-      applyAttendanceMode(selectedEvent);
+    const blockReason = attendanceVerificationError ||
+      getAttendanceScanBlockReason(selectedEvent);
+    if (!selectedEvent || blockReason) {
+      applyAttendanceMode(selectedEvent || null);
+      if (blockReason) showScanStatusToast(blockReason, "warning");
       void stopCameraScanner();
       return;
     }
@@ -3126,13 +3466,17 @@ if (manualWalkInForm) {
 
     const eventId = currentEventId;
     const currentEvent = currentEvents.find((item) => String(item.id) === String(eventId));
-    if (currentEvent && eventIsReadOnly(currentEvent)) {
-      applyAttendanceMode(currentEvent);
+    const blockReason = attendanceVerificationError ||
+      getAttendanceScanBlockReason(currentEvent);
+    if (!currentEvent || blockReason) {
+      applyAttendanceMode(currentEvent || null);
       void stopCameraScanner();
       if (manualWalkInError) {
-        manualWalkInError.textContent = "This event has ended or was completed and no longer accepts check-ins.";
+        manualWalkInError.textContent = blockReason ||
+          "This event is no longer open for attendance scanning.";
         manualWalkInError.hidden = false;
       }
+      if (blockReason) showScanStatusToast(blockReason, "warning");
       return;
     }
     const studentNo = formatStudentNo(manualWalkInStudentNo?.value);
@@ -3200,9 +3544,10 @@ if (manualWalkInForm) {
     } finally {
       manualCheckInInProgress = false;
       if (btnManualWalkInSubmit) {
-        btnManualWalkInSubmit.disabled = currentEventReadOnly || !isWalkInAllowed;
         btnManualWalkInSubmit.textContent = "Check in walk-in";
       }
+      const selectedEvent = currentEvents.find((event) => String(event.id) === String(currentEventId));
+      applyAttendanceMode(selectedEvent || null);
     }
   });
 }
@@ -3213,9 +3558,14 @@ async function initApp() {
   await loadEventsList();
   eventsRefreshTimer = window.setInterval(() => {
     const selectedEvent = currentEvents.find((event) => String(event.id) === String(currentEventId));
-    if (selectedEvent && eventIsReadOnly(selectedEvent)) {
+    const blockReason = attendanceVerificationError ||
+      getAttendanceScanBlockReason(selectedEvent);
+    if (selectedEvent && blockReason) {
       applyAttendanceMode(selectedEvent);
       void stopCameraScanner();
+      if (cameraStatus === "running") {
+        showScanStatusToast(blockReason, "warning");
+      }
     }
     loadEventsList();
   }, 60000);

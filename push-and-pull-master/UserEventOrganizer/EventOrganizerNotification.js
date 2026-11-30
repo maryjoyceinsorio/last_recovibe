@@ -7,6 +7,10 @@ let organizerIdentifiers = new Set();
 const organizerProfile = {};
 let firestoreNotificationError = "";
 let pageLoadSignaled = false;
+let accountCreatedAtMillis = 0;
+let accountCreationResolvedUid = "";
+let accountCreationReady = false;
+let latestSharedNotificationState = null;
 function signalNotificationsPageReady() {
   if (pageLoadSignaled) return;
   pageLoadSignaled = true;
@@ -265,6 +269,87 @@ function notificationDate(value) {
   return null;
 }
 
+function getAccountCreatedAtMillis(user, profile = {}) {
+  try {
+    const authCreatedAt = notificationDate(user?.metadata?.creationTime)?.getTime() || 0;
+    if (authCreatedAt > 0) return authCreatedAt;
+    const timestamps = [
+      profile.createdAt,
+      profile.created_at,
+      profile.accountCreatedAt,
+      profile.accountCreatedAtMillis,
+    ].map((value) => notificationDate(value)?.getTime() || 0)
+      .filter((timestamp) => timestamp > 0);
+    return timestamps.length ? Math.min(...timestamps) : 0;
+  } catch (error) {
+    console.warn("[Organizer Notifications] Could not read the account creation time:", {
+      code: error?.code || "unknown",
+      message: error?.message || String(error),
+    });
+    try {
+      return notificationDate(user?.metadata?.creationTime)?.getTime() || 0;
+    } catch (fallbackError) {
+      console.warn("[Organizer Notifications] Could not read Firebase Auth creation metadata:", {
+        code: fallbackError?.code || "unknown",
+        message: fallbackError?.message || String(fallbackError),
+      });
+      return 0;
+    }
+  }
+}
+
+async function loadOrganizerAccountCreatedAt(uid) {
+  let user = null;
+  let profile = {};
+  try {
+    const firebase = await import("../UserStudent/firebaseConfig.js");
+    await firebase.authReady;
+    user = firebase.auth?.currentUser?.uid === uid ? firebase.auth.currentUser : null;
+    const authCreatedAt = getAccountCreatedAtMillis(user);
+    if (authCreatedAt > 0) return authCreatedAt;
+    try {
+      const firestore = await import("https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js");
+      const snapshot = await firestore.getDoc(firestore.doc(firebase.db, "users", uid));
+      if (snapshot.exists()) profile = snapshot.data() || {};
+    } catch (error) {
+      console.warn("[Organizer Notifications] Could not read the organizer profile creation time:", {
+        code: error?.code || "unknown",
+        message: error?.message || String(error),
+      });
+    }
+  } catch (error) {
+    console.warn("[Organizer Notifications] Could not load account creation metadata:", {
+      code: error?.code || "unknown",
+      message: error?.message || String(error),
+    });
+  }
+  try {
+    const cachedProfile = JSON.parse(localStorage.getItem("recovibeOrganizerProfile") || "{}");
+    const cachedUid = String(cachedProfile.uid || cachedProfile.userId || cachedProfile.id || "");
+    if (cachedUid === uid) profile = { ...cachedProfile, ...profile };
+  } catch (error) {
+    console.warn("[Organizer Notifications] Could not read cached account creation metadata:", {
+      code: error?.code || "unknown",
+      message: error?.message || String(error),
+    });
+  }
+  return getAccountCreatedAtMillis(user, profile);
+}
+
+function isAfterAccountCreation(item) {
+  if (!accountCreatedAtMillis) return true;
+  try {
+    const createdAt = notificationDate(item?.createdAt)?.getTime() || 0;
+    return createdAt >= accountCreatedAtMillis;
+  } catch (error) {
+    console.warn("[Organizer Notifications] Could not compare a notification creation time:", {
+      code: error?.code || "unknown",
+      message: error?.message || String(error),
+    });
+    return false;
+  }
+}
+
 function notificationGroup(item) {
   const date = notificationDate(item.createdAt);
   if (!date) return "Earlier";
@@ -403,6 +488,7 @@ function refreshNotificationsFromStorage() {
   notifications = Array.isArray(stored)
     ? stored.filter(
         (item) => belongsToVisibleOrganizer(item) &&
+          isAfterAccountCreation(item) &&
           !deletedNotifications.some((deletedItem) => deletedItem.id === item.id),
       )
     : [];
@@ -454,24 +540,65 @@ function connectToSharedNotifications() {
     return;
   }
   service.subscribe((state) => {
-    currentOrganizerUid = state.uid || "";
+    const uid = state.uid || "";
+    const uidChanged = uid !== currentOrganizerUid;
+    currentOrganizerUid = uid;
     organizerIdentifiers = new Set(currentOrganizerUid ? [currentOrganizerUid.toLowerCase()] : []);
-    firestoreNotificationError = state.error || "";
-    notifications = (state.items || []).map((item) => normalizeNotification(item));
-    notifications.sort((first, second) =>
-      (notificationDate(second.createdAt)?.getTime() || 0) -
-      (notificationDate(first.createdAt)?.getTime() || 0),
-    );
-    try {
-      deletedNotifications = readLocalArray(deletedNotificationStorageKey)
-        .filter((item) => item.ownerUid === currentOrganizerUid && item.expiresAt > Date.now())
-        .map((item) => normalizeNotification(item));
-    } catch (error) {
-      console.error("[OrganizerNotifications] Could not restore deleted notifications:", error);
+    latestSharedNotificationState = state;
+    if (!uid && !accountCreationReady) accountCreationReady = true;
+    if (uidChanged || accountCreationResolvedUid !== uid) {
+      accountCreationResolvedUid = uid;
+      accountCreatedAtMillis = 0;
+      accountCreationReady = !uid;
+      notifications = [];
+      deletedNotifications = [];
+      if (uid) {
+        void loadOrganizerAccountCreatedAt(uid)
+          .then((timestamp) => {
+            if (currentOrganizerUid !== uid || accountCreationResolvedUid !== uid) return;
+            accountCreatedAtMillis = timestamp;
+            accountCreationReady = true;
+            if (latestSharedNotificationState) applySharedNotificationState(latestSharedNotificationState);
+          })
+          .catch((error) => {
+            console.error("[Organizer Notifications] Account creation metadata could not be resolved:", error);
+            if (currentOrganizerUid !== uid || accountCreationResolvedUid !== uid) return;
+            accountCreationReady = true;
+            if (latestSharedNotificationState) applySharedNotificationState(latestSharedNotificationState);
+          });
+      }
     }
-    renderNotifications();
-    if (!state.loading) signalNotificationsPageReady();
+    applySharedNotificationState(state);
   });
+}
+
+function applySharedNotificationState(state) {
+  latestSharedNotificationState = state;
+  firestoreNotificationError = state.error || "";
+  notifications = accountCreationReady
+    ? (state.items || [])
+        .map((item) => normalizeNotification(item))
+        .filter((item) => belongsToVisibleOrganizer(item) && isAfterAccountCreation(item))
+    : [];
+  notifications.sort((first, second) =>
+    (notificationDate(second.createdAt)?.getTime() || 0) -
+    (notificationDate(first.createdAt)?.getTime() || 0),
+  );
+  try {
+    deletedNotifications = accountCreationReady
+      ? readLocalArray(deletedNotificationStorageKey)
+          .filter((item) =>
+            item.ownerUid === currentOrganizerUid &&
+            item.expiresAt > Date.now() &&
+            isAfterAccountCreation(item),
+          )
+          .map((item) => normalizeNotification(item))
+      : [];
+  } catch (error) {
+    console.error("[OrganizerNotifications] Could not restore deleted notifications:", error);
+  }
+  renderNotifications();
+  if (!state.loading && accountCreationReady) signalNotificationsPageReady();
 }
 
 function serviceRetryNotifications() {
@@ -481,7 +608,7 @@ function serviceRetryNotifications() {
 function renderDeletedNotifications() {
   const now = Date.now();
   const activeDeleted = deletedNotifications.filter(
-    (item) => item.expiresAt > now && belongsToVisibleOrganizer(item),
+    (item) => item.expiresAt > now && belongsToVisibleOrganizer(item) && isAfterAccountCreation(item),
   );
   if (activeDeleted.length !== deletedNotifications.length) {
     deletedNotifications = activeDeleted;
@@ -503,7 +630,7 @@ function renderNotifications() {
     const filterMatch = activeFilter === "all" || !item.read;
     const textMatch =
       !query || `${item.title} ${item.message}`.toLowerCase().includes(query);
-    return belongsToVisibleOrganizer(item) && filterMatch && textMatch;
+    return belongsToVisibleOrganizer(item) && isAfterAccountCreation(item) && filterMatch && textMatch;
   });
 
   const list = document.getElementById("notificationList");
@@ -520,7 +647,7 @@ function renderNotifications() {
     : `<div class="notification-state"><span class="notification-state-icon" aria-hidden="true"><svg viewBox="0 0 20 20"><path d="M16 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M8 20a2 2 0 0 0 4 0"/></svg></span><strong>${activeFilter === "unread" ? "No unread notifications" : "No notifications yet"}</strong><p>${activeFilter === "unread" ? "Everything has been read. Nice work." : "New notifications will show up here."}</p></div>`);
 
   const unread = notifications.filter(
-    (item) => !item.read && belongsToVisibleOrganizer(item),
+    (item) => !item.read && belongsToVisibleOrganizer(item) && isAfterAccountCreation(item),
   ).length;
   const badge = document.getElementById("navNotifBadge");
   if (badge) {
@@ -528,7 +655,9 @@ function renderNotifications() {
     badge.hidden = unread === 0;
   }
 
-  const unreadCount = notifications.filter((item) => !item.read && belongsToVisibleOrganizer(item)).length;
+  const unreadCount = notifications.filter(
+    (item) => !item.read && belongsToVisibleOrganizer(item) && isAfterAccountCreation(item),
+  ).length;
   const unreadLabel = document.getElementById("notificationUnreadCount");
   if (unreadLabel) unreadLabel.textContent = String(unreadCount);
   document.querySelectorAll("[data-notification-filter]").forEach((button) => {

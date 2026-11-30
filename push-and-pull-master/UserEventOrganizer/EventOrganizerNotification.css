@@ -74,6 +74,8 @@ body {
   }
 }
 
+
+
 #notificationMain {
   max-width: 1160px;
   margin-inline: auto;
@@ -900,5 +902,29 @@ body #notificationMain {
   .notification-panel-switcher .mark-all {
     flex: 1 1 auto;
     text-align: left;
+  }
+}
+
+body #notificationMain {
+  width: 100%;
+  max-width: none;
+  margin: 0;
+  padding: 24px 32px !important;
+}
+
+#notificationFilterSection,
+#notificationPanels,
+#notificationList,
+#deletedNotificationList,
+.notification-toolbar,
+.notification-search,
+.notification-list {
+  width: 100%;
+  max-width: none;
+}
+
+@media (max-width: 520px) {
+  body #notificationMain {
+    padding: 24px 12px !important;
   }
 }

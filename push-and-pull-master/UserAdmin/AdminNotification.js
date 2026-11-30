@@ -38,6 +38,7 @@ import { isOsasReviewer } from "../correctionAccess.js";
     undoTimer,
     currentAdminUid = null,
     currentAdminEmail = "",
+    currentAdminCreatedAtMillis = 0,
     currentAdminName = "",
     key = "",
     trashKey = "",
@@ -411,7 +412,8 @@ import { isOsasReviewer } from "../correctionAccess.js";
   }
 
   function snapshots() {
-    return sharedNotificationState.items;
+    if (!currentAdminUid) return [];
+    return (sharedNotificationState.items || []).filter(notificationCreatedAfterAccount);
   }
 
   async function startSharedNotificationData() {
@@ -717,6 +719,46 @@ import { isOsasReviewer } from "../correctionAccess.js";
     }
     return null;
   }
+  function getAccountCreatedAtMillis(user, accountProfile = {}) {
+    try {
+      const authCreatedAt = notificationDate(user?.metadata?.creationTime)?.getTime() || 0;
+      if (authCreatedAt > 0) return authCreatedAt;
+      const timestamps = [
+        accountProfile.createdAt,
+        accountProfile.created_at,
+        accountProfile.accountCreatedAt,
+        accountProfile.accountCreatedAtMillis,
+      ].map((value) => notificationDate(value)?.getTime() || 0)
+        .filter((timestamp) => timestamp > 0);
+      return timestamps.length ? Math.min(...timestamps) : 0;
+    } catch (error) {
+      console.warn("[AdminNotifications] Could not read the account creation time:", {
+        code: error?.code || "unknown",
+        message: error?.message || String(error),
+      });
+      try {
+        return notificationDate(user?.metadata?.creationTime)?.getTime() || 0;
+      } catch (fallbackError) {
+        console.warn("[AdminNotifications] Could not read Firebase Auth creation metadata:", {
+          code: fallbackError?.code || "unknown",
+          message: fallbackError?.message || String(fallbackError),
+        });
+        return 0;
+      }
+    }
+  }
+  function notificationCreatedAfterAccount(item) {
+    if (!currentAdminCreatedAtMillis) return true;
+    try {
+      return (notificationDate(item?.createdAt)?.getTime() || 0) >= currentAdminCreatedAtMillis;
+    } catch (error) {
+      console.warn("[AdminNotifications] Could not compare a notification creation time:", {
+        code: error?.code || "unknown",
+        message: error?.message || String(error),
+      });
+      return false;
+    }
+  }
   function age(value) {
     const date = notificationDate(value);
     if (!date) return "";
@@ -974,14 +1016,23 @@ import { isOsasReviewer } from "../correctionAccess.js";
         return;
       }
       let live = snapshots(),
-        trash = sharedNotificationState.trash.filter((item) => item.expiresAt > Date.now());
-      const retainedTrash = read(trashKey, []).filter((item) => item.expiresAt > Date.now());
+        trash = sharedNotificationState.trash.filter(
+          (item) => item.expiresAt > Date.now() && notificationCreatedAfterAccount(item),
+        );
+      const retainedTrash = read(trashKey, []).filter(
+        (item) => item.expiresAt > Date.now() && notificationCreatedAfterAccount(item),
+      );
       localStorage.setItem(trashKey, JSON.stringify(retainedTrash));
       const source = deleted ? trash : live;
       const visible = source.filter(
         (item) => deleted || filter === "all" || !item.read,
       );
-      const unreadCount = sharedNotificationState.unreadCount;
+      const unreadCount = live.filter((item) => !item.read).length;
+      const notificationBadge = document.querySelector("[data-notification-count]");
+      if (notificationBadge) {
+        notificationBadge.textContent = unreadCount > 9 ? "9+" : unreadCount ? String(unreadCount) : "";
+        notificationBadge.hidden = unreadCount === 0;
+      }
       const pendingCorrectionCount = (sharedNotificationState.correctionRequests || [])
         .filter((request) => String(request.status || "").trim().toLowerCase() === "pending").length;
       const correctionReviewButton = deleted || !sharedNotificationState.canReviewCorrections
@@ -1125,7 +1176,9 @@ import { isOsasReviewer } from "../correctionAccess.js";
     };
     root.querySelector("#markRead").onclick = async () => {
       if (deleted) {
-        const trash = sharedNotificationState.trash;
+        const trash = sharedNotificationState.trash.filter(
+          (item) => item.expiresAt > Date.now() && notificationCreatedAfterAccount(item),
+        );
         const count = trash.length;
         if (!count || !window.confirm(`Permanently delete all ${count} notifications? This cannot be undone.`)) return;
         root.querySelector("#markRead").disabled = true;
@@ -1357,6 +1410,7 @@ import { isOsasReviewer } from "../correctionAccess.js";
             throw adminResult.reason;
           }
           profile = { ...userProfile, ...adminProfile };
+          currentAdminCreatedAtMillis = getAccountCreatedAtMillis(user, profile);
           const role = String(profile.role || profile.userRole || "").trim().toLowerCase().replace(/[\s_-]+/g, "");
           const osasReviewer = await isOsasReviewer(db, auth);
           const canAccessNotifications = ["admin", "superadmin", "systemadmin", "systemwideadmin"].includes(role) ||

@@ -5427,3 +5427,106 @@ body.ce-skip-confirm-open {
   }
 }
 
+/* Keep the Create Event form compact while giving schedule fields full rows. */
+.ce-layout-grid,
+.ce-main-layout {
+  gap: 20px;
+}
+
+.ce-form-column,
+.ce-form-col {
+  gap: 16px;
+}
+
+.ce-card {
+  padding: 18px;
+}
+
+.ce-wizard-header {
+  margin-bottom: 14px;
+  padding: 14px 16px;
+}
+
+.ce-card-header {
+  margin-bottom: 14px;
+  padding-bottom: 9px;
+}
+
+.ce-fields-grid {
+  gap: 14px 16px;
+}
+
+#card-schedule .ce-fields-grid {
+  width: 100%;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+#card-schedule #wrap-dailySchedule,
+#card-schedule #wrap-venue {
+  grid-column: 1 / -1;
+}
+
+#card-schedule #wrap-timeStart {
+  grid-column: 1;
+}
+
+#card-schedule #wrap-timeEnd {
+  grid-column: 2;
+}
+
+.ce-step-guidance {
+  margin-top: 12px;
+  padding: 12px 14px;
+}
+
+@media (max-width: 700px) {
+  .ce-card {
+    padding: 16px;
+  }
+}
+
+@media (max-width: 520px) {
+  #card-schedule .ce-fields-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  #card-schedule #wrap-dailySchedule,
+  #card-schedule #wrap-timeStart,
+  #card-schedule #wrap-timeEnd,
+  #card-schedule #wrap-venue {
+    grid-column: 1 / -1;
+  }
+}
+
+#card-identity .ce-card-header {
+  margin-bottom: 10px;
+  padding-bottom: 8px;
+}
+
+#card-identity .ce-fields-grid {
+  width: 100%;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px 16px;
+}
+
+#card-identity .ce-field,
+#card-identity .ce-field > input,
+#card-identity .ce-field > .ce-hint {
+  width: 100%;
+}
+
+#card-identity .ce-field > .ce-hint {
+  display: block;
+}
+
+#card-identity > .ce-step-guidance {
+  margin-top: 10px;
+  padding: 10px 12px;
+}
+
+@media (max-width: 520px) {
+  #card-identity .ce-fields-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+

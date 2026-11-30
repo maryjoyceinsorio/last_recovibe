@@ -318,7 +318,7 @@ function setCount(id, count) {
 function normalizeStatus(status) {
   const raw = String(status ?? "").trim().toLowerCase().replace(/[\s_-]+/g, " ");
   if (
-    ["pending approval", "pending review", "awaiting approval", "awaiting review", "under review", "in review", "reviewing", "submitted"].includes(raw) ||
+    ["pending approval", "pending review", "awaiting approval", "awaiting review", "under review", "in review", "reviewing", "submitted", "for approval"].includes(raw) ||
     raw.startsWith("pending ")
   ) return "pending";
   if ([
@@ -337,7 +337,7 @@ function normalizeStatus(status) {
     "approved pending publication", "approved but unpublished",
     "approved and unpublished", "ok",
   ].includes(raw)) return "approved";
-  if (["live", "published live"].includes(raw)) return "published";
+  if (["live", "ongoing", "active", "published live"].includes(raw)) return "published";
   if (raw === "canceled") return "cancelled";
   return raw;
 }
@@ -407,17 +407,6 @@ function getEffectiveStatus(event) {
 
 function getDashboardStatus(event) {
   return getEffectiveEventStatus(event);
-}
-
-function isTerminalActionEvent(event) {
-  if (!event || typeof event !== "object") return true;
-  const statuses = getEventStatusValues(event);
-  const terminalStatuses = ["completed", "complete", "ended", "finished", "cancelled"];
-  return (
-    [event.completed, event.isCompleted, event.ended, event.isEnded, event.cancelled, event.canceled]
-      .some(hasTrueFlag) ||
-    statuses.some((status) => terminalStatuses.includes(status))
-  );
 }
 
 function getSummaryEventStatus(event) {
@@ -551,32 +540,219 @@ function renderStatistics() {
   );
 }
 
-function renderActionRows() {
-  if (!actionRows) return;
-  const actionableEvents = organizerEvents.filter((event) => {
-    if (!eventBelongsToCurrentAccount(event, auth?.currentUser)) return false;
-    if (isTerminalActionEvent(event) || isEffectivelyCompleted(event)) return false;
-    const excludedStatuses = [
+function getPendingApprovalStatus(event, now = Date.now()) {
+  try {
+    if (!event || typeof event !== "object") return "unknown";
+
+    const excludedStatuses = new Set([
       "approved",
       "cancelled",
       "complete",
       "completed",
       "deleted",
+      "disapproved",
       "draft",
       "ended",
       "expired",
       "finished",
+      "active",
+      "ongoing",
       "published",
       "rejected",
       "rescheduled",
       "revision",
-    ];
-    const statuses = getEventStatusValues(event);
-    return (
-      getEffectiveEventStatus(event) === "pending" &&
-      getSummaryEventStatus(event) === "pending" &&
-      !statuses.some((status) => excludedStatuses.includes(status))
+    ]);
+    const statuses = [
+      ...getEventStatusValues(event),
+      event.currentStatus,
+      event.current_status,
+      event.state,
+      event.state?.status,
+      event.state?.name,
+      event.rejected,
+      event.isRejected,
+      event.disapproved,
+      event.isDisapproved,
+      event.cancelled,
+      event.canceled,
+      event.isCancelled,
+      event.isCanceled,
+      event.draft,
+      event.isDraft,
+      event.approved,
+      event.isApproved,
+      event.published,
+      event.isPublished,
+      event.isLive,
+      event.completed,
+      event.isCompleted,
+      event.ended,
+      event.isEnded,
+      event.expired,
+      event.isExpired,
+      event.rescheduled,
+      event.deleted,
+      event.isDeleted,
+      event.revisionRequested,
+      event.needsRevision,
+      event.pending,
+      event.isPending,
+    ].filter((status) =>
+      typeof status === "string" ||
+      (status !== null && status !== undefined && status !== ""),
+    ).map(normalizeStatus);
+    const explicitExcluded = statuses.find((status) =>
+      excludedStatuses.has(status),
     );
+    if (explicitExcluded) return explicitExcluded;
+
+    const excludedFlags = [
+      [event.rejected, event.isRejected, event.disapproved, event.isDisapproved],
+      [event.cancelled, event.canceled, event.isCancelled, event.isCanceled],
+      [event.draft, event.isDraft],
+      [event.approved, event.isApproved],
+      [event.published, event.isPublished, event.isLive],
+      [event.completed, event.isCompleted, event.ended, event.isEnded],
+      [event.expired, event.isExpired],
+      [event.rescheduled],
+      [event.deleted, event.isDeleted],
+      [event.revisionRequested, event.needsRevision],
+    ];
+    const flagStatus = [
+      "rejected",
+      "cancelled",
+      "draft",
+      "approved",
+      "published",
+      "completed",
+      "expired",
+      "rescheduled",
+      "deleted",
+      "revision",
+    ].find((_, index) => excludedFlags[index].some(hasTrueFlag));
+    if (flagStatus) return flagStatus;
+
+    const stepGroups = [
+      event.approvalStages,
+      event.approvalSteps,
+      event.approval?.stages,
+      event.approval?.steps,
+      event.approval?.members,
+      event.approvals,
+      event.approvalData?.stages,
+      event.approvalData?.steps,
+      event.approvalData?.members,
+    ];
+    const steps = stepGroups.flatMap((group) => {
+      if (Array.isArray(group)) return group;
+      return group && typeof group === "object" ? Object.values(group) : [];
+    }).filter((step) =>
+      typeof step === "string" || (step && typeof step === "object"),
+    );
+    const requiredSteps = steps.filter((step) =>
+      typeof step === "string" ||
+      (step.required !== false && step.enabled !== false),
+    );
+    const stepStatuses = requiredSteps.map((step) =>
+      normalizeStatus(
+        typeof step === "string"
+          ? step
+          : step.status || step.approvalStatus || step.state || step.decision,
+      ),
+    );
+    const excludedStepStatus = stepStatuses.find((status) =>
+      status !== "approved" && excludedStatuses.has(status),
+    );
+    if (excludedStepStatus) return excludedStepStatus;
+
+    const everyRequiredStepApproved = requiredSteps.length > 0 &&
+      stepStatuses.every((status) => ["approved", "ok"].includes(status));
+    if (everyRequiredStepApproved || isEventFullyApproved(event)) {
+      return "approved";
+    }
+
+    const hapKeys = [
+      "hap1Approved",
+      "hap2Approved",
+      "hap3Approved",
+      "hap1Status",
+      "hap2Status",
+      "hap3Status",
+      "hap_1_status",
+      "hap_2_status",
+      "hap_3_status",
+    ];
+    const hasHapApprovalData = hapKeys.some((key) =>
+      Object.prototype.hasOwnProperty.call(event, key),
+    ) || ["hap1", "hap2", "hap3"].some((key) =>
+      Object.prototype.hasOwnProperty.call(event.approvals || {}, key),
+    );
+    const hapStepStatuses = [
+      event.hap1Status,
+      event.hap2Status,
+      event.hap3Status,
+      event.hap_1_status,
+      event.hap_2_status,
+      event.hap_3_status,
+      ...[1, 2, 3].map((number) => {
+        const approval = event.approvals?.[`hap${number}`];
+        return approval && typeof approval === "object"
+          ? approval.status || approval.approvalStatus || approval.state
+          : approval;
+      }),
+    ].filter((status) =>
+      status !== null && status !== undefined && status !== "",
+    ).map(normalizeStatus);
+    const excludedHapStatus = hapStepStatuses.find((status) =>
+      status !== "approved" && excludedStatuses.has(status),
+    );
+    if (excludedHapStatus) return excludedHapStatus;
+    const isHapApproved = (number) => {
+      const nested = event.approvals?.[`hap${number}`];
+      return hasTrueFlag(event[`hap${number}Approved`]) ||
+        normalizeStatus(event[`hap${number}Status`]) === "approved" ||
+        normalizeStatus(event[`hap_${number}_status`]) === "approved" ||
+        hasTrueFlag(nested) ||
+        normalizeStatus(
+          nested && typeof nested === "object"
+            ? nested.status || nested.approvalStatus
+            : nested,
+        ) === "approved";
+    };
+    const hapApprovalCount = [1, 2, 3].filter(isHapApproved).length;
+    if (hasHapApprovalData && hapApprovalCount === 3) return "approved";
+
+    const endAt = eventBoundaryMillis(event, true);
+    if (endAt !== null && now >= endAt) return "expired";
+
+    const effectiveStatus = getEffectiveEventStatus(event);
+    if (excludedStatuses.has(effectiveStatus)) return effectiveStatus;
+    const hasPendingStep = stepStatuses.some((status) => status === "pending") ||
+      (requiredSteps.length > 0 && !everyRequiredStepApproved);
+    const hasPendingStatus = statuses.includes("pending") ||
+      [event.pending, event.isPending].some(hasTrueFlag);
+    if (
+      effectiveStatus === "pending" &&
+      (hasPendingStatus || hasPendingStep || hasHapApprovalData)
+    ) {
+      return "pending";
+    }
+    return "unknown";
+  } catch (error) {
+    console.error("[OrganizerDashboard] Could not determine pending approval status:", {
+      eventId: event?.eventId || event?.id || "",
+      code: error?.code || "unknown",
+      message: error?.message || String(error),
+    }, error);
+    return "unknown";
+  }
+}
+
+function renderActionRows() {
+  if (!actionRows) return;
+  const actionableEvents = organizerEvents.filter((event) => {
+    if (!eventBelongsToCurrentAccount(event, auth?.currentUser)) return false;
+    return getPendingApprovalStatus(event) === "pending";
   }).sort((first, second) => {
     const firstCreated = toMillis(first.createdAt);
     const secondCreated = toMillis(second.createdAt);
@@ -592,7 +768,7 @@ function renderActionRows() {
   actionRows.innerHTML = actionableEvents
     .map(
       (event) => {
-        const status = displayStatus(getDashboardStatus(event));
+        const status = displayStatus("pending");
         const createdAt = toMillis(event.createdAt);
         const createdAtText = formatCreatedDate(createdAt);
         return `<tr data-firestore-event-id="${escapeHtml(event.eventId)}" style="cursor: pointer;">

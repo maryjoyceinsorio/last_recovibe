@@ -5143,7 +5143,24 @@ loadCachedOrganizations();
       if (input && !stage.required && !stage.notApplicable &&
           !(hasSelectedVenue && isSirAbelidaApprovalStage(stage))) {
         input.addEventListener("change", () => {
-          if (getCoreApprovalRole(stage) === "hap") state.hapSelectionTouched = true;
+          if (getCoreApprovalRole(stage) === "hap") {
+            state.hapSelectionTouched = true;
+            if (input.checked) {
+              showConfirmModal({
+                title: "Confirm HAP Selection",
+                text: "Checking Head of Academic Programs (HAP) indicates that participating students will be excused from their classes to attend this event.",
+                confirmText: "Confirm",
+                cancelText: "Cancel",
+                triggerEl: input,
+                onCancel: () => {
+                  const currentCheckbox = document.getElementById(`approver-${stage.id}`);
+                  if (!currentCheckbox) return;
+                  currentCheckbox.checked = false;
+                  currentCheckbox.dispatchEvent(new Event("change", { bubbles: true }));
+                },
+              });
+            }
+          }
           updateStepTags();
           state.dirty = true;
         });
@@ -8691,13 +8708,6 @@ loadCachedOrganizations();
         errEl.hidden = false;
       }
       if (wrapEl) wrapEl.classList.add("has-error");
-      if (wrapEl) {
-        wrapEl.querySelectorAll(":scope > .ce-hint").forEach((hint) => {
-          if (!hint.dataset.normalHelper) hint.dataset.normalHelper = hint.textContent.trim();
-          hint.textContent = msg;
-          hint.classList.add("ce-error-hint");
-        });
-      }
       if (inputEl) {
         inputEl.setAttribute("aria-invalid", "true");
         inputEl.classList.add("has-error");
@@ -9160,13 +9170,6 @@ loadCachedOrganizations();
     }
     if (wrapEl) {
       wrapEl.classList.add("has-error");
-      wrapEl.querySelectorAll(".ce-hint").forEach((hint) => {
-        if (hint.dataset.normalHelper === undefined) {
-          hint.dataset.normalHelper = hint.textContent.trim();
-        }
-        hint.textContent = message;
-        hint.classList.add("ce-error-hint");
-      });
     }
     if (inputEl) {
       inputEl.setAttribute("aria-invalid", "true");
