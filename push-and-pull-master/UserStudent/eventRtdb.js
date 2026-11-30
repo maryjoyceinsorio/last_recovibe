@@ -115,6 +115,9 @@ export async function writeEventAttendance({
     name: String(attendance?.name || ""),
     studentNo: String(attendance?.studentNo || ""),
     organization: String(attendance?.organization || ""),
+    course: String(attendance?.course || "").trim() || "Unspecified",
+    section: String(attendance?.section || "").trim() || "Unspecified",
+    courseSection: String(attendance?.courseSection || "").trim() || "Unspecified",
   };
   const newPath = ref(rtdb, `eventAttendance/${eventId}/${uid}`);
   let transaction;

@@ -18,6 +18,7 @@ import {
 } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 import {
   buildManualAttendeeIndex,
+  normalizeManualCourseSection,
   searchManualAttendees,
 } from "./scanAttendanceManualLookup.js";
 import { writeEventAttendance } from "../UserStudent/eventRtdb.js";
@@ -111,6 +112,8 @@ const rosterCountSubtitle = document.getElementById("rosterCountSubtitle");
 const rosterTableHead = document.getElementById("rosterTableHead");
 const rosterTableBody = document.getElementById("rosterTableBody");
 const btnExportCsv = document.getElementById("btnExportCsv");
+const courseSectionFilter = document.getElementById("courseSectionFilter");
+const sectionAttendanceSummary = document.getElementById("sectionAttendanceSummary");
 
 // Application State
 let currentEvents = [];
@@ -180,6 +183,8 @@ let activeAttendanceRef = null;
 let activeEventAttendanceRef = null;
 let activeEventAttendanceV2Ref = null;
 let currentAttendanceRows = [];
+let currentRegisteredRows = [];
+let attendanceRowsRevision = 0;
 let currentAbsentRows = [];
 let html5QrCodeInstance = null;
 let cameraStatus = "uninitialized"; // 'uninitialized' | 'running' | 'paused' | 'stopped'
@@ -716,6 +721,11 @@ let manualSearchEventId = null;
 let manualSelectedStudentUid = "";
 const manualRegistrationCache = new Map();
 const manualProfileSearchCache = new Map();
+const studentProfileCache = new Map();
+const courseSectionCollator = new Intl.Collator(undefined, {
+  numeric: true,
+  sensitivity: "base",
+});
 
 // Initialize Date & Profile
 if (false) (() => {
@@ -830,7 +840,11 @@ withTimeout(authReady, 15000, "Timed out waiting for authentication to initializ
     currentEvents = [];
     currentEventId = null;
     currentAttendanceRows = [];
+    currentRegisteredRows = [];
     currentAbsentRows = [];
+    attendanceRowsRevision += 1;
+    if (courseSectionFilter) courseSectionFilter.value = "all";
+    updateCourseSectionFilterOptions();
     [
       btnCompleteEvent,
       btnDownloadAttendance,
@@ -1359,7 +1373,11 @@ async function populateEventDropdown() {
     if (metaVenue) metaVenue.textContent = "—";
     if (metaCount) metaCount.textContent = "0 checked in";
     currentAttendanceRows = [];
+    currentRegisteredRows = [];
     currentAbsentRows = [];
+    attendanceRowsRevision += 1;
+    if (courseSectionFilter) courseSectionFilter.value = "all";
+    updateCourseSectionFilterOptions();
     updateRosterDisplay();
     if (scanEmptyEventsBox) scanEmptyEventsBox.hidden = false;
     if (scanEmptyEventsBox.querySelector("h3")) scanEmptyEventsBox.querySelector("h3").textContent = "No events are available for attendance";
@@ -1589,6 +1607,206 @@ async function refreshSelectedEventForAttendance(eventId) {
   }
 }
 
+function mergeAttendanceCourseSection(...sources) {
+  try {
+    const records = sources.flatMap((source) => {
+      if (!source || typeof source !== "object") return [];
+      return [source, source.student, source.studentProfile, source.profile]
+        .filter((record) => record && typeof record === "object");
+    });
+    const normalized = records.map((record) => normalizeManualCourseSection(record));
+    const firstValue = (key) =>
+      normalized.find((record) => record[key] && record[key] !== "Unspecified")?.[key] || "";
+    return normalizeManualCourseSection({
+      course: firstValue("course"),
+      section: firstValue("section"),
+      courseSection: firstValue("courseSection"),
+    });
+  } catch (error) {
+    console.warn("[Scan Attendance] Could not merge participant course and section:", {
+      code: error?.code || "unknown",
+      message: error?.message || String(error),
+    });
+    return normalizeManualCourseSection();
+  }
+}
+
+function loadAttendanceStudentProfile(uid) {
+  const studentUid = String(uid || "").trim();
+  if (!studentUid || !db) return Promise.resolve({});
+  if (studentProfileCache.has(studentUid)) return studentProfileCache.get(studentUid);
+
+  const promise = (async () => {
+    const results = await Promise.allSettled(["users", "students"].map((collectionName) =>
+      getDocCached(
+        getDoc,
+        doc(db, collectionName, studentUid),
+        auth?.currentUser?.uid || "",
+      ),
+    ));
+    const profiles = results
+      .filter((result) => result.status === "fulfilled" && result.value.exists())
+      .map((result) => result.value.data() || {});
+    if (!profiles.length && results.every((result) => result.status === "rejected")) {
+      console.warn("[Scan Attendance] Could not load the student's profile for course and section:", {
+        studentUid,
+        errors: results.map((result) => ({
+          code: result.reason?.code || "unknown",
+          message: result.reason?.message || String(result.reason),
+        })),
+      });
+    }
+    return Object.assign({}, ...profiles);
+  })().catch((error) => {
+    console.warn("[Scan Attendance] Student profile lookup failed:", {
+      studentUid,
+      code: error?.code || "unknown",
+      message: error?.message || String(error),
+    });
+    return {};
+  });
+  studentProfileCache.set(studentUid, promise);
+  return promise;
+}
+
+async function resolveAttendanceCourseSection(uid, ...sources) {
+  try {
+    const existing = mergeAttendanceCourseSection(...sources);
+    if (
+      existing.course !== "Unspecified" &&
+      existing.section !== "Unspecified"
+    ) return existing;
+    const profile = await loadAttendanceStudentProfile(uid);
+    return mergeAttendanceCourseSection(...sources, profile);
+  } catch (error) {
+    console.warn("[Scan Attendance] Could not resolve participant course and section:", {
+      uid: String(uid || ""),
+      code: error?.code || "unknown",
+      message: error?.message || String(error),
+    });
+    return mergeAttendanceCourseSection(...sources);
+  }
+}
+
+function updateCourseSectionFilterOptions() {
+  if (!courseSectionFilter) return;
+  const selectedValue = courseSectionFilter.value || "all";
+  const values = [...new Set(
+    [...currentRegisteredRows, ...currentAttendanceRows]
+      .map((row) => mergeAttendanceCourseSection(row).courseSection)
+      .filter(Boolean),
+  )].sort((first, second) => courseSectionCollator.compare(first, second));
+  const existingValues = Array.from(courseSectionFilter.options)
+    .slice(1)
+    .map((option) => option.value);
+  if (JSON.stringify(values) !== JSON.stringify(existingValues)) {
+    courseSectionFilter.replaceChildren(new Option("All Sections", "all"));
+    values.forEach((value) => courseSectionFilter.add(new Option(value, value)));
+  }
+  courseSectionFilter.value = values.includes(selectedValue) ? selectedValue : "all";
+}
+
+function renderSectionAttendanceSummary() {
+  if (!sectionAttendanceSummary) return;
+  const stats = new Map();
+  currentRegisteredRows.forEach((row) => {
+    const label = mergeAttendanceCourseSection(row).courseSection;
+    const entry = stats.get(label) || { present: 0, registered: 0 };
+    entry.registered += 1;
+    stats.set(label, entry);
+  });
+  currentAttendanceRows.forEach((row) => {
+    const label = mergeAttendanceCourseSection(row).courseSection;
+    const entry = stats.get(label) || { present: 0, registered: 0 };
+    entry.present += 1;
+    stats.set(label, entry);
+  });
+
+  sectionAttendanceSummary.replaceChildren();
+  const entries = [...stats.entries()].sort((first, second) =>
+    courseSectionCollator.compare(first[0], second[0]),
+  );
+  if (!entries.length) {
+    const empty = document.createElement("p");
+    empty.className = "section-attendance-empty";
+    empty.textContent = "Section attendance will appear when participant records load.";
+    sectionAttendanceSummary.appendChild(empty);
+    return;
+  }
+  entries.forEach(([label, counts]) => {
+    const card = document.createElement("div");
+    card.className = "section-attendance-card";
+    if (courseSectionFilter?.value === label) card.classList.add("is-active");
+    card.setAttribute(
+      "aria-label",
+      `${label}: ${counts.present} present out of ${counts.registered} registered`,
+    );
+    const name = document.createElement("span");
+    name.className = "section-attendance-name";
+    name.textContent = label;
+    const count = document.createElement("strong");
+    count.className = "section-attendance-count";
+    count.textContent = `${counts.present} / ${counts.registered}`;
+    const caption = document.createElement("small");
+    caption.textContent = "Present / Registered";
+    card.append(name, count, caption);
+    sectionAttendanceSummary.appendChild(card);
+  });
+}
+
+async function enrichCurrentAttendanceRows(eventId, revision) {
+  const registrationsByUid = new Map(
+    currentRegisteredRows.map((row) => [String(row.uid), row]),
+  );
+  const rows = [...currentAttendanceRows];
+  const enrichedRows = await Promise.all(rows.map(async (row) => ({
+    ...row,
+    ...await resolveAttendanceCourseSection(
+      row.uid,
+      row,
+      registrationsByUid.get(String(row.uid)),
+    ),
+  })));
+  if (
+    String(currentEventId) !== String(eventId) ||
+    revision !== attendanceRowsRevision
+  ) return;
+  currentAttendanceRows = enrichedRows;
+  updateCourseSectionFilterOptions();
+  updateRosterDisplay();
+}
+
+async function loadCurrentRegisteredParticipants(eventId) {
+  try {
+    const registrationIndex = await loadManualRegistrationIndex(eventId);
+    if (String(currentEventId) !== String(eventId)) return;
+    const participants = [];
+    for (let index = 0; index < registrationIndex.attendees.length; index += 20) {
+      const batch = registrationIndex.attendees.slice(index, index + 20);
+      participants.push(...await Promise.all(batch.map(async (participant) => ({
+        ...participant,
+        ...await resolveAttendanceCourseSection(participant.uid, participant),
+      }))));
+    }
+    if (String(currentEventId) !== String(eventId)) return;
+    currentRegisteredRows = participants;
+    updateCourseSectionFilterOptions();
+    const revision = ++attendanceRowsRevision;
+    updateRosterDisplay();
+    void enrichCurrentAttendanceRows(eventId, revision);
+  } catch (error) {
+    console.warn("[Scan Attendance] Could not load registered participants for section totals:", {
+      eventId: String(eventId),
+      code: error?.code || "unknown",
+      message: error?.message || String(error),
+    });
+    if (String(currentEventId) !== String(eventId)) return;
+    currentRegisteredRows = [];
+    updateCourseSectionFilterOptions();
+    updateRosterDisplay();
+  }
+}
+
 // Tasks 7 & 8: Real-time Attendance Listener & Table
 function subscribeAttendance(eventId) {
   if (activeAttendanceRef) {
@@ -1605,8 +1823,13 @@ function subscribeAttendance(eventId) {
   }
 
   currentAttendanceRows = [];
+  currentRegisteredRows = [];
   currentAbsentRows = [];
+  attendanceRowsRevision += 1;
+  if (courseSectionFilter) courseSectionFilter.value = "all";
+  updateCourseSectionFilterOptions();
   updateRosterDisplay();
+  void loadCurrentRegisteredParticipants(eventId);
 
   const attendanceRowsBySource = new Map([
     ["firestore", []],
@@ -1630,7 +1853,10 @@ function subscribeAttendance(eventId) {
       .sort((a, b) => Number(b.scannedAt) - Number(a.scannedAt));
     currentAttendanceRows = checkedInRows;
 
+    const revision = ++attendanceRowsRevision;
+    updateCourseSectionFilterOptions();
     updateRosterDisplay();
+    void enrichCurrentAttendanceRows(eventId, revision);
     void refreshAbsentRows(eventId, checkedInRows).then(() => {
       if (String(currentEventId) === String(eventId)) updateRosterDisplay();
     });
@@ -1649,6 +1875,7 @@ function subscribeAttendance(eventId) {
       name: row.name || row.studentName || row.student?.name || "Student",
       studentNo: row.studentNo || row.studentNumber || row.student?.studentNo || (row.walkIn ? "" : uid),
       organization: row.organization || row.student?.organization || (row.walkIn ? "" : "PUP Biñan"),
+      ...mergeAttendanceCourseSection(row),
     };
   };
   const normalizeAttendanceRows = (data) =>
@@ -1751,15 +1978,29 @@ async function refreshAbsentRows(eventId, checkedInRows) {
 }
 
 function updateRosterDisplay() {
-  const countCheckedIn = currentAttendanceRows.length;
+  updateCourseSectionFilterOptions();
+  renderSectionAttendanceSummary();
+  const selectedSection = courseSectionFilter?.value || "all";
+  const visibleRows = selectedSection === "all"
+    ? currentAttendanceRows
+    : currentAttendanceRows.filter(
+      (row) => mergeAttendanceCourseSection(row).courseSection === selectedSection,
+    );
+  const countCheckedIn = visibleRows.length;
 
-  if (metaCount) metaCount.textContent = `${countCheckedIn} checked in`;
+  if (metaCount) {
+    metaCount.textContent = selectedSection === "all"
+      ? `${countCheckedIn} checked in`
+      : `${countCheckedIn} of ${currentAttendanceRows.length} checked in`;
+  }
   if (btnExportCsv) {
     btnExportCsv.disabled = !currentEventId;
   }
 
   if (rosterCountSubtitle) {
-    rosterCountSubtitle.textContent = `${countCheckedIn} student${countCheckedIn === 1 ? "" : "s"} checked in`;
+    rosterCountSubtitle.textContent = selectedSection === "all"
+      ? `${countCheckedIn} student${countCheckedIn === 1 ? "" : "s"} checked in`
+      : `${countCheckedIn} student${countCheckedIn === 1 ? "" : "s"} checked in for ${selectedSection}`;
   }
 
   if (!rosterTableBody) return;
@@ -1770,6 +2011,7 @@ function updateRosterDisplay() {
           <th scope="col">Time</th>
           <th scope="col">Student Name</th>
           <th scope="col">Student Number</th>
+          <th scope="col">Course &amp; Section</th>
           <th scope="col">Organization</th>
           <th scope="col">Type</th>
           <th scope="col">Scanned By</th>
@@ -1779,13 +2021,15 @@ function updateRosterDisplay() {
   if (countCheckedIn === 0) {
     rosterTableBody.innerHTML = `
         <tr class="empty-state-row">
-          <td colspan="6">
+          <td colspan="7">
             <div class="empty-table-placeholder">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" width="32" height="32" aria-hidden="true">
                 <circle cx="12" cy="12" r="10"/>
                 <path d="M12 8v4M12 16h.01"/>
               </svg>
-              <p>No check-ins recorded yet for this event.</p>
+              <p>${selectedSection === "all"
+                ? "No check-ins recorded yet for this event."
+                : `No check-ins recorded yet for ${escapeHtml(selectedSection)}.`}</p>
             </div>
           </td>
         </tr>
@@ -1793,7 +2037,7 @@ function updateRosterDisplay() {
     return;
   }
 
-  rosterTableBody.innerHTML = currentAttendanceRows
+  rosterTableBody.innerHTML = visibleRows
     .map((row) => {
       const date = new Date(row.scannedAt);
       const timeStr = !Number.isNaN(date.getTime())
@@ -1808,6 +2052,7 @@ function updateRosterDisplay() {
             <td><strong>${timeStr}</strong></td>
             <td>${escapeHtml(row.name)}</td>
             <td><code>${escapeHtml(row.studentNo || "—")}</code></td>
+            <td>${escapeHtml(mergeAttendanceCourseSection(row).courseSection)}</td>
             <td>${escapeHtml(row.organization || "—")}</td>
             <td>${typeBadge}</td>
             <td><small>${escapeHtml(row.scannedBy)}</small></td>
@@ -1815,6 +2060,10 @@ function updateRosterDisplay() {
         `;
     })
     .join("");
+}
+
+if (courseSectionFilter) {
+  courseSectionFilter.addEventListener("change", updateRosterDisplay);
 }
 
 function escapeHtml(str) {
@@ -2022,7 +2271,11 @@ if (btnConfirmCompleteModal) {
       currentEvents = currentEvents.filter((item) => String(item.id) !== eventId);
       currentEventId = null;
       currentAttendanceRows = [];
+      currentRegisteredRows = [];
       currentAbsentRows = [];
+      attendanceRowsRevision += 1;
+      if (courseSectionFilter) courseSectionFilter.value = "all";
+      updateCourseSectionFilterOptions();
       clearManualSearch(true);
       dismissBanner();
       updateRosterDisplay();
@@ -2076,7 +2329,7 @@ async function exportAttendanceForEvent(event) {
     return false;
   }
   if (!downloaded) return false;
-  if (!eventIsReadOnly(event)) {
+  if (!eventIsReadOnly(event) || courseSectionFilter?.value !== "all") {
     showScanStatusToast("Attendance CSV downloaded.", "success");
     return true;
   }
@@ -2115,16 +2368,35 @@ async function exportAttendanceForEvent(event) {
 }
 
 function downloadAttendanceCsv(event) {
-  const rows = Array.isArray(currentAttendanceRows) ? currentAttendanceRows : [];
+  const allRows = Array.isArray(currentAttendanceRows) ? currentAttendanceRows : [];
+  const selectedSection = courseSectionFilter?.value || "all";
+  const rows = selectedSection === "all"
+    ? allRows
+    : allRows.filter(
+      (row) => mergeAttendanceCourseSection(row).courseSection === selectedSection,
+    );
   if (rows.length === 0) {
-    showScanStatusToast("No attendance records to export yet.", "warning");
+    showScanStatusToast(
+      selectedSection === "all"
+        ? "No attendance records to export yet."
+        : `No attendance records to export for ${selectedSection}.`,
+      "warning",
+    );
     return false;
   }
 
   const eventTitle = String(event?.name || event?.title || "Event");
   const dateStamp = new Date().toISOString().slice(0, 10);
   const safeName = eventTitle.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 30);
-  const headers = ["Time", "Student Name", "Student Number", "Organization", "Type", "Scanned By"];
+  const headers = [
+    "Time",
+    "Student Name",
+    "Student Number",
+    "Course & Section",
+    "Organization",
+    "Type",
+    "Scanned By",
+  ];
   const csvLines = [headers.join(",")];
   rows.forEach((row) => {
     const date = new Date(row.scannedAt);
@@ -2134,6 +2406,7 @@ function downloadAttendanceCsv(event) {
       `"${time}"`,
       `"${(row.name || "").replace(/"/g, '""')}"`,
       `"${(row.studentNo || "").replace(/"/g, '""')}"`,
+      `"${mergeAttendanceCourseSection(row).courseSection.replace(/"/g, '""')}"`,
       `"${(row.organization || "").replace(/"/g, '""')}"`,
       `"${type}"`,
       `"${(row.scannedBy || "").replace(/"/g, '""')}"`,
@@ -2606,6 +2879,7 @@ async function handleLocalAttendanceProcessing(eventId, token, allowWalkIn, regi
       ),
       organization: registeredStudent.organization || registeredStudent.course ||
         (registeredStudent.walkIn ? "" : "PUP Biñan"),
+      ...mergeAttendanceCourseSection(registeredStudent),
     };
   } else if (qrPayload) {
     uid = String(qrPayload.uid);
@@ -2626,6 +2900,7 @@ async function handleLocalAttendanceProcessing(eventId, token, allowWalkIn, regi
         "Student",
       studentNo: formatStudentNo(registration.studentNo || registration.studentNumber || uid),
       organization: registration.organization || "PUP Biñan",
+      ...mergeAttendanceCourseSection(registration),
     };
   } else {
     let studentDocument = null;
@@ -2677,8 +2952,14 @@ async function handleLocalAttendanceProcessing(eventId, token, allowWalkIn, regi
         studentProfile.courseOrganization ||
         studentProfile.department ||
         "PUP Biñan",
+      ...mergeAttendanceCourseSection(studentProfile),
     };
   }
+
+  studentData = {
+    ...studentData,
+    ...await resolveAttendanceCourseSection(uid, studentData, registeredStudent),
+  };
 
   const knownAttendance = currentAttendanceRows.find((r) =>
     String(r.uid || "") === uid || stripStudentNo(r.studentNo) === stripStudentNo(normalizedStudentNo)
@@ -2810,6 +3091,9 @@ async function handleLocalAttendanceProcessing(eventId, token, allowWalkIn, regi
     name: studentData.name,
     studentNo: studentData.studentNo,
     organization: studentData.organization,
+    course: studentData.course,
+    section: studentData.section,
+    courseSection: studentData.courseSection,
   };
 
   const attendanceWrite = await writeEventAttendance({
@@ -2842,7 +3126,10 @@ async function handleLocalAttendanceProcessing(eventId, token, allowWalkIn, regi
     { uid, ...attendanceRow },
     ...currentAttendanceRows.filter((row) => row.uid !== uid),
   ];
+  const revision = ++attendanceRowsRevision;
+  updateCourseSectionFilterOptions();
   updateRosterDisplay();
+  void enrichCurrentAttendanceRows(eventId, revision);
   try {
     localStorage.setItem(`recovibe_attendance_${eventId}`, JSON.stringify(currentAttendanceRows));
   } catch {}

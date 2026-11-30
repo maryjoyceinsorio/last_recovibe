@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   buildManualAttendeeIndex,
   normalizeManualWalkInEntry,
+  normalizeManualCourseSection,
   searchManualAttendees,
 } from "./scanAttendanceManualLookup.js";
 
@@ -82,5 +83,44 @@ test("manual attendee index reads student profile aliases and checked-in state",
       studentNo: "2023-00123-BN-0",
       checkedIn: true,
     }],
+  );
+});
+
+test("manual attendee index keeps course and section on participant rows", () => {
+  const [attendee] = buildManualAttendeeIndex(
+    [],
+    {
+      "student-a": {
+        courseSection: "BSIT 1-1",
+        registered: true,
+      },
+    },
+  );
+  assert.deepEqual(
+    {
+      course: attendee.course,
+      section: attendee.section,
+      courseSection: attendee.courseSection,
+    },
+    { course: "BSIT", section: "1-1", courseSection: "BSIT 1-1" },
+  );
+});
+
+test("course and section normalize from separate fields or a combined value", () => {
+  assert.deepEqual(
+    normalizeManualCourseSection({ courseSection: "BSIT 1-1" }),
+    { course: "BSIT", section: "1-1", courseSection: "BSIT 1-1" },
+  );
+  assert.deepEqual(
+    normalizeManualCourseSection({ course: "IBITS 1-2" }),
+    { course: "IBITS", section: "1-2", courseSection: "IBITS 1-2" },
+  );
+  assert.deepEqual(
+    normalizeManualCourseSection({ course: "IBITS", section: "1 – 2" }),
+    { course: "IBITS", section: "1-2", courseSection: "IBITS 1-2" },
+  );
+  assert.deepEqual(
+    normalizeManualCourseSection({}),
+    { course: "Unspecified", section: "Unspecified", courseSection: "Unspecified" },
   );
 });

@@ -496,6 +496,22 @@
             </button>
           </div>
 
+          <div class="roster-section-tools">
+            <label class="roster-course-section-filter" for="courseSectionFilter">
+              <span>Course &amp; Section</span>
+              <select id="courseSectionFilter" aria-label="Filter by course and section">
+                <option value="all" selected>All Sections</option>
+              </select>
+            </label>
+            <div
+              class="section-attendance-summary"
+              id="sectionAttendanceSummary"
+              role="group"
+              aria-label="Attendance by course and section"
+              aria-live="polite"
+            ></div>
+          </div>
+
           <div class="table-card">
             <div class="table-responsive">
               <table class="roster-table" id="rosterTable">
@@ -504,6 +520,7 @@
                     <th scope="col">Time</th>
                     <th scope="col">Student Name</th>
                     <th scope="col">Student Number</th>
+                    <th scope="col">Course &amp; Section</th>
                     <th scope="col">Organization</th>
                     <th scope="col">Type</th>
                     <th scope="col">Scanned By</th>
@@ -511,7 +528,7 @@
                 </thead>
                 <tbody id="rosterTableBody">
                   <tr class="empty-state-row">
-                    <td colspan="6">
+                    <td colspan="7">
                       <div class="empty-table-placeholder">
                         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" width="32" height="32" aria-hidden="true">
                           <circle cx="12" cy="12" r="10"/>
