@@ -47,7 +47,7 @@ import { getCurrentStageKey, getStages } from "../eventWorkflow.js";
   }
   const dashboardTableState = {
     query: "",
-    status: "",
+    status: "pending_approval",
     organization: "",
     sort: "asc",
     shown: 10,
@@ -484,8 +484,57 @@ import { getCurrentStageKey, getStages } from "../eventWorkflow.js";
   }
   function render() {
     try {
-      root.innerHTML =
-        `<div class="dashboard-greeting"><div><p class="dashboard-greeting-title">${esc(greeting())}</p><p class="dashboard-greeting-date">${esc(localDateLabel())}</p></div></div><section class="academic-calendar-alerts" id="academicCalendarAlerts" aria-label="Official dates" hidden></section><div class="admin-metrics"></div><section class="admin-section"><div class="admin-section-heading"><div><h2>Event Submissions</h2><p class="admin-section-description"><strong>Source</strong> is the publishing channel, <strong>Category</strong> is the event topic, and <strong>EO (Event Organizer)</strong> is the responsible person or group. Organizer roles are shown beneath the EO.</p></div><a href="AdminApproval.html">Open Review Queue</a></div><div class="dashboard-table-controls"><label>Search by event name<input type="search" id="dashboardEventSearch" placeholder="Search event name..." value="${esc(dashboardTableState.query)}"></label><label>Status<select id="dashboardStatusFilter"><option value="">All statuses</option></select></label><label for="dashboardOrganizationFilter">Organization<select id="dashboardOrganizationFilter"><option value="">All organizations</option></select></label><label>Sort by schedule<select id="dashboardScheduleSort"><option value="asc">Earliest first</option><option value="desc">Latest first</option></select></label><button type="button" class="admin-link-button" id="resetDashboardFilters">Reset</button></div><div class="admin-table-wrap"><table class="admin-table"><thead><tr><th scope="col">Event</th><th scope="col">Source</th><th scope="col">Category</th><th scope="col">Event Organizer (EO)</th><th scope="col">Schedule</th><th scope="col">Venue</th><th scope="col">Status</th><th scope="col">Actions</th></tr></thead><tbody id="eventRows"></tbody></table></div><div id="eventsEmpty" class="admin-empty" hidden>No event submissions yet.</div><div class="dashboard-show-more-wrap"><button type="button" class="admin-row-action" id="showMoreEvents" hidden>Show more</button></div></section>`;
+      root.innerHTML = `
+        <div class="dashboard-greeting">
+          <div>
+            <p class="dashboard-greeting-title">${esc(greeting())}</p>
+            <p class="dashboard-greeting-date">${esc(localDateLabel())}</p>
+          </div>
+        </div>
+        <section class="academic-calendar-alerts" id="academicCalendarAlerts" aria-label="PUP Sta. Mesa Advisories" hidden></section>
+        <div class="admin-metrics"></div>
+        <section class="admin-section">
+          <div class="admin-section-heading">
+            <h2>Event Submissions</h2>
+            <a href="AdminApproval.html">Open Review Queue</a>
+          </div>
+          <div class="dashboard-table-controls">
+            <label>Search by event name
+              <input type="search" id="dashboardEventSearch" placeholder="Search event name..." value="${esc(dashboardTableState.query)}">
+            </label>
+            <label>Status
+              <select id="dashboardStatusFilter"></select>
+            </label>
+            <label for="dashboardOrganizationFilter">Organization
+              <select id="dashboardOrganizationFilter"></select>
+            </label>
+            <label>Sort Order
+              <select id="dashboardScheduleSort">
+                <option value="asc">Earliest First</option>
+                <option value="desc">Latest First</option>
+              </select>
+            </label>
+            <button type="button" class="admin-link-button" id="resetDashboardFilters">Reset</button>
+          </div>
+          <div class="admin-table-wrap">
+            <table class="admin-table">
+              <thead>
+                <tr>
+                  <th scope="col">Event</th>
+                  <th scope="col">Event Organizer (EO)</th>
+                  <th scope="col">Schedule</th>
+                  <th scope="col">Venue</th>
+                  <th scope="col">Status</th>
+                </tr>
+              </thead>
+              <tbody id="eventRows"></tbody>
+            </table>
+          </div>
+          <div id="eventsEmpty" class="admin-empty" hidden>No event submissions yet.</div>
+          <div class="dashboard-show-more-wrap">
+            <button type="button" class="admin-row-action" id="showMoreEvents" hidden>Show more</button>
+          </div>
+        </section>`;
       const events = records();
       waitingOnYouCount = events.filter(isActionRequiredForCurrentAdmin).length;
       const all = openItems(events);
@@ -519,16 +568,21 @@ import { getCurrentStageKey, getStages } from "../eventWorkflow.js";
         )
         .join("");
       const statusFilter = root.querySelector("#dashboardStatusFilter");
-      const statuses = [...new Set(events.map((event) => statusOf(event)).filter(Boolean))].sort();
-      statusFilter.innerHTML += statuses.map((status) =>
-        `<option value="${esc(status)}">${esc(statusLabel(status))}</option>`,
-      ).join("");
+      const statuses = [...new Set([
+        "pending_approval",
+        ...events.map((event) => statusOf(event)).filter(Boolean),
+      ])].sort();
+      statusFilter.innerHTML =
+        '<option value="">All Statuses</option>' +
+        statuses.map((status) =>
+          `<option value="${esc(status)}">${esc(status === "pending_approval" ? "Pending Approval" : statusLabel(status))}</option>`,
+        ).join("");
       statusFilter.value = dashboardTableState.status;
       const organizationFilter = root.querySelector("#dashboardOrganizationFilter");
       const organizations = new Map();
       events.forEach((event) => {
         const organization = dashboardOrganizationValue(event);
-        if (organization && organization.toLowerCase() !== "campus student council") {
+        if (organization) {
           const key = organization.toLocaleLowerCase();
           if (!organizations.has(key)) organizations.set(key, organization);
         }
@@ -540,7 +594,7 @@ import { getCurrentStageKey, getStages } from "../eventWorkflow.js";
         dashboardTableState.organization = "";
       }
       organizationFilter.innerHTML =
-        '<option value="">All organizations</option>' +
+        '<option value="">All Org</option>' +
         organizationOptions.map(([key, label]) =>
           `<option value="${esc(key)}">${esc(label)}</option>`,
         ).join("");
@@ -568,19 +622,33 @@ import { getCurrentStageKey, getStages } from "../eventWorkflow.js";
       });
       root.querySelector("#resetDashboardFilters").addEventListener("click", () => {
         dashboardTableState.query = "";
-        dashboardTableState.status = "";
+        dashboardTableState.status = "pending_approval";
         dashboardTableState.organization = "";
         dashboardTableState.sort = "asc";
         dashboardTableState.shown = 10;
         root.querySelector("#dashboardEventSearch").value = "";
-        statusFilter.value = "";
+        statusFilter.value = "pending_approval";
         organizationFilter.value = "";
         root.querySelector("#dashboardScheduleSort").value = "asc";
-        updateDashboardRows(events);
+        statusFilter.dispatchEvent(new Event("change", { bubbles: true }));
       });
       root.querySelector("#showMoreEvents").addEventListener("click", () => {
         dashboardTableState.shown += 10;
         updateDashboardRows(events);
+      });
+      root.querySelector("#eventRows").addEventListener("click", (event) => {
+        const target = event.target instanceof Element ? event.target : null;
+        const row = target?.closest("tr[data-event-id]");
+        if (!row) return;
+        const selectedEvent = events.find(
+          (item) => String(item.eventId || item.id) === row.dataset.eventId,
+        );
+        if (!selectedEvent) return;
+        if (typeof window.RecovibeEventDetails?.open !== "function") {
+          console.error("The shared event details modal is unavailable.");
+          return;
+        }
+        window.RecovibeEventDetails.open(selectedEvent);
       });
       updateDashboardRows(events);
       renderAcademicCalendarAlerts();
@@ -663,35 +731,19 @@ import { getCurrentStageKey, getStages } from "../eventWorkflow.js";
       .find((value) => value && !roleLabels.test(value)) || "";
   }
   function eventRow(event) {
-    const categories = event.categories || event.category || "General";
-    const category = (Array.isArray(categories) ? categories : [categories])
-      .map((value) =>
-        typeof value === "object"
-          ? value.name || value.title || value.label || ""
-          : value,
-      )
-      .filter(Boolean);
-    const categoryLabels = category.length ? category : ["General"];
-    const categoryDisplay = `<span class="dashboard-category-pill" title="${esc(categoryLabels.join(", "))}">${esc(categoryLabels[0])}</span>${categoryLabels.length > 1 ? `<span class="dashboard-category-more" title="${esc(categoryLabels.slice(1).join(", "))}">+${categoryLabels.length - 1}</span>` : ""}`;
-    const source = normalizeSource(
-      event.source ||
-        event.eventSource ||
-        event.organizationType,
-      event._role,
-    );
+    const title = event.eventName || event.title || "Untitled event";
     const organizer = eventOrganizerName(event) || "—";
     const organizerRole =
       event.organizerRole ||
       event.eventOrganizerRole ||
       event.contactRole ||
       "";
-    const pending = isActionRequiredForCurrentAdmin(event);
     const eventId = event.eventId || event.id;
     const scheduleDate = formatDashboardDate(event.eventDate || event.dateISO || event.date);
     const [startTime, endTime] = dashboardTimes(event);
     const status = statusOf(event);
     const statusClass = status.replace(/[^a-z0-9]+/g, "-");
-    return `<tr><td data-label="Event"><span class="admin-item-title" title="${esc(event.eventName || event.title || "Untitled event")}">${esc(event.eventName || event.title || "Untitled event")}</span></td><td data-label="Source"><span title="${esc(source)}">${esc(source)}</span></td><td data-label="Category"><div class="dashboard-category-list">${categoryDisplay}</div></td><td data-label="Event Organizer (EO)"><span class="admin-item-title" title="${esc(organizer)}">${esc(organizer)}</span>${organizerRole ? `<small class="admin-organizer-role">EO role: ${esc(organizerRole)}</small>` : ""}</td><td data-label="Schedule">${esc(scheduleDate)}<small>${esc(startTime)} - ${esc(endTime)}</small></td><td data-label="Venue"><span title="${esc(event.venue || "—")}">${esc(event.venue || "—")}</span></td><td data-label="Status"><span class="event-status status-${esc(statusClass)}">${esc(statusLabel(status))}</span></td><td data-label="Actions">${pending ? `<a class="admin-row-action" href="AdminApproval.html?focus=${encodeURIComponent(eventId)}">Review</a>` : "—"}</td></tr>`;
+    return `<tr class="dashboard-event-row" data-event-id="${esc(eventId)}"><td data-label="Event"><button type="button" class="dashboard-event-details-button admin-item-title" aria-label="View details for ${esc(title)}" title="View event details">${esc(title)}</button></td><td data-label="Event Organizer (EO)"><span class="admin-item-title" title="${esc(organizer)}">${esc(organizer)}</span>${organizerRole ? `<small class="admin-organizer-role">EO role: ${esc(organizerRole)}</small>` : ""}</td><td data-label="Schedule">${esc(scheduleDate)}<small>${esc(startTime)} - ${esc(endTime)}</small></td><td data-label="Venue"><span title="${esc(event.venue || "—")}">${esc(event.venue || "—")}</span></td><td data-label="Status"><span class="event-status status-${esc(statusClass)}">${esc(statusLabel(status))}</span></td></tr>`;
   }
   function formatDashboardDate(value) {
     const dateValue = value?.toDate ? value.toDate() : value;
@@ -805,16 +857,6 @@ import { getCurrentStageKey, getStages } from "../eventWorkflow.js";
       event.isPublished === true ||
       event.published === true;
   }
-  function normalizeSource(value, role = "") {
-    const source = String(value || "").trim().toLowerCase();
-    if (!source && role === "Teacher") return "Teacher / Faculty";
-    if (/\bcsc\b/.test(source)) return "CSC";
-    if (/teacher|faculty/.test(source)) return "Teacher / Faculty";
-    if (/ibits|organiz|event.?organizer/.test(source)) return "Organizational";
-    if (/external|other/.test(source)) return "Others / External";
-    if (/pup|campus|cite|polytechnic/.test(source)) return "PUP Official";
-    return "Others / External";
-  }
   function age(value) {
     if (!value) return "Submitted date unavailable";
     const days = Math.max(
@@ -883,6 +925,39 @@ import { getCurrentStageKey, getStages } from "../eventWorkflow.js";
     );
   }
 
+  function academicCalendarDateLabel(value) {
+    const text = String(value || "").slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(text)) return "";
+    const date = new Date(`${text}T00:00:00+08:00`);
+    if (Number.isNaN(date.getTime())) return "";
+    return new Intl.DateTimeFormat("en-US", {
+      weekday: "short",
+      month: "short",
+      day: "numeric",
+      year: "numeric",
+      timeZone: "Asia/Manila",
+    }).format(date);
+  }
+  function academicCalendarAlertTitle(item) {
+    const startDate = academicCalendarDateLabel(item.startDate);
+    const endDate = academicCalendarDateLabel(item.endDate);
+    const dateRange = startDate && endDate && startDate !== endDate
+      ? `${startDate} – ${endDate}`
+      : startDate || endDate;
+    const daysUntil = Number(item.sortKey) - 1;
+    const timing = item.stage === "ongoing"
+      ? "Ongoing now"
+      : Number.isFinite(daysUntil) && daysUntil >= 0
+        ? daysUntil === 0
+          ? "Starts today"
+          : daysUntil === 1
+            ? "Starts tomorrow"
+            : `Starts in ${daysUntil} days`
+        : "";
+    return [item.title || "Official date", dateRange, timing]
+      .filter(Boolean)
+      .join(" · ");
+  }
   function renderAcademicCalendarAlerts() {
     const container = root.querySelector("#academicCalendarAlerts");
     if (!container) return;
@@ -893,8 +968,8 @@ import { getCurrentStageKey, getStages } from "../eventWorkflow.js";
       .slice(0, 3);
     container.hidden = alerts.length === 0;
     container.innerHTML = alerts.length
-      ? `<strong>Official dates</strong>${alerts.map((item) =>
-        `<article class="academic-calendar-alert" data-category="${esc(item.category || "other")}"><span>${esc(item.title || "Official date")}</span><small>${esc(item.message || "")}</small></article>`,
+      ? `<strong class="academic-calendar-alerts-title">PUP Sta. Mesa Advisories</strong>${alerts.map((item) =>
+        `<article class="academic-calendar-alert" data-category="${esc(item.category || "other")}"><strong>${esc(academicCalendarAlertTitle(item))}</strong></article>`,
       ).join("")}`
       : "";
   }

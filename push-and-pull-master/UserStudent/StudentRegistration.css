@@ -1,3 +1,8 @@
+html:root body,
+html:root body * {
+  font-family: "Inter", "Calibri", "Arial", sans-serif !important;
+}
+
 /* ============================================================
    Styles for register.html only.
    Duplicated from the login page's palette/type system so this
@@ -23,13 +28,13 @@
 body {
   margin: 0;
   min-height: 100vh;
-  font-family: "Inter", system-ui, sans-serif;
+  font-family: "Inter", "Calibri", "Arial", sans-serif;
   color: var(--ink);
   background: var(--navy);
 }
 h1,
 h2 {
-  font-family: "Source Serif 4", Georgia, serif;
+  font-family: "Inter", "Calibri", "Arial", sans-serif;
   font-weight: 600;
   margin: 0;
 }
@@ -362,7 +367,7 @@ button {
 }
 .banner strong {
   color: var(--gold-dim);
-  font-family: "Source Serif 4", serif;
+  font-family: "Inter", "Calibri", "Arial", sans-serif;
   letter-spacing: 1px;
 }
 .banner.show {
@@ -381,7 +386,7 @@ button {
   font-size: 18px;
   border: 1px solid var(--line);
   border-radius: 7px;
-  font-family: "Source Serif 4", serif;
+  font-family: "Inter", "Calibri", "Arial", sans-serif;
 }
 .code-inputs input:focus {
   border-color: var(--gold);

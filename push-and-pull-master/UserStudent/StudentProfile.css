@@ -18,8 +18,8 @@
   --text-dark: #2B1A1D;
   --text-muted: #6B5459;
   --border-card: #EADFD5;
-  --font-display: "Fraunces", Georgia, serif;
-  --font-body: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-display: "Inter", "Calibri", "Arial", sans-serif;
+  --font-body: "Inter", "Calibri", "Arial", sans-serif;
   --radius-card: 14px;
   --radius-btn: 10px;
   --btn-min-height: 44px;
@@ -110,7 +110,7 @@ a {
   z-index: 50;
   box-shadow: 2px 0 10px rgba(43, 26, 29, 0.05);
   overscroll-behavior: none;
-  font-family: "Inter", -apple-system, BlinkMacSystemFont, sans-serif;
+  font-family: "Inter", "Calibri", "Arial", sans-serif;
 }
 .sidebar.is-ready {
   transition: width 0.22s ease;
@@ -330,7 +330,7 @@ a {
   border-radius: 999px;
   background: linear-gradient(160deg, #d6ae4a, #c79a2b);
   color: #4f1420;
-  font-family: "Inter", -apple-system, BlinkMacSystemFont, sans-serif;
+  font-family: "Inter", "Calibri", "Arial", sans-serif;
   font-weight: 700;
   font-size: 13.5px;
   display: flex;

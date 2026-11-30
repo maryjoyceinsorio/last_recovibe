@@ -1,3 +1,9 @@
+/* Keep the font consistent while retaining page-specific size and weight styles. */
+body,
+body * {
+  font-family: "Inter", "Calibri", "Arial", sans-serif !important;
+}
+
 @media (max-width: 650px) {
   .admin-sidebar {
     display: grid;

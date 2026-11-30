@@ -1325,31 +1325,10 @@ loadCachedOrganizations();
     )];
   }
   function getSelectedTargetOrganizations() {
-    const organizations = state.partnerOrganizations.flatMap((organization) =>
-      typeof organization === "string"
-        ? [organization]
-        : [
-            organization?.organizationCode,
-            organization?.orgCode,
-            organization?.code,
-            organization?.organization,
-            organization?.name,
-          ],
-    );
-    const selectedAudienceOrganizations = [...document.querySelectorAll(".ce-target-organization:checked")]
+    return [...new Set([...document.querySelectorAll(".ce-target-organization:checked")]
       .map((input) => String(input.value || "").trim())
       .map(getCanonicalOrganizationCode)
-      .filter(Boolean);
-    const seen = new Set();
-    const partnerOrganizations = organizations
-      .map((organization) => String(organization || "").trim())
-      .filter((organization) => {
-        const key = organization.toLowerCase();
-        if (!key || !getOrganizationDepartment(organization) || seen.has(key)) return false;
-        seen.add(key);
-        return true;
-      });
-    return [...new Set([...selectedAudienceOrganizations, ...partnerOrganizations])];
+      .filter(Boolean))];
   }
   function syncPartnerTargetDepartments() {
     const associatedDepartments = getAssociatedOrganizationDepartments();
@@ -7137,19 +7116,13 @@ loadCachedOrganizations();
         targetAudienceSelect?.value === "Open to All" && participation !== "required";
     };
     const syncParticipationRequirementLock = () => {
-      const hasSpecificOrganizationYears =
-        targetAudienceSelect?.value === "Organization Members Only" &&
-        getSelectedTargetYearLevels().length > 0;
       const optionalOption = attendanceRequirementSelect?.querySelector(
         'option[value="optional"]',
       );
-      if (optionalOption) optionalOption.disabled = hasSpecificOrganizationYears;
-      if (hasSpecificOrganizationYears && attendanceRequirementSelect) {
-        attendanceRequirementSelect.value = "required";
-      }
+      if (optionalOption) optionalOption.disabled = false;
       state.attendanceRequirement =
         normalizeAttendanceRequirement(attendanceRequirementSelect?.value) || "optional";
-      return hasSpecificOrganizationYears;
+      return false;
     };
     if (attendanceRequirementSelect) {
       state.attendanceRequirement =
@@ -7228,6 +7201,64 @@ loadCachedOrganizations();
     const departmentInputs = [...document.querySelectorAll(".ce-target-department")];
     let previousDepartmentSelection = null;
     let lastAudience = "";
+    function syncTargetOrganizationsToPartners(organizations) {
+      let changed = false;
+      const currentPartners = Array.isArray(state.partnerOrganizations)
+        ? state.partnerOrganizations
+        : [];
+      const seen = new Set();
+      state.partnerOrganizations = currentPartners.filter((organization) => {
+        const code = getCanonicalOrganizationCode(organization);
+        if (!code) return true;
+        if (seen.has(code)) {
+          changed = true;
+          return false;
+        }
+        seen.add(code);
+        return true;
+      });
+
+      organizations.forEach((value) => {
+        const code = getCanonicalOrganizationCode(value);
+        if (!code) return;
+        const existingIndex = state.partnerOrganizations.findIndex(
+          (organization) => getCanonicalOrganizationCode(organization) === code,
+        );
+        const organizationInfo = getCanonicalPartnerOrganization(code) ||
+          [...configuredOrganizationRecords, ...partnerOrgsPool].find(
+            (organization) => getCanonicalOrganizationCode(organization) === code,
+          );
+        if (existingIndex >= 0) {
+          const existing = state.partnerOrganizations[existingIndex];
+          const role = typeof existing === "object" && existing?.role
+            ? existing.role
+            : "Co-Organizer";
+          if (typeof existing === "string" || !existing?.role) changed = true;
+          state.partnerOrganizations[existingIndex] = {
+            id: organizationInfo?.id || existing?.id || code.toLowerCase(),
+            name: organizationInfo?.name || existing?.name || code,
+            subtitle: organizationInfo?.subtitle || existing?.subtitle || "",
+            role,
+          };
+          return;
+        }
+        state.partnerOrganizations.push({
+          id: organizationInfo?.id || code.toLowerCase(),
+          name: organizationInfo?.name || code,
+          subtitle: organizationInfo?.subtitle || "",
+          role: "Co-Organizer",
+        });
+        changed = true;
+      });
+
+      if (!changed) return;
+      state.isCollaboration = true;
+      state.dirty = true;
+      if (isCollabCheckbox) isCollabCheckbox.checked = true;
+      if (partnerBody) partnerBody.style.display = "";
+      renderPartnerOrgList();
+    }
+
     function updateAudienceControls() {
       state.targetAudience = normalizeTargetAudience(targetAudienceSelect?.value);
       const needsAudienceDetails = state.targetAudience !== "Open to All" ||
@@ -7242,14 +7273,15 @@ loadCachedOrganizations();
         ensureTargetOrganizationOption(organizerOrganization);
       }
       const organizationInputs = [...document.querySelectorAll(".ce-target-organization")];
-      if (organizationMembersOnly && isOrganizerPage && organizerOrganization) {
+      if (organizationMembersOnly && isOrganizerPage) {
         if (lastAudience !== "Organization Members Only") {
           previousOrganizationOnlyTargetOrganizations = organizationInputs
             .filter((input) => input.checked)
             .map((input) => input.value);
         }
         organizationInputs.forEach((input) => {
-          input.checked = getCanonicalOrganizationCode(input.value) === organizerOrganization;
+          input.checked = Boolean(organizerOrganization) &&
+            getCanonicalOrganizationCode(input.value) === organizerOrganization;
           input.disabled = true;
         });
       } else {
@@ -7332,16 +7364,19 @@ loadCachedOrganizations();
         if (isCollabCheckbox) isCollabCheckbox.disabled = false;
       }
 
+      const organizations = organizationInputs
+        .filter((input) => input.checked)
+        .map((input) => getCanonicalOrganizationCode(input.value))
+        .filter(Boolean);
+      if (state.targetAudience === "Mixed Audience") {
+        syncTargetOrganizationsToPartners(organizations);
+      }
       syncPartnerTargetDepartments();
       const departments = departmentInputs
         .filter((input) => input.checked)
         .map((input) => input.value);
       const yearLevels = [...document.querySelectorAll(".ce-target-year:checked")]
         .map((input) => input.value);
-      const organizations = organizationInputs
-        .filter((input) => input.checked)
-        .map((input) => getCanonicalOrganizationCode(input.value))
-        .filter(Boolean);
       state.targetDepartments = needsAudienceDetails ? departments : [];
       state.targetOrganizations = needsAudienceDetails ? organizations : [];
       state.targetYearLevels = needsAudienceDetails ? yearLevels : [];
@@ -7380,6 +7415,14 @@ loadCachedOrganizations();
         updateAudienceControls();
       });
     }
+    partnerBody?.addEventListener("click", (event) => {
+      if (
+        state.targetAudience === "Mixed Audience" &&
+        event.target?.closest?.(".ce-partner-remove-btn")
+      ) {
+        setTimeout(updateAudienceControls, 0);
+      }
+    });
 
     document.querySelectorAll(".ce-target-department, .ce-target-year, #targetAllYears")
       .forEach((input) => {
@@ -7388,10 +7431,6 @@ loadCachedOrganizations();
             document.querySelectorAll(".ce-target-year").forEach((yearInput) => {
               yearInput.checked = false;
             });
-            if (attendanceRequirementSelect) {
-              attendanceRequirementSelect.value = "optional";
-              state.attendanceRequirement = "optional";
-            }
           } else if (input.classList.contains("ce-target-year") && input.checked) {
             const allYears = document.getElementById("targetAllYears");
             if (allYears) allYears.checked = false;
@@ -9033,7 +9072,20 @@ loadCachedOrganizations();
     } else if (shouldValidateStep(3) && targetAudienceVal !== "Open to All") {
       state.targetDepartments = getSelectedTargetDepartments();
       const selectedOrganizations = getSelectedTargetOrganizations();
-      if (state.targetDepartments.length === 0 && selectedOrganizations.length === 0) {
+      if (
+        targetAudienceVal === "Organization Members Only" &&
+        selectedOrganizations.length === 0
+      ) {
+        markError(
+          "targetDepartments",
+          "Your organization could not be verified as the target organization.",
+        );
+      } else if (
+        targetAudienceVal === "Mixed Audience" &&
+        selectedOrganizations.length === 0
+      ) {
+        markError("targetDepartments", "Select at least one target organization.");
+      } else if (state.targetDepartments.length === 0 && selectedOrganizations.length === 0) {
         markError(
           "targetDepartments",
           "Select at least one target organization or department.",
@@ -9058,10 +9110,6 @@ loadCachedOrganizations();
       }
     }
 
-    if (shouldValidateStep(3) && targetAudienceVal === "Organization Members Only" &&
-        getSelectedTargetYearLevels().length > 0) {
-      form.attendanceRequirement.value = "required";
-    }
     const attendanceRequirement = normalizeAttendanceRequirement(
       form.attendanceRequirement?.value,
     );

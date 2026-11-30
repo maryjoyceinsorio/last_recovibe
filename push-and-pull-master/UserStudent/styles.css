@@ -1,5 +1,10 @@
 @import url("Dashboard.css");
 
+html:root body,
+html:root body * {
+  font-family: "Inter", "Calibri", "Arial", sans-serif !important;
+}
+
 .calendar-page {
   width: 100%;
   max-width: none;

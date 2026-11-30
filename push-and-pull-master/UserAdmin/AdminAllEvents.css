@@ -474,37 +474,280 @@ body {
 .admin-filter-menu button[aria-selected="true"] {
   background: #f2eeee;
 }
-.admin-date-filter .admin-filter-menu {
-  min-width: 185px;
-}
-.admin-date-range {
-  display: grid;
-  gap: 7px;
-  padding: 9px;
-  border-top: 1px solid #eee;
-}
-.admin-date-range label {
-  display: grid;
-  gap: 3px;
-  color: var(--admin-muted);
-  font-size: 10px;
-}
-.admin-date-range input {
+.admin-date-filter-host,
+.admin-date-range-picker {
+  min-width: 0;
   width: 100%;
-  min-height: 32px;
-  padding: 5px 7px;
+}
+.admin-date-range-trigger {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  min-height: 38px;
+  padding: 7px 10px;
+  overflow: hidden;
   border: 1px solid #c8bfc0;
-  border-radius: 4px;
+  border-radius: 18px;
   background: #fff;
   color: var(--admin-ink);
-  font: 11px Poppins, sans-serif;
+  font-size: 10px;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
 }
-.admin-date-range > button {
-  border: 1px solid var(--admin-maroon);
-  border-radius: 4px;
+.admin-date-range-trigger::after {
+  width: 6px;
+  height: 6px;
+  flex: 0 0 6px;
+  border-right: 1px solid currentColor;
+  border-bottom: 1px solid currentColor;
+  content: "";
+  transform: rotate(45deg) translateY(-2px);
+}
+.admin-date-range-trigger:hover,
+.admin-date-range-trigger[aria-expanded="true"],
+.admin-date-range-trigger[aria-label]:not([aria-label="Date filter: All Dates"]) {
+  border-color: var(--admin-maroon);
+}
+.admin-date-range-trigger:focus-visible,
+.admin-date-range-panel :focus-visible {
+  outline: 2px solid rgba(107, 18, 32, 0.35);
+  outline-offset: 2px;
+}
+.admin-date-filter-host .date-range-native-select {
+  display: none !important;
+}
+.admin-date-range-panel {
+  position: fixed;
+  z-index: 3000;
+  display: grid;
+  grid-template-columns: 156px minmax(0, 1fr);
+  grid-template-areas:
+    "header header"
+    "quick months"
+    "quick fields"
+    "quick error"
+    "actions actions";
+  gap: 12px 16px;
+  box-sizing: border-box;
+  max-height: calc(100vh - 24px);
+  overflow: auto;
+  padding: 16px;
+  border: 1px solid var(--admin-line);
+  border-radius: 12px;
+  background: #fff;
+  box-shadow: 0 16px 40px rgba(27, 31, 42, 0.2);
+  color: var(--admin-ink);
+}
+.admin-date-range-panel[hidden] {
+  display: none !important;
+}
+.admin-date-range-panel header,
+.admin-date-range-panel footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.admin-date-range-panel header {
+  grid-area: header;
+}
+.admin-date-range-panel header h2 {
+  margin: 0;
+  font-size: 17px;
+}
+.admin-date-range-panel button {
+  min-height: 36px;
+  border: 1px solid var(--admin-line);
+  border-radius: 7px;
+  background: #fff;
+  color: var(--admin-ink);
+  font: inherit;
+  cursor: pointer;
+}
+.admin-date-range-panel .date-range-close {
+  width: 36px;
+  font-size: 20px;
+}
+.admin-date-range-panel .date-range-quick {
+  grid-area: quick;
+  display: flex;
+  flex-direction: column;
+  align-content: start;
+  gap: 5px;
+  margin: 0;
+  padding: 12px;
+  border-radius: 8px;
+  background: #f9f7f5;
+}
+.admin-date-range-panel .date-range-quick::before {
+  margin-bottom: 5px;
+  color: var(--admin-muted);
+  content: "QUICK RANGES";
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+}
+.admin-date-range-panel .date-range-quick-option {
+  width: 100%;
+  min-height: 36px;
+  padding: 7px 8px;
+  text-align: left;
+}
+.admin-date-range-panel .date-range-quick-option:hover,
+.admin-date-range-panel .date-range-quick-option.active {
+  border-color: var(--admin-maroon);
   background: var(--admin-maroon);
   color: #fff;
+  font-weight: 700;
+}
+.admin-date-range-panel .date-range-months {
+  grid-area: months;
+  display: grid;
+  grid-template-columns: 36px minmax(0, 1fr) minmax(0, 1fr) 36px;
+  align-items: start;
+  gap: 8px;
+}
+.admin-date-range-panel .date-range-month {
+  min-width: 0;
+}
+.admin-date-range-panel .date-range-month-title {
+  margin: 0 0 8px;
+  font-size: 14px;
+  text-align: center;
+}
+.admin-date-range-panel .date-range-month-nav {
+  width: 36px;
+  min-height: 36px;
+  font-size: 22px;
+}
+.admin-date-range-panel .date-range-weekdays,
+.admin-date-range-panel .date-range-days {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 2px;
+  text-align: center;
+}
+.admin-date-range-panel .date-range-weekdays {
+  margin-bottom: 4px;
+  color: var(--admin-muted);
+  font-size: 11px;
+  font-weight: 700;
+}
+.admin-date-range-panel .date-range-weekdays span {
+  min-height: 22px;
+  align-content: center;
+}
+.admin-date-range-panel .date-range-days button,
+.admin-date-range-panel .date-range-days .date-range-empty-day {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  min-height: 36px;
+  padding: 0;
+}
+.admin-date-range-panel .date-range-days button {
+  border-color: transparent;
+  background: transparent;
+}
+.admin-date-range-panel .date-range-days button:hover,
+.admin-date-range-panel .date-range-days button.is-today {
+  border-color: var(--admin-maroon);
+}
+.admin-date-range-panel .date-range-days button.in-range {
+  border-radius: 0;
+  background: #f7edf0;
+}
+.admin-date-range-panel .date-range-days button.selected {
+  border-color: var(--admin-maroon);
+  border-radius: 7px;
+  background: var(--admin-maroon);
+  color: #fff;
+}
+.admin-date-range-panel .date-range-fields {
+  grid-area: fields;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.admin-date-range-panel .date-range-fields label {
+  display: grid;
+  gap: 5px;
+  font-size: 12px;
   font-weight: 600;
+}
+.admin-date-range-panel .date-range-fields input {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  min-height: 40px;
+  padding: 7px;
+  border: 1px solid #bdb8b1;
+  border-radius: 7px;
+  color: var(--admin-ink);
+  font: inherit;
+}
+.admin-date-range-panel .date-range-error {
+  grid-area: error;
+  min-height: 18px;
+  margin: 0;
+  color: #a0192d;
+  font-size: 12px;
+}
+.admin-date-range-panel .date-range-error:empty {
+  min-height: 0;
+}
+.admin-date-range-panel .date-range-actions {
+  grid-area: actions;
+  justify-content: flex-end;
+  margin-top: 0;
+}
+.admin-date-range-panel .date-range-clear,
+.admin-date-range-panel .date-range-cancel {
+  padding: 0 12px;
+}
+.admin-date-range-panel .date-range-clear {
+  margin-right: auto;
+}
+.admin-date-range-panel .date-range-apply {
+  min-width: 76px;
+  padding: 0 18px;
+  border-color: var(--admin-maroon);
+  background: var(--admin-maroon);
+  color: #fff;
+  font-weight: 700;
+}
+.admin-date-range-panel .date-range-apply:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+@media (max-width: 700px) {
+  .admin-date-range-panel {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: "header" "quick" "months" "fields" "error" "actions";
+  }
+  .admin-date-range-panel .date-range-quick {
+    flex-direction: row;
+    overflow-x: auto;
+    padding: 6px;
+  }
+  .admin-date-range-panel .date-range-quick::before {
+    flex: 0 0 auto;
+    align-self: center;
+  }
+  .admin-date-range-panel .date-range-quick-option {
+    width: auto;
+    flex: 0 0 auto;
+  }
+  .admin-date-range-panel .date-range-months {
+    grid-template-columns: 36px minmax(0, 1fr) 36px;
+  }
+  .admin-date-range-panel .date-range-next-month {
+    display: none;
+  }
 }
 .admin-event-grid {
   display: grid;

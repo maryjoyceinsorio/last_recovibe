@@ -1684,6 +1684,333 @@ async function resolveAttendanceCourseSection(uid, ...sources) {
   }
 }
 
+const ATTENDANCE_AUDIENCE_MESSAGES = Object.freeze({
+  profile: "Student profile could not be verified. Attendance was not recorded.",
+  organization:
+    "You are not eligible to attend this event. This event is exclusive to selected organizations.",
+  yearLevel:
+    "You are not eligible to attend this event. Your year level is not included in the target audience.",
+  section:
+    "You are not eligible to attend this event. Your section is not included in the target audience.",
+});
+
+function normalizeAudienceKey(value) {
+  return String(value || "").trim().toLowerCase().replace(/[^a-z0-9]/g, "");
+}
+
+function flattenAudienceValues(value, seen = new Set()) {
+  if (typeof value === "string" || typeof value === "number") {
+    return String(value).split(/[,\n;]/).map((part) => part.trim()).filter(Boolean);
+  }
+  if (!value || typeof value !== "object" || seen.has(value)) return [];
+  seen.add(value);
+  if (Array.isArray(value) || value instanceof Set) {
+    return [...value].flatMap((entry) => flattenAudienceValues(entry, seen));
+  }
+  const keys = [
+    "organizationCode", "organizationId", "orgCode", "orgId", "code", "id",
+    "acronym", "name", "organization", "label", "value",
+  ];
+  const values = keys
+    .filter((key) => Object.prototype.hasOwnProperty.call(value, key))
+    .map((key) => value[key]);
+  return (values.length ? values : Object.values(value))
+    .flatMap((entry) => flattenAudienceValues(entry, seen));
+}
+
+function normalizeAudienceOrganization(value) {
+  const key = normalizeAudienceKey(value);
+  if (!key) return "";
+  if (
+    key.includes("piie") || key.includes("piee") || key.includes("industrialengineer") ||
+    key.includes("bsie")
+  ) return "piie";
+  if (
+    key.includes("ibits") || key.includes("informationtechnology") || key.includes("bsit")
+  ) return "ibits";
+  if (
+    key.includes("aces") || key.includes("computerengineering") || key.includes("bscpe")
+  ) return "aces";
+  if (key === "csc" || key.includes("centralstudentcouncil") || key.endsWith("csc")) {
+    return "csc";
+  }
+  if (key.includes("hrss") || key.includes("humanresource")) return "hrss";
+  if (
+    key.includes("sms") || key.includes("managementstudents") ||
+    key.includes("magaaralngsikolohiya")
+  ) return "sms";
+  if (key.includes("yes") || key.includes("youngeducator")) return "yes";
+  return key;
+}
+
+function normalizeAudienceYear(value) {
+  const text = String(value || "").trim().toLowerCase();
+  const namedYear = /\b(first|1st|one)\b/.test(text) ? "1"
+    : /\b(second|2nd|two)\b/.test(text) ? "2"
+      : /\b(third|3rd|three)\b/.test(text) ? "3"
+        : /\b(fourth|4th|four)\b/.test(text) ? "4"
+          : /\b(fifth|5th|five)\b/.test(text) ? "5"
+            : /\b(sixth|6th|six)\b/.test(text) ? "6"
+              : "";
+  if (namedYear) return namedYear;
+  return /(?:^|[^0-9])([1-9])(?:st|nd|rd|th)?(?=$|[^a-z0-9])/i.exec(text)?.[1] || "";
+}
+
+function normalizeAudienceSection(value) {
+  const match = /(?:^|[^0-9])(\d{1,2})\s*[-–]\s*(\d{1,2})(?=$|[^0-9])/
+    .exec(String(value || "").trim().toLowerCase());
+  return match ? `${Number(match[1])}-${Number(match[2])}` : "";
+}
+
+function hasNoAudienceRestriction(values) {
+  return values.length === 0 || values.every((value) =>
+    ["all", "alllevels", "allyearlevel", "allyearlevels", "allsections"]
+      .includes(normalizeAudienceKey(value)),
+  );
+}
+
+function getAudienceType(event) {
+  const value = normalizeAudienceKey(
+    event.targetAudience || event.target_audience ||
+      event.audienceType || event.audience_type || event.audience,
+  );
+  if (
+    !value || value === "all" || value.startsWith("opentoall") ||
+    value === "pupstudentsonly"
+  ) return "open";
+  if (value.includes("mixed")) return "mixed";
+  if (value.includes("organizationmembers")) return "organization";
+  return "unknown";
+}
+
+function getAudienceOrganizationTargets(event, audienceType) {
+  const targets = [
+    event.targetOrganizations,
+    event.target_organizations,
+    event.targetOrgs,
+    event.target_orgs,
+    event.targetOrg,
+    event.target_org,
+    event.targetOrganization,
+    event.target_organization,
+  ].flatMap((value) => flattenAudienceValues(value));
+  if (targets.length || audienceType !== "organization") return targets;
+  return flattenAudienceValues([
+    event.organizationCode,
+    event.organizationId,
+    event.orgCode,
+    event.orgId,
+    event.organizerOrganization,
+    event.organizerOrgCode,
+    event.organizerOrgId,
+  ]);
+}
+
+function getStudentOrganizationValues(profile) {
+  const membershipValues = [
+    profile.StudentOrgs,
+    profile.studentOrgs,
+    profile.organizations,
+    profile.organization,
+    profile.organizationCode,
+    profile.organizationId,
+    profile.organizationName,
+    profile.orgCode,
+    profile.orgId,
+    profile.orgName,
+    profile.courseOrganization,
+    profile.courseOrg,
+    profile.department,
+    profile.departmentCode,
+    profile.departments,
+    profile.program,
+    profile.course,
+  ].flatMap((value) => flattenAudienceValues(value));
+  return new Set(membershipValues.map(normalizeAudienceOrganization).filter(Boolean));
+}
+
+function getProfileRole(profile) {
+  return normalizeAudienceKey(profile.role || profile.userRole || profile.user_type);
+}
+
+async function loadVerifiedAttendanceStudentProfile(uid) {
+  const studentUid = String(uid || "").trim();
+  if (!studentUid || !db) {
+    throw new Error(ATTENDANCE_AUDIENCE_MESSAGES.profile);
+  }
+  const results = await Promise.allSettled(["users", "students"].map((collectionName) =>
+    getDocCached(
+      getDoc,
+      doc(db, collectionName, studentUid),
+      auth?.currentUser?.uid || "",
+    ),
+  ));
+  const userResult = results[0];
+  const legacyStudentResult = results[1];
+  const userSnapshot = userResult.status === "fulfilled" ? userResult.value : null;
+  const legacyStudentSnapshot =
+    legacyStudentResult.status === "fulfilled" ? legacyStudentResult.value : null;
+  const userProfile = userSnapshot?.exists() ? userSnapshot.data() || {} : null;
+  const legacyStudentProfile = legacyStudentSnapshot?.exists()
+    ? legacyStudentSnapshot.data() || {}
+    : null;
+
+  if (
+    !userSnapshot?.exists() &&
+    !legacyStudentSnapshot?.exists() &&
+    results.every((result) => result.status === "rejected")
+  ) {
+    console.error("[Scan Attendance] Could not verify the student profile:", {
+      studentUid,
+      codes: results.map((result) =>
+        result.status === "rejected" ? result.reason?.code || "unknown" : "",
+      ),
+    });
+    throw new Error(ATTENDANCE_AUDIENCE_MESSAGES.profile);
+  }
+
+  let profile = null;
+  let profileCollection = "";
+  const userRole = userProfile ? getProfileRole(userProfile) : "";
+  if (userRole) {
+    if (userRole !== "student") throw new Error(ATTENDANCE_AUDIENCE_MESSAGES.profile);
+    const legacyRole = legacyStudentProfile ? getProfileRole(legacyStudentProfile) : "";
+    if (legacyRole && legacyRole !== "student") {
+      throw new Error(ATTENDANCE_AUDIENCE_MESSAGES.profile);
+    }
+    profile = Object.assign({}, userProfile, legacyStudentProfile || {});
+    profileCollection = "users";
+  } else if (legacyStudentProfile) {
+    const legacyRole = getProfileRole(legacyStudentProfile);
+    if (legacyRole && legacyRole !== "student") {
+      throw new Error(ATTENDANCE_AUDIENCE_MESSAGES.profile);
+    }
+    profile = Object.assign({}, userProfile || {}, legacyStudentProfile);
+    profileCollection = "students";
+  }
+
+  if (
+    !profile ||
+    (profile.uid && String(profile.uid) !== studentUid) ||
+    profile.isActive === false ||
+    profile.disabled === true ||
+    profile.deleted === true ||
+    ["inactive", "disabled", "suspended", "blocked", "deleted", "rejected"]
+      .includes(normalizeAudienceKey(profile.accountStatus || profile.status || profile.userStatus))
+  ) {
+    throw new Error(ATTENDANCE_AUDIENCE_MESSAGES.profile);
+  }
+  return { profile: { ...profile, uid: profile.uid || studentUid }, profileCollection };
+}
+
+function evaluateAttendanceAudience(event, profile, profileCollection) {
+  try {
+    if (!event || !profile || profileCollection === "") {
+      return { eligible: false, reason: "profile", message: ATTENDANCE_AUDIENCE_MESSAGES.profile };
+    }
+    const audienceType = getAudienceType(event);
+    if (audienceType === "open") return { eligible: true, reason: "", message: "" };
+    if (audienceType === "unknown") {
+      return { eligible: false, reason: "profile", message: ATTENDANCE_AUDIENCE_MESSAGES.profile };
+    }
+
+    const organizationTargets = new Set(
+      getAudienceOrganizationTargets(event, audienceType)
+        .map(normalizeAudienceOrganization)
+        .filter(Boolean),
+    );
+    if (!organizationTargets.size) {
+      return {
+        eligible: false,
+        reason: "organization",
+        message: ATTENDANCE_AUDIENCE_MESSAGES.organization,
+      };
+    }
+    const studentOrganizations = getStudentOrganizationValues(profile);
+    if (!studentOrganizations.size) {
+      return { eligible: false, reason: "profile", message: ATTENDANCE_AUDIENCE_MESSAGES.profile };
+    }
+    if (![...organizationTargets].some((target) => studentOrganizations.has(target))) {
+      return {
+        eligible: false,
+        reason: "organization",
+        message: ATTENDANCE_AUDIENCE_MESSAGES.organization,
+      };
+    }
+
+    let targetYears = flattenAudienceValues(event.targetYearLevels);
+    if (!targetYears.length) {
+      targetYears = flattenAudienceValues(event.target_year_levels);
+    }
+    if (!targetYears.length) {
+      const legacyTargetYear = event.targetYear || event.target_year;
+      targetYears = normalizeAudienceKey(legacyTargetYear) === "alllevels"
+        ? []
+        : flattenAudienceValues(legacyTargetYear);
+    }
+    if (!hasNoAudienceRestriction(targetYears)) {
+      const allowedYears = new Set(targetYears.map(normalizeAudienceYear).filter(Boolean));
+      const studentYears = new Set([
+        profile.yearLevel,
+        profile.year_level,
+        profile.year,
+        profile.yearSection,
+        profile.year_section,
+        profile.yearAndSection,
+      ].flatMap((value) => flattenAudienceValues(value))
+        .map(normalizeAudienceYear)
+        .filter(Boolean));
+      if (!studentYears.size) {
+        return { eligible: false, reason: "profile", message: ATTENDANCE_AUDIENCE_MESSAGES.profile };
+      }
+      if (!allowedYears.size || ![...allowedYears].some((year) => studentYears.has(year))) {
+        return {
+          eligible: false,
+          reason: "yearLevel",
+          message: ATTENDANCE_AUDIENCE_MESSAGES.yearLevel,
+        };
+      }
+    }
+
+    let targetSections = flattenAudienceValues(event.targetSections);
+    if (!targetSections.length) {
+      targetSections = flattenAudienceValues(event.target_sections);
+    }
+    if (!hasNoAudienceRestriction(targetSections)) {
+      const allowedSections = new Set(targetSections.map(normalizeAudienceSection).filter(Boolean));
+      const studentSections = new Set([
+        profile.section,
+        profile.sectionName,
+        profile.sectionId,
+        profile.yearSection,
+        profile.year_section,
+        profile.yearAndSection,
+        profile.courseSection,
+        profile.course_section,
+      ].flatMap((value) => flattenAudienceValues(value))
+        .map(normalizeAudienceSection)
+        .filter(Boolean));
+      if (!studentSections.size) {
+        return { eligible: false, reason: "profile", message: ATTENDANCE_AUDIENCE_MESSAGES.profile };
+      }
+      if (!allowedSections.size || ![...allowedSections].some((section) => studentSections.has(section))) {
+        return {
+          eligible: false,
+          reason: "section",
+          message: ATTENDANCE_AUDIENCE_MESSAGES.section,
+        };
+      }
+    }
+    return { eligible: true, reason: "", message: "" };
+  } catch (error) {
+    console.error("[Scan Attendance] Audience eligibility could not be verified:", {
+      code: error?.code || "unknown",
+      message: error?.message || String(error),
+    });
+    return { eligible: false, reason: "profile", message: ATTENDANCE_AUDIENCE_MESSAGES.profile };
+  }
+}
+
 function updateCourseSectionFilterOptions() {
   if (!courseSectionFilter) return;
   const selectedValue = courseSectionFilter.value || "all";
@@ -2835,6 +3162,14 @@ async function handleLocalAttendanceProcessing(eventId, token, allowWalkIn, regi
     throw new Error(message);
   }
 
+  const latestAudienceEvent = await refreshSelectedEventForAttendance(eventId);
+  if (!latestAudienceEvent) {
+    throw new Error(
+      attendanceVerificationError ||
+      "This event is no longer available for attendance scanning.",
+    );
+  }
+
   const rawToken = String(token || "").trim();
   const qrPayload = parseAttendanceQrPayload(rawToken, eventId);
   const normalizedStudentNo = formatStudentNo(qrPayload ? "" : rawToken);
@@ -2900,13 +3235,42 @@ async function handleLocalAttendanceProcessing(eventId, token, allowWalkIn, regi
           auth?.currentUser?.uid,
         );
       }
+      if (studentSnapshot.empty) {
+        studentSnapshot = await getDocsCached(
+          getDocs,
+          query(
+            collection(db, "students"),
+            where("studentNumber", "==", normalizedStudentNo),
+          ),
+          `scan-legacy-student-number:${normalizedStudentNo}`,
+          auth?.currentUser?.uid,
+        );
+      }
+      if (studentSnapshot.empty) {
+        studentSnapshot = await getDocsCached(
+          getDocs,
+          query(
+            collection(db, "students"),
+            where("studentId", "==", normalizedStudentNo),
+          ),
+          `scan-legacy-student-id:${normalizedStudentNo}`,
+          auth?.currentUser?.uid,
+        );
+      }
       studentDocument = studentSnapshot.docs[0] || null;
     } else {
-      const studentSnapshot = await getDocCached(
+      let studentSnapshot = await getDocCached(
         getDoc,
         doc(db, "users", rawToken),
         auth?.currentUser?.uid,
       );
+      if (!studentSnapshot.exists()) {
+        studentSnapshot = await getDocCached(
+          getDoc,
+          doc(db, "students", rawToken),
+          auth?.currentUser?.uid,
+        );
+      }
       studentDocument = studentSnapshot.exists() ? studentSnapshot : null;
     }
 
@@ -2930,6 +3294,40 @@ async function handleLocalAttendanceProcessing(eventId, token, allowWalkIn, regi
       ...mergeAttendanceCourseSection(studentProfile),
     };
   }
+
+  const { profile: verifiedProfile, profileCollection } =
+    await loadVerifiedAttendanceStudentProfile(uid);
+  const eligibility = evaluateAttendanceAudience(
+    latestAudienceEvent,
+    verifiedProfile,
+    profileCollection,
+  );
+  if (!eligibility.eligible) throw new Error(eligibility.message);
+
+  const profileName = verifiedProfile.fullName ||
+    `${verifiedProfile.firstName || ""} ${verifiedProfile.lastName || ""}`.trim() ||
+    verifiedProfile.name;
+  const profileOrganization = flattenAudienceValues([
+    verifiedProfile.organization,
+    verifiedProfile.organizationName,
+    verifiedProfile.organizationCode,
+    verifiedProfile.orgName,
+    verifiedProfile.orgCode,
+    verifiedProfile.courseOrganization,
+    verifiedProfile.courseOrg,
+    verifiedProfile.StudentOrgs,
+    verifiedProfile.studentOrgs,
+  ])[0];
+  studentData = {
+    ...studentData,
+    name: profileName || studentData.name,
+    studentNo: formatStudentNo(
+      verifiedProfile.studentNumber || verifiedProfile.studentId ||
+        verifiedProfile.studentNo || studentData.studentNo,
+    ),
+    organization: profileOrganization || studentData.organization,
+    ...mergeAttendanceCourseSection(studentData, verifiedProfile),
+  };
 
   studentData = {
     ...studentData,
@@ -3055,6 +3453,12 @@ async function handleLocalAttendanceProcessing(eventId, token, allowWalkIn, regi
       "This event is no longer open for attendance scanning.",
     );
   }
+  const latestEligibility = evaluateAttendanceAudience(
+    latestSelectedEvent,
+    verifiedProfile,
+    profileCollection,
+  );
+  if (!latestEligibility.eligible) throw new Error(latestEligibility.message);
   const now = Date.now();
   const scannedBy = organizerDisplayName || auth?.currentUser?.displayName || auth?.currentUser?.email || "Event Organizer";
 
@@ -3133,7 +3537,9 @@ function handleAttendanceResult(result, originalToken) {
       title: isWalkIn ? "Checked in (Walk-in)" : "Checked in",
       name: sName,
       meta: metaText,
-      note: "Attendance recorded successfully.",
+      note: isWalkIn
+        ? "You are eligible to attend. Proceeding with walk-in attendance."
+        : "Attendance successfully recorded.",
     });
   } else if (result.status === "already") {
     const earlierDate = result.scannedAt ? new Date(result.scannedAt) : null;

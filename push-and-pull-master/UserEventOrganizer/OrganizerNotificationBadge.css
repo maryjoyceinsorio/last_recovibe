@@ -1,3 +1,14 @@
+/* Keep EO typography consistent while preserving page-specific sizes and weights. */
+html:root body,
+html:root body * {
+  font-family: "Inter", "Calibri", "Arial", sans-serif !important;
+}
+
+.ce-card-confirm-actions button,
+.ce-card-confirm .ce-confirm-actions button {
+  font-family: "Inter", "Calibri", "Arial", sans-serif !important;
+}
+
 .nav-badge {
   display: inline-flex;
   align-items: center;

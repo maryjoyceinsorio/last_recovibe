@@ -1,3 +1,9 @@
+/* Keep Student typography consistent without changing page-specific hierarchy. */
+html:root body,
+html:root body * {
+  font-family: "Inter", "Calibri", "Arial", sans-serif !important;
+}
+
 @media (max-width: 420px) {
   .app-container .sidebar,
   .app .sidebar {

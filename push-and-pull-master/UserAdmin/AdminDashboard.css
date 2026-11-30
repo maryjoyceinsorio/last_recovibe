@@ -10,7 +10,10 @@
 }
 .academic-calendar-alerts[hidden] { display: none; }
 .academic-calendar-alert { display: grid; gap: 3px; padding: 8px 10px; border-left: 3px solid #475569; border-radius: 5px; background: #edf1f5; }
-.academic-calendar-alert small { color: #5b5560; }
+.academic-calendar-alert > strong {
+  font-weight: 700;
+  line-height: 1.4;
+}
 .academic-calendar-alert[data-category="holiday"] { border-color: #d97706; background: #fef3e2; }
 .academic-calendar-alert[data-category="exam"] { border-color: #b91c1c; background: #fdecec; }
 .academic-calendar-alert[data-category="enrollment"] { border-color: #2563eb; background: #e8f0fe; }
@@ -49,7 +52,7 @@ body {
   margin: 0;
   background: var(--admin-bg);
   color: var(--admin-ink);
-  font-family: "Poppins", sans-serif;
+  font-family: "Inter", "Calibri", "Arial", sans-serif;
 }
 .admin-app {
   display: flex;
@@ -71,7 +74,7 @@ body {
   box-sizing: border-box;
   background: linear-gradient(180deg, #7a1f2e, #4f1420);
   color: #f4e9e8;
-  font-family: Inter, sans-serif;
+  font-family: "Inter", "Calibri", "Arial", sans-serif;
 }
 .admin-brand {
   display: flex;
@@ -90,9 +93,7 @@ body {
   border-radius: 8px;
   background: var(--admin-gold);
   color: #4f1420;
-  font:
-    700 16px Fraunces,
-    serif;
+  font: 700 16px "Inter", "Calibri", "Arial", sans-serif;
 }
 .admin-brand > span:last-child {
   display: grid;
@@ -100,13 +101,12 @@ body {
 }
 .admin-brand strong {
   font:
-    700 14px/1.1 Fraunces,
-    serif;
+    700 14px/1.1 "Inter", "Calibri", "Arial", sans-serif;
   letter-spacing: 1px;
 }
 .admin-brand small {
   color: #d9b9bf;
-  font-size: 10px;
+  font-size: 11px;
 }
 .admin-sidebar nav {
   display: flex;
@@ -196,7 +196,7 @@ body {
 .admin-user strong {
   overflow: hidden;
   color: white;
-  font-size: 11px;
+  font-size: 12px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -204,7 +204,7 @@ body {
   overflow: hidden;
   display: -webkit-box;
   color: #d9b9bf;
-  font-size: 9px;
+  font-size: 10px;
   line-clamp: 2;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
@@ -225,7 +225,7 @@ body {
   border-radius: 10px;
   background: #cf5360;
   color: #fff;
-  font-size: 10px;
+  font-size: 11px;
 }
 .admin-badge[hidden] {
   display: none !important;
@@ -270,9 +270,7 @@ body {
   border-radius: 5px;
   background: var(--admin-maroon);
   color: #fff;
-  font:
-    600 12px Poppins,
-    sans-serif;
+  font: 600 12px "Inter", "Calibri", "Arial", sans-serif;
   text-decoration: none;
   cursor: pointer;
 }
@@ -333,9 +331,7 @@ body {
 #dashboardRoot .admin-metric strong {
   display: block;
   color: var(--admin-maroon);
-  font:
-    600 31px Fraunces,
-    serif;
+  font: 600 31px "Inter", "Calibri", "Arial", sans-serif;
 }
 #dashboardRoot .admin-metric span {
   color: #51484a;
@@ -354,7 +350,7 @@ body {
 .dashboard-greeting-title {
   margin: 0;
   color: var(--admin-ink);
-  font: 600 24px/1.3 Fraunces, serif;
+  font: 600 24px/1.3 "Inter", "Calibri", "Arial", sans-serif;
 }
 .dashboard-greeting-date {
   margin: 0;
@@ -374,6 +370,7 @@ body {
   justify-content: space-between;
   gap: 12px;
   margin-bottom: 12px;
+  border-bottom: 0;
 }
 .admin-section-heading h2 {
   margin: 0;
@@ -382,13 +379,14 @@ body {
 .admin-section-description {
   margin: 4px 0 0;
   color: var(--admin-muted);
-  font-size: 10px;
+  font-size: 11px;
   line-height: 1.5;
 }
 .admin-section-heading a {
   color: var(--admin-maroon);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
+  text-decoration: none;
 }
 .admin-table-wrap {
   max-height: 68vh;
@@ -407,7 +405,7 @@ body[data-dashboard-ui-patch="adviser-osas"] .admin-table th {
 }
 .admin-table {
   width: 100%;
-  min-width: 1000px;
+  min-width: 820px;
   border-collapse: collapse;
   text-align: left;
   font-size: 12px;
@@ -420,7 +418,7 @@ body[data-dashboard-ui-patch="adviser-osas"] .admin-table th {
   border-bottom: 1px solid #cfc8c9;
   background: #f7f5f5;
   color: #51484a;
-  font-size: 11px;
+  font-size: 12px;
 }
 .admin-table td {
   padding: 14px 10px;
@@ -437,11 +435,11 @@ body[data-dashboard-ui-patch="adviser-osas"] .admin-table th {
   display: block;
   margin-top: 3px;
   color: var(--admin-muted);
-  font-size: 9px;
+  font-size: 10px;
 }
 .admin-table .admin-organizer-role {
   color: var(--admin-maroon);
-  font-size: 9px;
+  font-size: 10px;
   font-weight: 600;
 }
 .admin-row-action {
@@ -450,9 +448,7 @@ body[data-dashboard-ui-patch="adviser-osas"] .admin-table th {
   border-radius: 4px;
   background: #fff;
   color: var(--admin-maroon);
-  font:
-    600 10px Poppins,
-    sans-serif;
+  font: 600 11px "Inter", "Calibri", "Arial", sans-serif;
   cursor: pointer;
 }
 .event-decision {
@@ -474,7 +470,7 @@ body[data-dashboard-ui-patch="adviser-osas"] .admin-table th {
   border-radius: 3px;
   background: #f3efed;
   color: #51484a;
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 600;
   white-space: nowrap;
 }
@@ -507,7 +503,7 @@ body[data-dashboard-ui-patch="adviser-osas"] .admin-table th {
   display: grid;
   gap: 5px;
   color: #51484a;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
 }
 #dashboardRoot .dashboard-table-controls input,
@@ -519,36 +515,12 @@ body[data-dashboard-ui-patch="adviser-osas"] .admin-table th {
   border-radius: 6px;
   background: #fff;
   color: var(--admin-ink);
-  font: 400 12px Poppins, sans-serif;
+  font: 400 12px "Inter", "Calibri", "Arial", sans-serif;
 }
 #dashboardRoot .dashboard-table-controls input:focus,
 #dashboardRoot .dashboard-table-controls select:focus {
   outline: 2px solid #d6ae4a;
   outline-offset: 1px;
-}
-.dashboard-category-list {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 4px;
-}
-.dashboard-category-pill,
-.dashboard-category-more {
-  display: inline-block;
-  max-width: 145px;
-  overflow: hidden;
-  padding: 3px 7px;
-  border-radius: 999px;
-  background: #f5e9ec;
-  color: #6b1220;
-  font-size: 10px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.dashboard-category-more {
-  background: #f1efed;
-  color: #51484a;
-  font-weight: 600;
 }
 .admin-item-title,
 .admin-table td > span,
@@ -561,6 +533,26 @@ body[data-dashboard-ui-patch="adviser-osas"] .admin-table th {
 .admin-table td > span {
   display: block;
   white-space: nowrap;
+}
+.dashboard-event-row {
+  cursor: pointer;
+}
+.dashboard-event-details-button {
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--admin-maroon);
+  font: inherit;
+  font-weight: 600;
+  text-align: left;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+.dashboard-event-details-button:focus-visible {
+  outline: 2px solid #d6ae4a;
+  outline-offset: 2px;
 }
 .dashboard-show-more-wrap {
   display: flex;
@@ -596,9 +588,7 @@ body[data-dashboard-ui-patch="adviser-osas"] .admin-table th {
 }
 .admin-dialog h2 {
   margin: 0 35px 12px 0;
-  font:
-    700 20px Poppins,
-    sans-serif;
+  font: 700 20px "Inter", "Calibri", "Arial", sans-serif;
 }
 .admin-dialog p {
   font-size: 12px;
@@ -630,7 +620,7 @@ body[data-dashboard-ui-patch="adviser-osas"] .admin-table th {
   margin: 10px 0;
 }
 .admin-field label {
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 700;
 }
 .admin-field input,
@@ -642,9 +632,7 @@ body[data-dashboard-ui-patch="adviser-osas"] .admin-table th {
   border-radius: 4px;
   background: #f2f2f2;
   color: #191516;
-  font:
-    12px Poppins,
-    sans-serif;
+  font: 12px "Inter", "Calibri", "Arial", sans-serif;
 }
 .admin-search {
   width: 100%;
@@ -659,9 +647,7 @@ body[data-dashboard-ui-patch="adviser-osas"] .admin-table th {
   background-size: 16px 16px;
   padding: 10px 16px 10px 40px;
   color: #191516;
-  font:
-    13.5px Poppins,
-    sans-serif;
+  font: 13.5px "Inter", "Calibri", "Arial", sans-serif;
   box-sizing: border-box;
   outline: none;
   transition: border-color 0.15s ease, box-shadow 0.15s ease;
@@ -684,14 +670,14 @@ body[data-dashboard-ui-patch="adviser-osas"] .admin-table th {
   min-height: 14px;
   margin: 0;
   color: var(--admin-maroon);
-  font-size: 10px;
+  font-size: 11px;
 }
 .admin-warning {
   padding: 10px;
   border: 1px solid var(--admin-maroon);
   border-radius: 5px;
   color: var(--admin-maroon);
-  font-size: 11px;
+  font-size: 12px;
 }
 .admin-cards {
   display: grid;
@@ -710,7 +696,7 @@ body[data-dashboard-ui-patch="adviser-osas"] .admin-table th {
   border-radius: 9px;
   background: #eee9ea;
   color: var(--admin-maroon);
-  font-size: 9px;
+  font-size: 10px;
 }
 .admin-toast button {
   margin-left: 12px;
@@ -782,7 +768,7 @@ body[data-dashboard-ui-patch="adviser-osas"] .admin-table th {
     right: 0;
     min-width: 14px;
     height: 14px;
-    font-size: 8px;
+    font-size: 9px;
   }
   .admin-sidebar footer {
     flex: none;
@@ -831,7 +817,7 @@ body[data-dashboard-ui-patch="adviser-osas"] .admin-table th {
   .admin-table td:before {
     content: attr(data-label);
     color: var(--admin-muted);
-    font-size: 9px;
+    font-size: 10px;
     font-weight: 600;
   }
   .admin-dialog {

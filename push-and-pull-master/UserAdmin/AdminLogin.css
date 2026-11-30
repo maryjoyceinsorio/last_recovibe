@@ -1,5 +1,10 @@
 @import url("../UserStudent/StudentLogin.css");
 
+body,
+body * {
+  font-family: "Inter", "Calibri", "Arial", sans-serif !important;
+}
+
 #adminLoginPage .password-toggle-control > input {
   padding-right: 52px;
 }

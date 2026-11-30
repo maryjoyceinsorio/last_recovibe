@@ -1,1 +1,6 @@
 @import url("../UserStudent/StudentLogin.css");
+
+html:root body,
+html:root body * {
+  font-family: "Inter", "Calibri", "Arial", sans-serif !important;
+}
