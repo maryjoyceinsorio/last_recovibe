@@ -11,7 +11,6 @@ import {
   deleteDoc,
   doc,
   getDoc,
-  limit,
   onSnapshot as onFirestoreSnapshot,
   query,
   serverTimestamp,
@@ -38,7 +37,6 @@ import { isOsasReviewer } from "../correctionAccess.js";
     undoTimer,
     currentAdminUid = null,
     currentAdminEmail = "",
-    currentAdminCreatedAtMillis = 0,
     currentAdminName = "",
     key = "",
     trashKey = "",
@@ -413,7 +411,7 @@ import { isOsasReviewer } from "../correctionAccess.js";
 
   function snapshots() {
     if (!currentAdminUid) return [];
-    return (sharedNotificationState.items || []).filter(notificationCreatedAfterAccount);
+    return sharedNotificationState.items || [];
   }
 
   async function startSharedNotificationData() {
@@ -523,7 +521,7 @@ import { isOsasReviewer } from "../correctionAccess.js";
     };
     render();
     [
-      ["recipientUid", query(collection(db, "notifications"), where("recipientUid", "==", uid), limit(50))],
+      ["recipientUid", query(collection(db, "notifications"), where("recipientUid", "==", uid))],
     ].forEach(([field, notificationQuery]) => {
       try {
         const unsubscribe = onFirestoreSnapshot(
@@ -718,46 +716,6 @@ import { isOsasReviewer } from "../correctionAccess.js";
       return Number.isFinite(parsed.getTime()) ? parsed : null;
     }
     return null;
-  }
-  function getAccountCreatedAtMillis(user, accountProfile = {}) {
-    try {
-      const authCreatedAt = notificationDate(user?.metadata?.creationTime)?.getTime() || 0;
-      if (authCreatedAt > 0) return authCreatedAt;
-      const timestamps = [
-        accountProfile.createdAt,
-        accountProfile.created_at,
-        accountProfile.accountCreatedAt,
-        accountProfile.accountCreatedAtMillis,
-      ].map((value) => notificationDate(value)?.getTime() || 0)
-        .filter((timestamp) => timestamp > 0);
-      return timestamps.length ? Math.min(...timestamps) : 0;
-    } catch (error) {
-      console.warn("[AdminNotifications] Could not read the account creation time:", {
-        code: error?.code || "unknown",
-        message: error?.message || String(error),
-      });
-      try {
-        return notificationDate(user?.metadata?.creationTime)?.getTime() || 0;
-      } catch (fallbackError) {
-        console.warn("[AdminNotifications] Could not read Firebase Auth creation metadata:", {
-          code: fallbackError?.code || "unknown",
-          message: fallbackError?.message || String(fallbackError),
-        });
-        return 0;
-      }
-    }
-  }
-  function notificationCreatedAfterAccount(item) {
-    if (!currentAdminCreatedAtMillis) return true;
-    try {
-      return (notificationDate(item?.createdAt)?.getTime() || 0) >= currentAdminCreatedAtMillis;
-    } catch (error) {
-      console.warn("[AdminNotifications] Could not compare a notification creation time:", {
-        code: error?.code || "unknown",
-        message: error?.message || String(error),
-      });
-      return false;
-    }
   }
   function age(value) {
     const date = notificationDate(value);
@@ -1017,10 +975,10 @@ import { isOsasReviewer } from "../correctionAccess.js";
       }
       let live = snapshots(),
         trash = sharedNotificationState.trash.filter(
-          (item) => item.expiresAt > Date.now() && notificationCreatedAfterAccount(item),
+          (item) => item.expiresAt > Date.now(),
         );
       const retainedTrash = read(trashKey, []).filter(
-        (item) => item.expiresAt > Date.now() && notificationCreatedAfterAccount(item),
+        (item) => item.expiresAt > Date.now(),
       );
       localStorage.setItem(trashKey, JSON.stringify(retainedTrash));
       const source = deleted ? trash : live;
@@ -1058,7 +1016,7 @@ import { isOsasReviewer } from "../correctionAccess.js";
               : "";
           }).join("");
       const emptyMarkup = `<div class="notification-state"><span class="notification-state-icon" aria-hidden="true">${notificationIcon("default")}</span><strong>${deleted ? "Recently Deleted is empty" : filter === "unread" ? "No unread notifications" : "You have no notifications"}</strong><p>${deleted ? "Notifications you delete will wait here for 30 days before they are removed." : filter === "unread" ? "Everything has been read. Nice work." : "New notifications will show up here."}</p></div>`;
-      root.innerHTML = `<section class="admin-notifications"><header class="notifications-header"><h1>Notifications</h1>${correctionReviewButton}</header><div class="notification-controls"><nav class="notification-tabs" aria-label="Notification view"><button type="button" data-filter="unread" class="${filter === "unread" ? "is-active" : ""}" aria-pressed="${filter === "unread"}">Unread <span>${unreadCount}</span></button></nav><div class="notification-actions"><button type="button" id="markRead" ${deleted ? (trash.length ? "" : "disabled") : (unreadCount ? "" : "disabled")}>${deleted ? "Empty trash" : "Mark all as read"}</button><button type="button" id="toggleTrash" class="notification-trash-button${deleted ? " is-active" : ""}" aria-label="${deleted ? "Return to notifications" : "Open Recently Deleted"}" aria-pressed="${deleted}" title="Recently Deleted"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 6h12M8 6V4.5h4V6m-6.5 0 .7 10h7.6l-.7-10M8.5 9v4m3-4v4"/></svg></button></div></div><section class="admin-section"><div class="admin-cards">${visibleMarkup || emptyMarkup}</div></section></section>`;
+      root.innerHTML = `<section class="admin-notifications"><header class="notifications-header"><h1>Notifications</h1>${correctionReviewButton}</header><div class="notification-controls"><nav class="notification-tabs" aria-label="Notification view"><button type="button" data-filter="all" class="${filter === "all" ? "is-active" : ""}" aria-pressed="${filter === "all"}">All</button><button type="button" data-filter="unread" class="${filter === "unread" ? "is-active" : ""}" aria-pressed="${filter === "unread"}">Unread <span>${unreadCount}</span></button></nav><div class="notification-actions"><button type="button" id="markRead" ${deleted ? (trash.length ? "" : "disabled") : (unreadCount ? "" : "disabled")}>${deleted ? "Empty trash" : "Mark all as read"}</button><button type="button" id="toggleTrash" class="notification-trash-button${deleted ? " is-active" : ""}" aria-label="${deleted ? "Return to notifications" : "Open Recently Deleted"}" aria-pressed="${deleted}" title="Recently Deleted"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 6h12M8 6V4.5h4V6m-6.5 0 .7 10h7.6l-.7-10M8.5 9v4m3-4v4"/></svg></button></div></div><section class="admin-section"><div class="admin-cards">${visibleMarkup || emptyMarkup}</div></section></section>`;
       const partialError = sharedNotificationState.partialError;
       if (partialError) {
         root.insertAdjacentHTML(
@@ -1166,7 +1124,7 @@ import { isOsasReviewer } from "../correctionAccess.js";
     root.querySelectorAll("[data-filter]").forEach(
       (button) =>
         (button.onclick = () => {
-          filter = filter === "unread" ? "all" : "unread";
+          filter = button.dataset.filter === "unread" ? "unread" : "all";
           render();
         }),
     );
@@ -1177,7 +1135,7 @@ import { isOsasReviewer } from "../correctionAccess.js";
     root.querySelector("#markRead").onclick = async () => {
       if (deleted) {
         const trash = sharedNotificationState.trash.filter(
-          (item) => item.expiresAt > Date.now() && notificationCreatedAfterAccount(item),
+          (item) => item.expiresAt > Date.now(),
         );
         const count = trash.length;
         if (!count || !window.confirm(`Permanently delete all ${count} notifications? This cannot be undone.`)) return;
@@ -1410,7 +1368,6 @@ import { isOsasReviewer } from "../correctionAccess.js";
             throw adminResult.reason;
           }
           profile = { ...userProfile, ...adminProfile };
-          currentAdminCreatedAtMillis = getAccountCreatedAtMillis(user, profile);
           const role = String(profile.role || profile.userRole || "").trim().toLowerCase().replace(/[\s_-]+/g, "");
           const osasReviewer = await isOsasReviewer(db, auth);
           const canAccessNotifications = ["admin", "superadmin", "systemadmin", "systemwideadmin"].includes(role) ||

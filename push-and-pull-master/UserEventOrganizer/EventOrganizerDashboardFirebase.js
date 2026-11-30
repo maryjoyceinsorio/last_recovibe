@@ -110,6 +110,44 @@ function settleInitialDashboardSource(source) {
   if (pendingInitialDashboardSources.size === 0) signalDashboardPageReady();
 }
 
+function academicCalendarAlertSubtitle(item) {
+  const dateLabel = (value) => {
+    const text = String(value || "").slice(0, 10);
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(text);
+    if (!match) return "";
+    const [, yearText, monthText, dayText] = match;
+    const date = new Date(Date.UTC(Number(yearText), Number(monthText) - 1, Number(dayText)));
+    if (
+      date.getUTCFullYear() !== Number(yearText) ||
+      date.getUTCMonth() !== Number(monthText) - 1 ||
+      date.getUTCDate() !== Number(dayText)
+    ) return "";
+    return new Intl.DateTimeFormat("en-US", {
+      month: "short",
+      day: "numeric",
+      timeZone: "Asia/Manila",
+    }).format(new Date(`${text}T00:00:00+08:00`));
+  };
+  const startDate = dateLabel(item.startDate);
+  const endDate = dateLabel(item.endDate);
+  const dateRange = startDate && endDate && startDate !== endDate
+    ? `${startDate} to ${endDate}`
+    : startDate || endDate;
+  const daysUntil = Number(item.sortKey) - 1;
+  const timing = item.stage === "ongoing"
+    ? "Ongoing now"
+    : Number.isFinite(daysUntil) && daysUntil >= 0
+      ? daysUntil === 0
+        ? "Starts today"
+        : daysUntil === 1
+          ? "Starts tomorrow"
+          : `Starts in ${daysUntil} days`
+      : "";
+  return timing
+    ? `${timing}${dateRange ? ` (${dateRange})` : ""}`
+    : dateRange;
+}
+
 function renderAcademicCalendarAlerts() {
   const container = document.getElementById("academicCalendarAlerts");
   if (!container) return;
@@ -120,8 +158,8 @@ function renderAcademicCalendarAlerts() {
     .slice(0, 3);
   container.hidden = items.length === 0;
   container.innerHTML = items.length
-    ? `<strong>Official dates</strong>${items.map((item) =>
-      `<article class="academic-calendar-alert" data-category="${escapeHtml(item.category || "other")}"><span>${escapeHtml(item.title || "Official date")}</span><small>${escapeHtml(item.message || "")}</small></article>`,
+    ? `<strong class="academic-calendar-alerts-title">PUP Sta. Mesa Advisories</strong>${items.map((item) =>
+      `<article class="academic-calendar-alert" data-category="${escapeHtml(item.category || "other")}"><strong>${escapeHtml(item.title || "Official date")}</strong><small>${escapeHtml(academicCalendarAlertSubtitle(item))}</small></article>`,
     ).join("")}`
     : "";
 }

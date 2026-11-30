@@ -260,6 +260,9 @@ async function loadIdentity(user) {
 function isRelevantForMe(item, context) {
   if (context.systemWide) return true;
   if (item.openToAll === true) return true;
+  if ([item.recipientUid, item.userId].some(
+    (value) => String(value || "") === context.uid,
+  )) return true;
   const orgValues = organizationValues(item);
   const stageEmail = getCurrentStageReviewerEmail(item);
   if (
@@ -281,8 +284,7 @@ function isRelevantForMe(item, context) {
     return true;
   }
   if (orgValues.length) return orgValues.some((value) => context.myOrgs.has(value));
-  return [item.recipientUid, item.userId].some((value) => String(value || "") === context.uid) ||
-    isSystemAnnouncement(item);
+  return isSystemAnnouncement(item);
 }
 
 function normalizeNotification(item, context) {
@@ -1369,7 +1371,6 @@ export function subscribeAdminNotifications(onChange, { includeAcademicCalendar 
           const sourceQuery = query(
             collection(db, "notifications"),
             where(field, "==", user.uid),
-            limit(50),
           );
           const unsubscribe = onSnapshot(
             sourceQuery,

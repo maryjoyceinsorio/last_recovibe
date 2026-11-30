@@ -4,12 +4,13 @@
   margin: 0 0 16px;
   padding: 14px;
   border: 1px solid rgba(79, 20, 32, 0.12);
-  border-radius: 14px;
+  border-radius: 12px;
   background: #fffaf0;
   color: #4f1420;
 }
 .academic-calendar-alerts[hidden] { display: none; }
 .academic-calendar-alert { display: grid; gap: 3px; padding: 8px 10px; border-left: 3px solid #475569; border-radius: 5px; background: #edf1f5; }
+.academic-calendar-alert > strong { font-weight: 700; line-height: 1.4; }
 .academic-calendar-alert small { color: #5b5560; }
 .academic-calendar-alert[data-category="holiday"] { border-color: #d97706; background: #fef3e2; }
 .academic-calendar-alert[data-category="exam"] { border-color: #b91c1c; background: #fdecec; }

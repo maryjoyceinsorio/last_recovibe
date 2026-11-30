@@ -814,14 +814,6 @@ body {
 .event-organizer-text strong {
   color: var(--admin-ink);
 }
-.event-source-text {
-  margin: 6px 0 10px;
-  font-size: 12px;
-  color: var(--admin-muted);
-}
-.event-source-text strong {
-  color: var(--admin-ink);
-}
 .event-card-meta {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -852,19 +844,41 @@ body {
   gap: 5px;
   align-items: center;
 }
-.admin-category-pill {
+.admin-status-pill {
+  display: inline-flex;
+  align-items: center;
   padding: 3px 9px;
-  border-radius: 12px;
-  background: #6b1220;
-  color: #fff;
-  font-size: 10px;
-  font-weight: 600;
+  border-radius: 999px;
+  background: #f4e8e9;
+  color: var(--admin-maroon);
+  font-size: 11px;
+  font-weight: 700;
 }
-.admin-category-pill:nth-child(2n) {
-  background: #1e587d;
+.admin-status-pill.status-approved,
+.admin-status-pill.status-published {
+  background: #e6f4ea;
+  color: #137333;
 }
-.admin-category-pill:nth-child(3n) {
-  background: #1b6d43;
+.admin-status-pill.status-pending {
+  background: #fef7e0;
+  color: #8a5a00;
+}
+.admin-status-pill.status-disapproved,
+.admin-status-pill.status-cancelled {
+  background: #fce8e6;
+  color: #b3261e;
+}
+.admin-status-pill.status-completed {
+  background: #e8eaed;
+  color: #5f6368;
+}
+.admin-status-pill.status-happening {
+  background: #e8f0fe;
+  color: #174ea6;
+}
+.admin-status-pill.status-rescheduled {
+  background: #fff4e5;
+  color: #9a5b00;
 }
 .admin-chip {
   display: inline-flex;

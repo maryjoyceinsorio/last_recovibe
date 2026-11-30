@@ -749,8 +749,11 @@
     action.textContent = options.actionLabel || "Continue";
     action.disabled =
       typeof options.onAction !== "function" || Boolean(options.actionDisabled);
-    modal.querySelector(".student-event-notice").textContent =
-      event.registrationStatus || event.status || "Registration status: N/A";
+    const notice = modal.querySelector(".student-event-notice");
+    notice.hidden = options.showStatusNotice === false;
+    notice.textContent = notice.hidden
+      ? ""
+      : event.registrationStatus || event.status || "Registration status: N/A";
     action.onclick =
       typeof options.onAction === "function"
         ? () => {

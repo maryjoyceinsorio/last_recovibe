@@ -71,6 +71,9 @@ import { normalizeVenueName } from "../venueNames.js";
     "Rescheduled",
     "Completed",
   ];
+  const statusFilterOptions = statusOptions.filter(
+    (option) => !["Draft", "Pending"].includes(option),
+  );
   const sources = [
     "PUP Official",
     "Organizational",
@@ -423,24 +426,6 @@ import { normalizeVenueName } from "../venueNames.js";
   function allEvents() {
     return firestoreEvents;
   }
-  function capacity(event) {
-    const value =
-      event.capacity ?? event.maxCapacity ?? event.maxSlots ?? event.slots;
-    if (event.capacityMode === "N/A" || value == null || value === "") {
-      return null;
-    }
-    const parsed = Number(value);
-    return Number.isFinite(parsed) ? Math.max(0, Math.floor(parsed)) : null;
-  }
-  function openSlots(event) {
-    const total = capacity(event);
-    if (event.capacityMode === "N/A" || total === null) return null;
-    const registeredCount = Math.max(
-      0,
-      Math.floor(Number(event.registeredCount) || 0),
-    );
-    return Math.max(0, Math.min(total, total - registeredCount));
-  }
   function normalizedStatus(value) {
     const normalized = String(value || "")
       .trim()
@@ -602,7 +587,7 @@ import { normalizeVenueName } from "../venueNames.js";
       document.title = "All Events · RecoVibe";
       happeningSection.hidden = true;
       const canLoadMore = selected.length > shown || eventHasMore;
-      toolbar.innerHTML = `<input class="admin-search" id="eventSearch" type="search" placeholder="Search events, organizer or venue" aria-label="Search events" value="${esc(state.q)}">${dropdown("source", "All Sources", ["All Sources", ...sources])}${dropdown("category", "All Categories", ["All Categories", ...categories])}${dateDropdown()}${dropdown("status", "All Statuses", statusOptions)}<button type="button" id="clearEvents" class="admin-link-button" ${hasFilters() ? "" : "hidden"}>Clear filters</button>`;
+      toolbar.innerHTML = `<input class="admin-search" id="eventSearch" type="search" placeholder="Search events, organizer or venue" aria-label="Search events" value="${esc(state.q)}">${dropdown("source", "All Sources", ["All Sources", ...sources])}${dropdown("category", "All Categories", ["All Categories", ...categories])}${dateDropdown()}${dropdown("status", "All Statuses", statusFilterOptions)}<button type="button" id="clearEvents" class="admin-link-button" ${hasFilters() ? "" : "hidden"}>Clear filters</button>`;
       const sections = selected.length
         ? `<div class="admin-event-grid">${selected.slice(0, shown).map(card).join("")}</div>`
         : `<div class="admin-empty">${hasFilters() ? "No events match these filters." : "No events are available."}</div>`;
@@ -628,7 +613,11 @@ import { normalizeVenueName } from "../venueNames.js";
               (item) =>
                 String(item.eventId || item.id) === button.dataset.eventView,
             );
-            if (event) window.RecovibeEventDetails?.open(event);
+            if (event) {
+              window.RecovibeEventDetails?.open(event, {
+                showStatusNotice: false,
+              });
+            }
           }),
       );
       document.querySelector("[data-queue-count]").hidden = true;
@@ -651,29 +640,13 @@ import { normalizeVenueName } from "../venueNames.js";
     const date = (event.dateISO || event.date || "").slice(0, 10),
       parts = date.split("-"),
       time = eventTimes(event),
-      caps = capacity(event),
-      open = openSlots(event),
       st = status(event),
-      workflowStatus = eventWorkflowStatus(event);
-    const cats = Array.isArray(event.categories)
-      ? event.categories
-      : [event.category || event.tag || "General"];
-    const chips = [
-      st === "Happening" ? '<span class="admin-chip chip-happening">Happening</span>' : "",
-      st === "Cancelled" ? '<span class="admin-chip chip-cancelled">Cancelled</span>' : "",
-      st === "Completed" ? '<span class="admin-chip chip-completed">Completed</span>' : "",
-      event.isRescheduled && st !== "Completed" && workflowStatus !== "Rescheduled"
-        ? '<span class="admin-chip">Rescheduled</span>'
-        : "",
-      workflowStatus && workflowStatus !== st
-        ? `<span class="admin-chip admin-workflow-chip">${esc(workflowStatus)}</span>`
-        : "",
-      open === 0 ? '<span class="admin-chip chip-full">Full</span>' : "",
-    ].filter(Boolean);
+      displayStatus = eventWorkflowStatus(event) || st;
+    const statusClass = displayStatus.toLowerCase().replace(/[^a-z0-9]+/g, "-");
     const organizer = event.organizerName || event.organizer || event.organization || "Event Organizer";
     const monthName = date ? new Date(`${date}T00:00:00`).toLocaleDateString("en-US", { month: "short", timeZone: "Asia/Manila" }) : "—";
     const dayNum = parts[2] ? parts[2].replace(/^0+/, '') || parts[2] : "—";
-    return `<article class="admin-event-card"><div class="event-card-header"><div class="event-card-titles"><h3 class="event-card-title">${esc(event.title || "Untitled event")}</h3><p class="event-organizer-text"><strong>Event Organizer:</strong> ${esc(organizer)}</p><p class="event-source-text"><strong>Source:</strong> ${esc(normalizeSource(eventSourceText(event)))}</p></div><div class="event-date-tile"><small>${esc(monthName)}</small><strong>${esc(parts[2] || "—")}</strong></div></div><div class="event-card-meta"><span><strong>Date:</strong> ${esc(date || "—")}</span><span><strong>Start:</strong> ${esc(time[0] || "—")}</span><span><strong>End:</strong> ${esc(time[1] || "—")}</span><span><strong>Venue:</strong> ${esc(normalizeVenueName(event.venueOther || event.location || event.venue || "—"))}</span><span style="grid-column: 1 / -1;"><strong>Capacity:</strong> ${caps === null ? "No capacity limit" : `${open} out of ${caps} Slots are Open`}</span></div><div class="event-card-bottom"><div class="admin-pills">${cats.map((category) => `<span class="admin-category-pill">${esc(category)}</span>`).join("")} ${chips.join(" ")}</div><button class="admin-row-action" type="button" data-event-view="${esc(event.eventId || event.id)}">View Details</button></div></article>`;
+    return `<article class="admin-event-card"><div class="event-card-header"><div class="event-card-titles"><h3 class="event-card-title">${esc(event.title || "Untitled event")}</h3><p class="event-organizer-text"><strong>Event Organizer:</strong> ${esc(organizer)}</p></div><div class="event-date-tile"><small>${esc(monthName)}</small><strong>${esc(parts[2] || "—")}</strong></div></div><div class="event-card-meta"><span><strong>Date:</strong> ${esc(date || "—")}</span><span><strong>Start:</strong> ${esc(time[0] || "—")}</span><span><strong>End:</strong> ${esc(time[1] || "—")}</span><span><strong>Venue:</strong> ${esc(normalizeVenueName(event.venueOther || event.location || event.venue || "—"))}</span></div><div class="event-card-bottom"><div class="admin-pills"><span class="admin-status-pill status-${esc(statusClass)}">${esc(displayStatus)}</span></div><button class="admin-row-action" type="button" data-event-view="${esc(event.eventId || event.id)}">View Details</button></div></article>`;
   }
   function dropdown(key, label, options) {
     const current = state[key];

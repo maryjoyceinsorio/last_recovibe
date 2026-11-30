@@ -18,7 +18,9 @@ import {
   getEventStage,
   getStages,
   getCurrentStageKey,
+  isFullyApproved as isEventFullyApproved,
 } from "../eventWorkflow.js";
+import { eventBoundaryMillis } from "../UserEventOrganizer/eventOrganizerDashboardDates.js";
 
 (() => {
   "use strict";
@@ -111,6 +113,120 @@ import {
     "in review",
     "under review",
   ]);
+  const normalizeQueueExpiryStatus = (value) => {
+    const raw = String(value ?? "").trim().toLowerCase().replace(/[\s_-]+/g, " ");
+    if (["pending approval", "under review", "in review", "reviewing", "submitted"].includes(raw)) return "pending";
+    if (["needs revision", "revision requested", "changes requested", "revision", "rev"].includes(raw)) return "revision";
+    if (["rejected", "reject", "rej"].includes(raw)) return "rejected";
+    if (["complete", "completed"].includes(raw)) return "completed";
+    if (["approve", "fully approved", "ready to publish", "ok", "done"].includes(raw)) return "approved";
+    if (["live", "published live"].includes(raw)) return "published";
+    if (raw === "canceled") return "cancelled";
+    return raw;
+  };
+  const hasQueueExpiryFlag = (value) =>
+    value === true || value === 1 ||
+    ["true", "yes", "1"].includes(String(value ?? "").trim().toLowerCase());
+  function getQueueExpiryBoundaryMillis(event, isEnd) {
+    const schedule = event.schedule && typeof event.schedule === "object"
+      ? event.schedule
+      : {};
+    const timeValues = isEnd
+      ? [event.endTime, event.timeEnd, schedule.endTime, schedule.timeEnd, schedule.end]
+      : [event.startTime, event.timeStart, schedule.startTime, schedule.timeStart, schedule.start];
+    const hasTime = timeValues.some((value) =>
+      value !== null && value !== undefined && value !== "",
+    );
+    const boundaryEvent = hasTime
+      ? event
+      : { ...event, [isEnd ? "endTime" : "startTime"]: "23:59:59" };
+    return eventBoundaryMillis(boundaryEvent, isEnd);
+  }
+  function isQueueEventExpired(event, now = Date.now()) {
+    try {
+      if (!event || typeof event !== "object") return false;
+      const statuses = [
+        event.status,
+        event.approvalStatus,
+        event.approval_status,
+        event.adminStatus,
+        event.admin_status,
+        event.adminApprovalStatus,
+        event.approvalState,
+        event.approval_state,
+        event.reviewStatus,
+        event.publicationStatus,
+        event.moderationStatus,
+        event.eventStatus,
+        event.isApproved,
+        event.approved,
+        event.published,
+        event.approval?.approvalStatus,
+        event.approval?.status,
+        event.approval?.state,
+        event.admin?.status,
+        event.review?.status,
+        event.moderation?.status,
+        event.approvalData?.status,
+      ]
+        .filter((status) => status !== null && status !== undefined && status !== "")
+        .map(normalizeQueueExpiryStatus);
+      if (statuses.includes("expired")) return true;
+
+      const isPendingReview = (status) => {
+        const raw = String(status ?? "").trim().toLowerCase().replace(/[\s_-]+/g, " ");
+        return ["pending", "submitted", "pending approval", "under review", "in review", "for revision"]
+          .includes(raw) || normalizeQueueExpiryStatus(raw) === "pending";
+      };
+      const hasPendingReviewStatus = statuses.some(isPendingReview);
+      const fullyApproved = isEventFullyApproved(event);
+      const hasNonPendingStatus = statuses.some((status) =>
+        [
+          "approved", "published", "cancelled", "rejected", "disapproved", "draft",
+          "completed", "deleted", "rescheduled", "ongoing", "active", "live",
+        ].includes(status),
+      ) || [
+        event.approved,
+        event.isApproved,
+        event.published,
+        event.isPublished,
+        event.isLive,
+        event.deleted,
+        event.isDeleted,
+      ].some(hasQueueExpiryFlag) || fullyApproved;
+
+      if (hasPendingReviewStatus && !hasNonPendingStatus) {
+        const eventStart = getQueueExpiryBoundaryMillis(event, false);
+        if (eventStart !== null && now >= eventStart) return true;
+      }
+
+      const hasApprovedStatus = statuses.includes("approved") || fullyApproved;
+      const hasConflictingStatus = statuses.some((status) =>
+        [
+          "published", "cancelled", "rejected", "disapproved", "draft", "deleted",
+          "rescheduled", "ongoing", "active", "live",
+        ].includes(status),
+      );
+      const hasPublishedEventMarker = statuses.some((status) =>
+        ["published", "completed"].includes(status),
+      ) || event.isPublished === true || event.published === true;
+      const isApprovedButUnpublished = hasApprovedStatus &&
+        (!hasPendingReviewStatus || fullyApproved) &&
+        !hasConflictingStatus &&
+        !hasPublishedEventMarker &&
+        event.isPublished !== true;
+      if (!isApprovedButUnpublished) return false;
+
+      const eventEnd = getQueueExpiryBoundaryMillis(event, true);
+      return eventEnd !== null && now >= eventEnd;
+    } catch (error) {
+      console.error("[AdminApproval] Could not determine whether an event is expired:", {
+        eventId: event?.eventId || event?.id || "unknown",
+        error,
+      });
+      return false;
+    }
+  }
   const getRawOrganizationValues = (source, fields = ORGANIZATION_FIELDS) => {
     const values = [];
     fields.forEach((field) => {
@@ -964,6 +1080,19 @@ import {
     return 0;
   }
 
+  function formatTrackerDate(value) {
+    const timestamp = reviewTimestampMillis(value);
+    if (!timestamp) return "";
+    const date = new Date(timestamp);
+    if (Number.isNaN(date.getTime())) return "";
+    return date.toLocaleDateString("en-US", {
+      month: "short",
+      day: "numeric",
+      year: "numeric",
+      timeZone: "Asia/Manila",
+    });
+  }
+
   function reviewedEventTimestamp(event) {
     const reviewTimestamps = getCurrentAdminReviewHistoryEntries(event)
       .flatMap((entry) => [entry.timestamp, entry.at, entry.createdAt])
@@ -1797,7 +1926,9 @@ import {
       items.sort((a, b) => Number(b.updatedAt) - Number(a.updatedAt));
       queueItems = items;
 
-      const activeWaitingCount = items.filter((it) => !it.paused).length;
+      const activeWaitingCount = items.filter((it) =>
+        !it.paused && !isQueueEventExpired(it),
+      ).length;
       updateQueueBadge(activeWaitingCount);
 
       if (!activeReviewEventId) {
@@ -1891,11 +2022,11 @@ import {
       sources.forEach((source) => visit(source, defaultName));
       return [...documents.values()];
     };
-    const documentLinks = (documents) => documents.length
+    const documentLinks = (documents, actionLabel) => documents.length
       ? `<div class="student-event-attachments">${documents.map(({ name, href }) => `
           <div class="student-event-attachment">
-            <span>${esc(name)}</span>
-            <a href="${esc(href)}" target="_blank" rel="noopener noreferrer" aria-label="Open ${esc(name)} in Google Drive">Open in Google Drive</a>
+            <span class="student-event-attachment-label"><strong>${esc(actionLabel)}</strong><small>${esc(name)}</small></span>
+            <a href="${esc(href)}" target="_blank" rel="noopener noreferrer" aria-label="Open ${esc(name)} in Google Drive">Open Google Drive</a>
           </div>`).join("")}</div>`
       : `<p>Not specified</p>`;
     const listMarkup = (value) => {
@@ -2175,12 +2306,22 @@ import {
       ${rolesNotesMarkup ? `<section class="student-event-section"><h3>Roles, and Notes</h3>${rolesNotesMarkup}</section>` : ""}
       ${guestsMarkup ? `<section class="student-event-section"><h3>Mga guests</h3>${guestsMarkup}</section>` : ""}
       ${participatingFacultyMarkup ? `<section class="student-event-section"><h3>Participating Faculty Members</h3>${participatingFacultyMarkup}</section>` : ""}
-      <section class="student-event-section student-event-documents"><h3>Documents for Admin Review</h3><p>Open the Google Drive links to review the submitted requirements.</p>${documentLinks(adminDocuments)}</section>
+      <section class="student-event-section student-event-documents">
+        <h3>Event Approval Documents</h3>
+        <span class="document-audience-pill">For Administrators</span>
+        <p class="document-section-subtitle">Contains the official event proposal and supporting documents required for administrative review and physical approval.</p>
+        ${documentLinks(adminDocuments, "Event Approval Documents")}
+      </section>
       <div class="student-event-bottom-grid">
         <section class="student-event-section student-event-contact"><h3>Faculty In Charge</h3><p>${esc(facultyInChargeName)}</p></section>
         <section class="student-event-section student-event-contact"><h3>Contact Person</h3><p><strong>Name:</strong> ${esc(contactName)}</p>${contactRole ? `<p><strong>Role:</strong> ${esc(contactRole)}</p>` : ""}${contactEmail ? `<p><strong>Email:</strong> <a href="mailto:${esc(contactEmail)}">${esc(contactEmail)}</a></p>` : ""}${contactPhone ? `<p><strong>Number:</strong> ${esc(contactPhone)}</p>` : ""}</section>
-        <section class="student-event-section student-event-documents"><h3>Participant Documents</h3><p>Open the Google Drive links to download the required files.</p>${documentLinks(participantDocuments)}</section>
-      </div>`;
+      </div>
+      <section class="student-event-section student-event-documents">
+        <h3>Participant Downloadable Documents</h3>
+        <span class="document-audience-pill">For Students</span>
+        <p class="document-section-subtitle">Contains forms and files that students need to download, complete, sign, or submit before participating in the event.</p>
+        ${documentLinks(participantDocuments, "Participant Documents")}
+      </section>`;
   }
 
   // 3. Real-time Subscription to approverDecisions/{uid}
@@ -2275,7 +2416,8 @@ import {
       if (!eventId || proposalsById.has(eventId)) return;
       proposalsById.set(eventId, event);
     });
-    const proposals = [...proposalsById.values()];
+    const proposals = [...proposalsById.values()]
+      .filter((event) => !isQueueEventExpired(event));
     const actionableEvents = proposals.filter((event) => event.pipelineStatus === "action-required");
     const incomingEvents = proposals.filter((event) => event.pipelineStatus === "incoming");
     const reviewedEvents = proposals.filter((event) => event.pipelineStatus === "reviewed");
@@ -2284,6 +2426,7 @@ import {
     );
     const historyCandidatesById = new Map();
     [...firestoreReviewHistoryEvents, ...proposals].forEach((event) => {
+      if (isQueueEventExpired(event)) return;
       const eventId = String(event.id || event.eventId || "");
       if (eventId) historyCandidatesById.set(eventId, event);
     });
@@ -2325,60 +2468,107 @@ import {
             const adviserSkipMarker = hasSkippedAdviserStage(event)
               ? "<small>Adviser step skipped by organizer</small>"
               : "";
-            const readOnly = section !== "action-required";
+            const isIncoming = section === "incoming";
+            const isReviewed = section === "reviewed";
+            const actionRequired = section === "action-required";
+            const readOnly = !actionRequired;
             const style = section === "action-required" ? "action" : "incoming";
-            const actionLabel = readOnly ? "Preview proposal" : "Review proposal";
+            const ticketNumber = `RV-APR-${event.eventId || event.id}`;
+            const reviewedSearchAttributes = isReviewed
+              ? `data-search-ticket="${esc(ticketNumber)}" data-search-name="${esc(eventName)}"`
+              : "";
+            const cardInteractionAttributes = isIncoming
+              ? 'data-openable="false" aria-disabled="true"'
+              : 'data-openable="true" tabindex="0"';
+            const cardAriaLabel = isIncoming
+              ? `aria-label="Incoming proposal ${esc(eventName)}"`
+              : isReviewed
+                ? `aria-label="Event preview ${esc(eventName)}"`
+                : `aria-label="${readOnly ? "Preview" : "Review"} proposal ${esc(eventName)}"`;
+            const actionLabel = isReviewed
+              ? "Event Preview"
+              : readOnly
+                ? "Preview proposal"
+                : "Review Proposal";
             const buttonAction = event.queueSource === "rtdb" ? "review" : "review-firestore";
             const adminDocumentsLink = event.queueSource === "rtdb"
               ? ""
               : getAdminDocumentsLink(event.adminDocuments);
+            const eventDate = event.queueSource === "rtdb"
+              ? formatQueueDate(event.date)
+              : formatQueueDate(event.date || event.dateStart || event.startAt);
+            const sourceValue = event.source || event.eventSource || event.campus || event.office;
+            const sourceText = sourceValue && typeof sourceValue === "object"
+              ? sourceValue.name || sourceValue.label || sourceValue.title || ""
+              : sourceValue;
+            const sourceLabel = /org|organization/i.test(String(sourceText || ""))
+              ? "Orgs"
+              : String(sourceText || "Orgs");
+            const actionRequiredHeader = actionRequired || isIncoming
+              ? ""
+              : `<div class="queue-card-header">
+                  <span class="queue-step-tag">Currently with ${esc(currentStage)}</span>
+                  <span class="queue-pipeline-status queue-pipeline-status--${style}">${esc(event.pipelineBadge)}</span>
+                </div>`;
+            const actionRequiredMeta = `<div class="queue-card-meta">
+              <div class="queue-card-meta-item"><span><strong>Date:</strong> ${esc(eventDate)}</span></div>
+              <div class="queue-card-meta-item"><span><strong>Source:</strong> ${esc(sourceLabel)}</span></div>
+            </div>`;
             if (event.queueSource === "rtdb") {
-              cards.push(`
-                <article class="queue-card queue-card--${style}" data-event-id="${esc(eventId)}" data-read-only="${readOnly}" tabindex="0" aria-label="${readOnly ? "Preview" : "Review"} proposal ${esc(eventName)}">
-                  <div>
-                    <div class="queue-card-header">
-                      <span class="queue-step-tag">Currently with ${esc(currentStage)}</span>
-                      <span class="queue-pipeline-status queue-pipeline-status--${style}">${esc(event.pipelineBadge)}</span>
-                    </div>
-                    <h3 class="queue-card-title">${esc(eventName)}</h3>
-                    ${adviserSkipMarker}
-                    <div class="queue-card-meta">
-                      <div class="queue-card-meta-item"><span>${esc(formatQueueDate(event.date))}</span></div>
-                      <div class="queue-card-meta-item"><span>${esc(event.venue || event.location || "PUP Biñan Campus")}</span></div>
-                      <div class="queue-card-meta-item"><span>${esc(event.category || "Academic & Learning")}</span></div>
-                    </div>
-                  </div>
-                  <div class="queue-card-footer">
+              const metadata = actionRequired || isIncoming
+                ? actionRequiredMeta
+                : `<div class="queue-card-meta">
+                    <div class="queue-card-meta-item"><span>${esc(eventDate)}</span></div>
+                    <div class="queue-card-meta-item"><span>${esc(event.venue || event.location || "PUP Biñan Campus")}</span></div>
+                    <div class="queue-card-meta-item"><span>${esc(event.category || "Academic & Learning")}</span></div>
+                  </div>`;
+              const cardFooter = isIncoming
+                ? ""
+                : `<div class="queue-card-footer">
                     <button type="button" class="btn-queue-review" data-action="${buttonAction}" data-id="${esc(eventId)}" data-read-only="${readOnly}">${actionLabel}</button>
+                  </div>`;
+              cards.push(`
+                <article class="queue-card queue-card--${style}" data-event-id="${esc(eventId)}" data-read-only="${readOnly}" ${cardInteractionAttributes} ${cardAriaLabel} ${reviewedSearchAttributes}>
+                  <div>
+                    ${actionRequiredHeader}
+                    <h3 class="queue-card-title">${esc(eventName)}</h3>
+                    ${isReviewed ? `<p class="queue-card-ticket-number">Ticket Number: ${esc(ticketNumber)}</p>` : ""}
+                    ${readOnly && !isIncoming ? adviserSkipMarker : ""}
+                    ${metadata}
                   </div>
+                  ${cardFooter}
                 </article>
               `);
               return;
             }
-            const eventDate = formatQueueDate(event.date || event.dateStart || event.startAt);
             const eventVenue = event.venue || event.location || "Venue TBA";
-            cards.push(`
-              <article class="queue-card queue-card--${style}" data-firestore-event-id="${esc(eventId)}" data-read-only="${readOnly}" tabindex="0" aria-label="${readOnly ? "Preview" : "Review"} proposal ${esc(eventName)}">
-                <div>
-                  <div class="queue-card-header">
-                    <span class="queue-step-tag">Currently with ${esc(currentStage)}</span>
-                    <span class="queue-pipeline-status queue-pipeline-status--${style}">${esc(event.pipelineBadge)}</span>
-                  </div>
-                  <h3 class="queue-card-title">${esc(eventName)}</h3>
-                  ${adviserSkipMarker}
-                  <div class="queue-card-meta">
-                    <div class="queue-card-meta-item"><span>${esc(eventDate)}</span></div>
-                    <div class="queue-card-meta-item"><span>${esc(eventVenue)}</span></div>
-                  </div>
-                </div>
-                <div class="queue-card-footer">
+            const metadata = actionRequired || isIncoming
+              ? actionRequiredMeta
+              : `<div class="queue-card-meta">
+                  <div class="queue-card-meta-item"><span>${esc(eventDate)}</span></div>
+                  <div class="queue-card-meta-item"><span>${esc(eventVenue)}</span></div>
+                </div>`;
+            const secondaryAction = readOnly && !isIncoming && !isReviewed
+              ? adminDocumentsLink
+                ? `<a class="btn-queue-review" href="${esc(adminDocumentsLink)}" target="_blank" rel="noopener noreferrer">Review admin documents</a>`
+                : `<span role="status">No valid Google Drive link was provided.</span>`
+              : "";
+            const cardFooter = isIncoming
+              ? ""
+              : `<div class="queue-card-footer">
                   <button type="button" class="btn-queue-review" data-action="${buttonAction}" data-id="${esc(eventId)}" data-read-only="${readOnly}">${actionLabel}</button>
-                  ${
-                    adminDocumentsLink
-                      ? `<a class="btn-queue-review" href="${esc(adminDocumentsLink)}" target="_blank" rel="noopener noreferrer">Review admin documents</a>`
-                      : `<span role="status">No valid Google Drive link was provided.</span>`
-                  }
+                  ${secondaryAction}
+                </div>`;
+            cards.push(`
+              <article class="queue-card queue-card--${style}" data-firestore-event-id="${esc(eventId)}" data-read-only="${readOnly}" ${cardInteractionAttributes} ${cardAriaLabel} ${reviewedSearchAttributes}>
+                <div>
+                  ${actionRequiredHeader}
+                  <h3 class="queue-card-title">${esc(eventName)}</h3>
+                  ${isReviewed ? `<p class="queue-card-ticket-number">Ticket Number: ${esc(ticketNumber)}</p>` : ""}
+                  ${readOnly && !isIncoming ? adviserSkipMarker : ""}
+                  ${metadata}
                 </div>
+                ${cardFooter}
               </article>
             `);
         } catch (error) {
@@ -2399,11 +2589,11 @@ import {
     const reviewedCards = renderProposalCards(displayedReviewedEvents, "reviewed");
     updateQueueBadge(actionCards.count);
     const actionSectionHtml = actionCards.count
-      ? `<section class="approval-pipeline-group" aria-label="Proposals requiring your action">
+      ? `<section class="approval-pipeline-group" aria-label="Action Required">
           <div class="approval-pipeline-heading">
             <div>
-              <h4>Require Your Action</h4>
-              <p>Proposals currently at your approval step.</p>
+              <h4>Action Required</h4>
+              <p>These event proposals are awaiting your review and approval.</p>
             </div>
             <span class="approval-pipeline-count">${actionCards.count}</span>
           </div>
@@ -2411,11 +2601,11 @@ import {
         </section>`
       : "";
     const incomingSectionHtml = incomingCards.count
-      ? `<section class="approval-pipeline-group approval-pipeline-group--incoming" aria-label="Incoming and pending review proposals">
+      ? `<section class="approval-pipeline-group approval-pipeline-group--incoming" aria-label="Incoming Event Proposals">
           <div class="approval-pipeline-heading">
             <div>
-              <h4>Incoming / Pending Review</h4>
-              <p>Preview submitted proposals not yet at your approval step.</p>
+              <h4>Incoming Event Proposals</h4>
+              <p>These event proposals are undergoing earlier approval stages before reaching you</p>
             </div>
             <span class="approval-pipeline-count">${incomingCards.count}</span>
           </div>
@@ -2430,8 +2620,8 @@ import {
         <details open class="approval-pipeline-group approval-pipeline-group--incoming approval-pipeline-group--reviewed">
           <summary class="approval-pipeline-heading" style="cursor:pointer;list-style:none">
             <div>
-              <h4>Reviewed by you</h4>
-              <p>Proposals you reviewed or forwarded.</p>
+              <h4>Review History</h4>
+              <p>Event proposals you have previously reviewed, approved, forwarded, or returned for revisions.</p>
             </div>
             <span class="approval-pipeline-count">${reviewedCards.count}</span>
           </summary>
@@ -2549,7 +2739,7 @@ import {
       });
     });
 
-    root.querySelectorAll(".queue-card").forEach((card) => {
+    root.querySelectorAll('.queue-card[data-openable="true"]').forEach((card) => {
       const openCard = () => {
         if (card.dataset.firestoreEventId) {
           openFirestoreProposalReview(card.dataset.firestoreEventId, {
@@ -2961,6 +3151,7 @@ import {
 
     // Tracker Track Items
     const totalSteps = sortedMembers.length;
+    const submittedDate = formatTrackerDate(activeApproval.submittedAt);
     let trackItemsHtml = "";
 
     // 1. Submitted Step
@@ -2969,8 +3160,8 @@ import {
         <div class="admin-step-connector is-green"></div>
         <div class="admin-step-dot dot-ok">✓</div>
         <span class="admin-step-num">Start</span>
-        <span class="admin-step-label">Submitted</span>
-        <span class="admin-step-status">${activeApproval.submittedAt ? new Date(activeApproval.submittedAt).toLocaleDateString("en-US", { month: "short", day: "numeric" }) : "Done"}</span>
+        <span class="admin-step-label">Submitted<span class="admin-step-description">Event Organizer Submits the Event Proposal</span>${submittedDate ? `<span class="admin-step-date">${submittedDate}</span>` : ""}</span>
+        <span class="admin-step-status">${submittedDate}</span>
       </div>
     `;
 
@@ -2978,6 +3169,10 @@ import {
     sortedMembers.forEach((m, idx) => {
       const isLast = idx === sortedMembers.length - 1;
       const isOwnStep = m.key === (activeFirestoreReview ? activeStageKey : currentAdminKey);
+      const stepDate = formatTrackerDate(m.updatedAt);
+      const trackerLabel = m.key.toLowerCase() === "osas" || /^osas$/i.test(m.label)
+        ? "Head of Student Affairs and Services (HSAS)"
+        : m.label;
       let dotClass = "dot-wait";
       let dotIcon = "–";
       let statusText = "Waiting";
@@ -2986,10 +3181,7 @@ import {
       if (m.status === "ok") {
         dotClass = "dot-ok";
         dotIcon = "✓";
-        const dateStr = m.updatedAt
-          ? new Date(m.updatedAt).toLocaleDateString("en-US", { month: "short", day: "numeric" })
-          : "Approved";
-        statusText = `Approved ${dateStr}`;
+        statusText = stepDate ? `Approved ${stepDate}` : "Approved";
         connectorGreen = true;
       } else if (m.status === "review") {
         dotClass = "dot-review";
@@ -3004,13 +3196,20 @@ import {
         dotIcon = "✕";
         statusText = "Rejected";
       }
+      const stepDescription = m.status === "review"
+        ? "Currently Reviewing the Proposal"
+        : m.status === "ok"
+          ? /hsas|osas|student affairs and services/i.test(`${m.key} ${m.label}`)
+            ? "Thinks the Event is Ready for Publication"
+            : "Approves the Proposal"
+          : "";
 
       trackItemsHtml += `
         <div class="admin-tracker-step ${isOwnStep ? "is-own" : ""}" id="trackerStep_${esc(m.key)}">
           ${!isLast ? `<div class="admin-step-connector ${connectorGreen ? "is-green" : ""}"></div>` : `<div class="admin-step-connector ${connectorGreen ? "is-green" : ""}"></div>`}
-          <div class="admin-step-dot ${dotClass}" title="${esc(m.label)}: ${statusText}">${dotIcon}</div>
+          <div class="admin-step-dot ${dotClass}" title="${esc(trackerLabel)}: ${statusText}">${dotIcon}</div>
           <span class="admin-step-num">STEP ${m.step}</span>
-          <span class="admin-step-label">${esc(m.label)}</span>
+          <span class="admin-step-label">${esc(trackerLabel)}${stepDescription ? `<span class="admin-step-description">${stepDescription}</span>` : ""}${stepDate ? `<span class="admin-step-date">${stepDate}</span>` : ""}</span>
           <span class="admin-step-status">${statusText}</span>
         </div>
       `;
@@ -3022,7 +3221,7 @@ import {
       <div class="admin-tracker-step">
         <div class="admin-step-dot ${isAllApproved ? "dot-ok" : "dot-wait"}">${isAllApproved ? "✓" : "★"}</div>
         <span class="admin-step-num">End</span>
-        <span class="admin-step-label">Finish</span>
+        <span class="admin-step-label">Finish<span class="admin-step-description">Event Organizer Publishes the Event</span></span>
         <span class="admin-step-status">${isAllApproved ? "Approved" : "Waiting"}</span>
       </div>
     `;
@@ -3106,7 +3305,7 @@ import {
           <h3>Decision</h3>
           ${activeFirestoreReview
             ? `<p>${nextStage
-              ? `Approve this step to send the proposal to ${esc(nextStage.label)}.`
+              ? `Approve this step to send the proposal to ${esc(/^OSAS$/i.test(nextStage.label) ? "HSAS" : nextStage.label)}.`
               : "Approve this step to complete the approval process."}</p>`
             : ""}
           <div class="decision-field-group">
@@ -3191,12 +3390,6 @@ import {
           </button>
         </div>
 
-        <section class="review-header-card">
-          <div class="review-title-row">${turnTagHtml}</div>
-          ${hasSkippedAdviserStage(activeEvent) ? "<small>Adviser step skipped by organizer</small>" : ""}
-          <div class="student-event-content">${renderEventDetails(activeEvent, filesList)}</div>
-        </section>
-
         <!-- Approval Tracker -->
         <section class="review-tracker-card">
           <h3>Approval Tracker</h3>
@@ -3208,6 +3401,12 @@ import {
             ${notesListHtml}
             ${nextLineHtml}
           </div>
+        </section>
+
+        <section class="review-header-card">
+          <div class="review-title-row">${turnTagHtml}</div>
+          ${hasSkippedAdviserStage(activeEvent) ? "<small>Adviser step skipped by organizer</small>" : ""}
+          <div class="student-event-content">${renderEventDetails(activeEvent, filesList)}</div>
         </section>
 
         <!-- Documents List -->

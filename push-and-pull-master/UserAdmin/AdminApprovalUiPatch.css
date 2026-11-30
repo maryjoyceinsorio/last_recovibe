@@ -1,3 +1,7 @@
+.approver-role-switcher {
+  display: none !important;
+}
+
 .review-screen-container {
   min-width: 0;
   width: 100%;
@@ -73,6 +77,29 @@
   word-break: normal !important;
 }
 
+.review-header-card .student-event-documents h3 {
+  margin-bottom: 8px;
+}
+
+.review-header-card .document-audience-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 11px;
+  border: 1px solid #e8cfd2;
+  border-radius: 999px;
+  background: #f8edef;
+  color: #7a1f2e;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.review-header-card .document-section-subtitle {
+  margin: 9px 0 12px;
+  color: #786f70;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
 .review-header-card .student-event-section h3,
 .review-header-card .student-event-section p,
 .review-header-card .student-event-section li,
@@ -81,6 +108,7 @@
   white-space: normal !important;
   overflow-wrap: anywhere;
   word-break: normal !important;
+  text-decoration: none;
 }
 
 .review-header-card .student-event-list,
@@ -140,6 +168,21 @@
   word-break: normal !important;
 }
 
+.review-header-card .student-event-attachment-label {
+  display: grid;
+  gap: 3px;
+}
+
+.review-header-card .student-event-attachment-label strong {
+  color: #20191a;
+  font-size: 12px;
+}
+
+.review-header-card .student-event-attachment-label small {
+  color: #786f70;
+  font-size: 11px;
+}
+
 .review-header-card .student-event-attachment a {
   display: inline-flex;
   flex: 0 1 auto;
@@ -164,6 +207,11 @@
 
 .review-header-card .student-event-attachment a::before {
   flex: 0 0 18px;
+}
+
+.review-header-card .student-event-documents .student-event-attachment a::before {
+  content: none !important;
+  display: none !important;
 }
 
 .review-docs-card {

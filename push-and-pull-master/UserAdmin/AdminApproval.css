@@ -883,6 +883,13 @@ body {
   color: #20191a;
 }
 
+.queue-card-ticket-number {
+  margin: -2px 0 8px;
+  color: #786f70;
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
 .queue-card-meta {
   font-size: 13px;
   color: #786f70;
@@ -966,6 +973,17 @@ body {
 
 .queue-card--incoming:hover {
   border-left-color: #b98516;
+}
+
+.queue-card[data-openable="false"] {
+  cursor: default !important;
+}
+
+.queue-card[data-openable="false"]:hover {
+  transform: none;
+  box-shadow: 0 1px 3px rgba(36, 26, 23, 0.04);
+  border-color: #e7e5e4;
+  border-left-color: #d6ae4a;
 }
 
 .approval-pipeline-group {
@@ -1139,9 +1157,9 @@ body {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  background: transparent;
-  border: 1px solid #d6d3d1;
-  color: #44403c;
+  background: #7a1f2e;
+  border: 1px solid #7a1f2e;
+  color: #ffffff;
   padding: 7px 14px;
   border-radius: 8px;
   font-size: 13px;
@@ -1151,8 +1169,8 @@ body {
 }
 
 .btn-back-queue:hover {
-  background: #ffffff;
-  border-color: #a8a29e;
+  background: #5f1724;
+  border-color: #5f1724;
 }
 
 .review-header-card {
@@ -1357,10 +1375,31 @@ body {
 }
 
 .admin-step-label {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
   font-size: 12.5px;
   font-weight: 600;
   color: #20191a;
   margin-bottom: 2px;
+}
+
+.admin-step-description {
+  max-width: 140px;
+  margin-top: 5px;
+  color: #786f70;
+  font-size: 10px;
+  font-weight: 400;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.admin-step-date {
+  margin-top: 4px;
+  color: #786f70;
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 1.35;
 }
 
 .admin-step-status {
@@ -1731,6 +1770,9 @@ body {
     gap: 14px;
     width: 100%;
     margin-bottom: 18px;
+  }
+  .admin-step-label {
+    align-items: flex-start;
   }
   .admin-step-connector {
     top: 32px;

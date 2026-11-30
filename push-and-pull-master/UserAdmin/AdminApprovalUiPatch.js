@@ -94,7 +94,7 @@
         controls = document.createElement("div");
         controls.className = "reviewed-by-you-controls";
         controls.innerHTML = `
-          <input class="reviewed-by-you-search" type="search" aria-label="Search reviewed proposals" placeholder="Search reviewed proposals" />`;
+          <input class="reviewed-by-you-search" type="search" aria-label="Search by ticket number or event name" placeholder="Search by ticket number or event name" />`;
         group.insertBefore(controls, cardsGrid);
       }
 
@@ -113,7 +113,8 @@
       const query = reviewedQuery.trim().toLocaleLowerCase();
       const allCards = reviewedCards();
       const visibleCards = allCards.filter((card) =>
-        !query || card.textContent.toLocaleLowerCase().includes(query),
+        !query || [card.dataset.searchTicket || "", card.dataset.searchName || ""]
+          .some((value) => value.toLocaleLowerCase().includes(query)),
       );
       const visibleLimit = query ? visibleCards.length : visibleReviewedCount;
       const displayedCards = new Set(visibleCards.slice(0, visibleLimit));
