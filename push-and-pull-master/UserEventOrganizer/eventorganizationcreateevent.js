@@ -1106,9 +1106,27 @@ loadCachedOrganizations();
     const limits = venueRecords
       .map((record) => Number(record.maxCapacity))
       .filter((limit) => Number.isFinite(limit) && limit > 0);
-    return limits.length
-      ? limits.reduce((total, limit) => total + limit, 0)
-      : fallbackCapacity;
+    if (limits.length) return limits.reduce((total, limit) => total + limit, 0);
+    const fallbackLimit = Number(fallbackCapacity);
+    return Number.isFinite(fallbackLimit) && fallbackLimit > 0 ? fallbackLimit : null;
+  }
+
+  function getCapacityValidationMessage(value, capacity) {
+    if (!String(value || "").trim() || (Number.isFinite(capacity) && capacity < 1)) {
+      return "Capacity must be at least 1.";
+    }
+    return Number.isInteger(capacity) ? "" : "Capacity must be a whole number.";
+  }
+
+  function getCapacityValidationError(value, maxVenueLimit) {
+    const capacityValue = String(value || "").trim();
+    const capacity = capacityValue ? Number(capacityValue) : NaN;
+    const validationMessage = getCapacityValidationMessage(capacityValue, capacity);
+    if (validationMessage) return validationMessage;
+    if (Number.isFinite(maxVenueLimit) && maxVenueLimit > 0 && capacity > maxVenueLimit) {
+      return `Capacity cannot exceed venue maximum of ${maxVenueLimit}.`;
+    }
+    return "";
   }
 
   function getSelectedVenues() {
@@ -4682,6 +4700,28 @@ loadCachedOrganizations();
         el.addEventListener("change", handler);
       }
     });
+
+    const capacityInput = document.getElementById("maxCapacity");
+    if (capacityInput) {
+      const validateCapacityField = () => {
+        const selectedVenueNames = getSelectedVenues();
+        const selectedVenueRecords = selectedVenueNames
+          .map((name) => VENUES_FLAT_MAP[name])
+          .filter(Boolean);
+        const venueValue = document.getElementById("venue")?.value || selectedVenueNames[0] || "";
+        const maxVenueLimit = selectedVenueCapacityLimit(
+          selectedVenueNames,
+          selectedVenueRecords,
+          VENUES_FLAT_MAP[venueValue]?.maxCapacity,
+        );
+        const message = getCapacityValidationError(capacityInput.value, maxVenueLimit);
+        if (message) setFieldError("maxCapacity", message);
+        else clearFieldError("maxCapacity");
+        updateAllReadinessChecks();
+      };
+      capacityInput.addEventListener("blur", validateCapacityField);
+      capacityInput.addEventListener("change", validateCapacityField);
+    }
 
     ["timeStart", "timeEnd"].forEach((id) => {
       document.getElementById(id)?.addEventListener("blur", () => updateAllReadinessChecks());
@@ -8545,7 +8585,7 @@ loadCachedOrganizations();
 
     // 6. Capacity is within venue limit
     let capacityPass = true;
-    let capErrMsg = "Capacity exceeds venue limit";
+    let capErrMsg = "Capacity must be at least 1.";
     const capValue = form.maxCapacity?.value.trim() || "";
     const capVal = capValue ? Number(capValue) : NaN;
     const venueRecord = VENUES_FLAT_MAP[venueVal];
@@ -8557,13 +8597,8 @@ loadCachedOrganizations();
       selectedVenueRecords,
       venueRecord?.maxCapacity,
     );
-    capacityPass = Number.isInteger(capVal) && capVal > 0;
-    if (capacityPass && maxVenueLimit) {
-      capacityPass = capVal <= maxVenueLimit;
-      if (!capacityPass) capErrMsg = `Capacity cannot exceed venue maximum of ${maxVenueLimit}.`;
-    } else if (!capacityPass) {
-      capErrMsg = capValue ? "Enter a whole-number capacity greater than zero." : "Capacity is required.";
-    }
+    capErrMsg = getCapacityValidationError(capValue, maxVenueLimit);
+    capacityPass = !capErrMsg;
     setCheckStatus("check-capacity", capacityPass, capacityPass ? "Capacity is within venue limit" : capErrMsg);
     if (capacityPass) {
       readyCount++;
@@ -8867,11 +8902,9 @@ loadCachedOrganizations();
       venueRecord?.maxCapacity,
     );
     const capValue = form.maxCapacity?.value.trim() || "";
-    const cap = capValue ? Number(capValue) : NaN;
-    if (shouldValidateStep(2) && (!Number.isInteger(cap) || cap <= 0)) {
-      markError("maxCapacity", "Enter a whole-number capacity greater than zero.");
-    } else if (shouldValidateStep(2) && maxVenueLimit && cap > maxVenueLimit) {
-      markError("maxCapacity", `Capacity cannot exceed venue maximum of ${maxVenueLimit}.`);
+    const capacityValidationError = getCapacityValidationError(capValue, maxVenueLimit);
+    if (shouldValidateStep(2) && capacityValidationError) {
+      markError("maxCapacity", capacityValidationError);
     }
 
     // 7. Venue Conflict

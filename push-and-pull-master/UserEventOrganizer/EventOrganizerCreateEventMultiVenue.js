@@ -197,6 +197,19 @@
     return venues.reduce((total, venue) => total + limitForVenue(venue), 0);
   }
 
+  function isWholeKioskVenue(venue) {
+    return /\bwhole\s+kiosk\b/i.test(String(venue || ""));
+  }
+
+  function isIndividualKioskVenue(venue) {
+    return /\bkiosk\s*[1-7]\b/i.test(String(venue || ""));
+  }
+
+  function removeIndividualKiosksWhenWholeKioskSelected() {
+    if (!selectedVenues.some(isWholeKioskVenue)) return;
+    selectedVenues = selectedVenues.filter((venue) => !isIndividualKioskVenue(venue));
+  }
+
   function combinedType(venues = selectedVenues) {
     const types = new Set(venues.map(typeForVenue).filter(Boolean));
     if (types.size === 1) return [...types][0];
@@ -273,13 +286,16 @@
   function venueOptions(select) {
     return Array.from(select.options)
       .filter((option) => option.value && option.dataset.multiVenueComposite !== "true")
-      .map((option) => ({
-        value: option.value,
-        label: `${option.value} (Max: ${limitForVenue(option.value)})`,
-        group: option.parentElement instanceof HTMLOptGroupElement
-          ? option.parentElement.label
-          : "Venues",
-      }));
+      .map((option) => {
+        const limit = limitForVenue(option.value);
+        return {
+          value: option.value,
+          label: limit > 0 ? `${option.value} (Max: ${limit})` : option.value,
+          group: option.parentElement instanceof HTMLOptGroupElement
+            ? option.parentElement.label
+            : "Venues",
+        };
+      });
   }
 
   function hasOutsideLocationVenue() {
@@ -536,10 +552,14 @@
 
   function syncPickerState() {
     if (!picker) return;
+    const wholeKioskSelected = selectedVenues.some(isWholeKioskVenue);
     picker.querySelectorAll("input[data-multi-venue]").forEach((checkbox) => {
       checkbox.checked = selectedVenues.includes(checkbox.value);
+      const isDisabled = wholeKioskSelected && isIndividualKioskVenue(checkbox.value);
+      checkbox.disabled = isDisabled;
       const option = checkbox.closest(".ce-multi-venue-option");
       option?.classList.toggle("is-selected", checkbox.checked);
+      option?.classList.toggle("is-disabled", isDisabled);
     });
     const trigger = picker.querySelector(".ce-multi-venue-trigger");
     const summary = picker.querySelector(".ce-multi-venue-summary");
@@ -559,6 +579,7 @@
     if (!currentSelect || !currentForm) return;
     isApplyingSelection = true;
     try {
+      removeIndividualKiosksWhenWholeKioskSelected();
       const selected = [...new Set(selectedVenues)];
       selectedVenues = selected;
       let nextValue = selected[0] || "";
@@ -660,9 +681,12 @@
           autoCapacityValue = "";
           if (hint) hint.textContent = "Enter the maximum capacity for your off-campus venue.";
         } else {
-          const shouldUpdateAutomatically = !currentValue ||
+          const userEditedCapacity = capacity.dataset.userEdited === "true";
+          const shouldUpdateAutomatically = !userEditedCapacity && (
+            !currentValue ||
             currentValue === capacity.dataset.multiVenueAutoValue ||
-            currentValue === autoCapacityValue;
+            currentValue === autoCapacityValue
+          );
           capacity.max = String(limit);
           if (shouldUpdateAutomatically) {
             capacity.value = String(limit);
@@ -886,8 +910,12 @@
     }
     const capacity = currentForm?.querySelector("#maxCapacity");
     const limit = capacityLimit();
-    const entered = Number(capacity?.value);
+    const enteredValue = capacity?.value.trim() || "";
+    const entered = enteredValue ? Number(enteredValue) : NaN;
     const isOutsideVenueSelected = selectedVenues.includes("Others | Outside PUP");
+    const hasMinimumError = !enteredValue || (Number.isFinite(entered) && entered < 1);
+    const hasWholeNumberError = !Number.isInteger(entered);
+    const exceedsLimit = !isOutsideVenueSelected && limit > 0 && entered > limit;
     const conflict = findConflict();
     if (conflict) {
       event.preventDefault();
@@ -899,13 +927,16 @@
       });
       return;
     }
-    if (!Number.isInteger(entered) || entered < 1 ||
-        (!isOutsideVenueSelected && entered > limit)) {
+    if (hasMinimumError || hasWholeNumberError || exceedsLimit) {
       event.preventDefault();
       event.stopImmediatePropagation();
       const error = currentForm?.querySelector("#error-maxCapacity");
       if (error) {
-        error.textContent = `Capacity must be a whole number from 1 to the combined venue limit of ${limit}.`;
+        error.textContent = hasMinimumError
+          ? "Capacity must be at least 1."
+          : hasWholeNumberError
+            ? "Capacity must be a whole number."
+            : `Capacity cannot exceed venue maximum of ${limit}.`;
         error.hidden = false;
       }
       capacity?.focus();
@@ -965,9 +996,25 @@
     const target = event.target;
     if (!(target instanceof HTMLInputElement) || !target.matches("[data-multi-venue]") ||
         !picker?.contains(target)) return;
-    selectedVenues = target.checked
-      ? [...selectedVenues, target.value]
-      : selectedVenues.filter((venue) => venue !== target.value);
+    if (target.checked && isWholeKioskVenue(target.value)) {
+      selectedVenues = [
+        ...selectedVenues.filter((venue) =>
+          venue !== target.value && !isIndividualKioskVenue(venue),
+        ),
+        target.value,
+      ];
+    } else if (
+      target.checked &&
+      isIndividualKioskVenue(target.value) &&
+      selectedVenues.some(isWholeKioskVenue)
+    ) {
+      target.checked = false;
+      return;
+    } else {
+      selectedVenues = target.checked
+        ? [...selectedVenues, target.value]
+        : selectedVenues.filter((venue) => venue !== target.value);
+    }
     syncSelect();
   });
 
@@ -994,8 +1041,8 @@
       }
     }
     const capacity = currentForm?.querySelector("#maxCapacity");
-    if (target.id === "maxCapacity" && capacity &&
-        capacity.value !== capacity.dataset.multiVenueAutoValue) {
+    if (target.id === "maxCapacity" && capacity) {
+      capacity.dataset.userEdited = "true";
       capacity.dataset.multiVenueAutoValue = "";
       autoCapacityValue = "";
     }

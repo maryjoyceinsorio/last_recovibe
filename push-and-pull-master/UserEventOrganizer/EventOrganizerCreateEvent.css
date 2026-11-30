@@ -5530,3 +5530,11 @@ body.ce-skip-confirm-open {
   }
 }
 
+.ce-multi-venue-option.is-disabled,
+.ce-multi-venue-option.is-disabled:hover,
+.ce-multi-venue-option.is-disabled:focus-within {
+  opacity: 0.45 !important;
+  pointer-events: none !important;
+  cursor: not-allowed !important;
+}
+

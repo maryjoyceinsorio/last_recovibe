@@ -111,9 +111,7 @@ const btnAcceptManualConfirm = document.getElementById("btnAcceptManualConfirm")
 const rosterCountSubtitle = document.getElementById("rosterCountSubtitle");
 const rosterTableHead = document.getElementById("rosterTableHead");
 const rosterTableBody = document.getElementById("rosterTableBody");
-const btnExportCsv = document.getElementById("btnExportCsv");
 const courseSectionFilter = document.getElementById("courseSectionFilter");
-const sectionAttendanceSummary = document.getElementById("sectionAttendanceSummary");
 
 // Application State
 let currentEvents = [];
@@ -643,10 +641,9 @@ function applyAttendanceMode(event) {
     btnCompleteEvent.disabled = completedInFirestore || !currentEventId;
   }
   if (btnDownloadAttendance) {
-    btnDownloadAttendance.hidden = !event || !currentEventReadOnly;
-    btnDownloadAttendance.disabled = !event || !currentEventReadOnly || !currentEventId;
+    btnDownloadAttendance.hidden = !event;
+    btnDownloadAttendance.disabled = !event || !currentEventId;
   }
-  if (btnExportCsv) btnExportCsv.disabled = !currentEventId;
   if (btnWalkInConfirm) btnWalkInConfirm.disabled = scanControlsDisabled;
   if (attendanceReadOnlyNotice) {
     attendanceReadOnlyNotice.hidden = !currentEventReadOnly && !scanBlockReason;
@@ -853,7 +850,6 @@ withTimeout(authReady, 15000, "Timed out waiting for authentication to initializ
       btnSwitchCamera,
       btnManualSubmit,
       manualStudentNo,
-      btnExportCsv,
     ].forEach((control) => {
       if (control) control.disabled = true;
     });
@@ -1346,7 +1342,7 @@ async function populateEventDropdown() {
   const setAttendanceControlsDisabled = (disabled) => {
     [btnCompleteEvent, walkInToggle, btnToggleCamera, btnSwitchCamera,
       btnResumePausedCamera, btnRetryCamera, btnManualSubmit, manualStudentNo, manualWalkInStudentNo,
-      btnManualWalkInSubmit, btnExportCsv, btnDownloadAttendance].forEach((control) => {
+      btnManualWalkInSubmit, btnDownloadAttendance].forEach((control) => {
       if (control) control.disabled = disabled;
     });
   };
@@ -1509,7 +1505,7 @@ async function showEventDetails(eventId) {
   if (scanRosterSection) scanRosterSection.style.display = "";
   [btnCompleteEvent, walkInToggle, btnToggleCamera, btnSwitchCamera,
     btnResumePausedCamera, btnRetryCamera, btnManualSubmit, manualStudentNo,
-    manualWalkInStudentNo, btnManualWalkInSubmit, btnExportCsv, btnDownloadAttendance].forEach((control) => {
+    manualWalkInStudentNo, btnManualWalkInSubmit, btnDownloadAttendance].forEach((control) => {
     if (control) control.disabled = false;
   });
   applyAttendanceMode(ev);
@@ -1701,57 +1697,44 @@ function updateCourseSectionFilterOptions() {
     .map((option) => option.value);
   if (JSON.stringify(values) !== JSON.stringify(existingValues)) {
     courseSectionFilter.replaceChildren(new Option("All Sections", "all"));
-    values.forEach((value) => courseSectionFilter.add(new Option(value, value)));
+    const optionLabels = values.map((value) => [value, getCompactCourseSectionLabel(value)]);
+    const labelCounts = new Map();
+    optionLabels.forEach(([, label]) => {
+      labelCounts.set(label, (labelCounts.get(label) || 0) + 1);
+    });
+    optionLabels.forEach(([value, label]) => {
+      courseSectionFilter.add(new Option(
+        labelCounts.get(label) > 1 ? value : label,
+        value,
+      ));
+    });
   }
   courseSectionFilter.value = values.includes(selectedValue) ? selectedValue : "all";
 }
 
-function renderSectionAttendanceSummary() {
-  if (!sectionAttendanceSummary) return;
-  const stats = new Map();
-  currentRegisteredRows.forEach((row) => {
-    const label = mergeAttendanceCourseSection(row).courseSection;
-    const entry = stats.get(label) || { present: 0, registered: 0 };
-    entry.registered += 1;
-    stats.set(label, entry);
-  });
-  currentAttendanceRows.forEach((row) => {
-    const label = mergeAttendanceCourseSection(row).courseSection;
-    const entry = stats.get(label) || { present: 0, registered: 0 };
-    entry.present += 1;
-    stats.set(label, entry);
-  });
+function getCompactCourseSectionLabel(value) {
+  const label = String(value || "").trim();
+  const match = label.match(/^(.*?)\s+(?:section\s*)?(\d{1,2}\s*[-–]\s*\d{1,2})$/i);
+  if (!match) return label;
 
-  sectionAttendanceSummary.replaceChildren();
-  const entries = [...stats.entries()].sort((first, second) =>
-    courseSectionCollator.compare(first[0], second[0]),
-  );
-  if (!entries.length) {
-    const empty = document.createElement("p");
-    empty.className = "section-attendance-empty";
-    empty.textContent = "Section attendance will appear when participant records load.";
-    sectionAttendanceSummary.appendChild(empty);
-    return;
+  const courseName = match[1].trim();
+  const section = match[2].replace(/–/g, "-").replace(/\s*-\s*/g, "-");
+  const parentheticalAcronym = courseName.match(/\(([A-Za-z]{2,8})\)\s*$/);
+  const trailingAcronym = courseName.match(/(?:^|\s)([A-Z]{2,8})$/);
+  const ignoredWords = new Set(["a", "an", "and", "for", "in", "of", "the", "to"]);
+  let acronym = parentheticalAcronym?.[1] || trailingAcronym?.[1];
+  if (!acronym) {
+    acronym = courseName
+      .replace(/[()]/g, " ")
+      .split(/\s+/)
+      .filter((word) => word && !ignoredWords.has(word.toLowerCase()))
+      .map((word) => word[0])
+      .join("");
   }
-  entries.forEach(([label, counts]) => {
-    const card = document.createElement("div");
-    card.className = "section-attendance-card";
-    if (courseSectionFilter?.value === label) card.classList.add("is-active");
-    card.setAttribute(
-      "aria-label",
-      `${label}: ${counts.present} present out of ${counts.registered} registered`,
-    );
-    const name = document.createElement("span");
-    name.className = "section-attendance-name";
-    name.textContent = label;
-    const count = document.createElement("strong");
-    count.className = "section-attendance-count";
-    count.textContent = `${counts.present} / ${counts.registered}`;
-    const caption = document.createElement("small");
-    caption.textContent = "Present / Registered";
-    card.append(name, count, caption);
-    sectionAttendanceSummary.appendChild(card);
-  });
+  acronym = acronym.toUpperCase();
+  return acronym.length >= 2 && acronym.length <= 8
+    ? `${acronym} ${section}`
+    : label;
 }
 
 async function enrichCurrentAttendanceRows(eventId, revision) {
@@ -1979,7 +1962,6 @@ async function refreshAbsentRows(eventId, checkedInRows) {
 
 function updateRosterDisplay() {
   updateCourseSectionFilterOptions();
-  renderSectionAttendanceSummary();
   const selectedSection = courseSectionFilter?.value || "all";
   const visibleRows = selectedSection === "all"
     ? currentAttendanceRows
@@ -1993,8 +1975,8 @@ function updateRosterDisplay() {
       ? `${countCheckedIn} checked in`
       : `${countCheckedIn} of ${currentAttendanceRows.length} checked in`;
   }
-  if (btnExportCsv) {
-    btnExportCsv.disabled = !currentEventId;
+  if (btnDownloadAttendance) {
+    btnDownloadAttendance.disabled = !currentEventId;
   }
 
   if (rosterCountSubtitle) {
@@ -2302,13 +2284,6 @@ if (btnConfirmCompleteModal) {
 // Task 9: CSV Export
 if (btnDownloadAttendance) {
   btnDownloadAttendance.addEventListener("click", async () => {
-    const event = currentEvents.find((item) => String(item.id) === String(currentEventId));
-    await exportAttendanceForEvent(event);
-  });
-}
-
-if (btnExportCsv) {
-  btnExportCsv.addEventListener("click", async () => {
     const event = currentEvents.find((item) => String(item.id) === String(currentEventId));
     await exportAttendanceForEvent(event);
   });
