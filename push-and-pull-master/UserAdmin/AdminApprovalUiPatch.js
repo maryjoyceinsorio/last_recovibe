@@ -8,9 +8,6 @@
   let visibleReviewedCount = pageSize;
   let reviewedQuery = "";
   let syncingReviewedControls = false;
-  let allowDisapproveClick = false;
-  let acceptDisapproveConfirm = false;
-  let previouslyFocusedElement = null;
 
   const replacements = [
     [/\brejections\b/gi, "disapprovals"],
@@ -144,99 +141,6 @@
       syncingReviewedControls = false;
     }
   }
-
-  function createDisapproveConfirmation() {
-    let overlay = document.getElementById("reviewDisapproveConfirm");
-    if (overlay) return overlay;
-
-    overlay = document.createElement("div");
-    overlay.id = "reviewDisapproveConfirm";
-    overlay.hidden = true;
-    overlay.innerHTML = `
-      <div class="review-disapprove-backdrop" data-cancel-disapprove></div>
-      <section class="review-disapprove-dialog" role="dialog" aria-modal="true" aria-labelledby="reviewDisapproveTitle" aria-describedby="reviewDisapproveMessage" tabindex="-1">
-        <h2 id="reviewDisapproveTitle">Disapprove proposal?</h2>
-        <p id="reviewDisapproveMessage">This will record your disapproval of this proposal. Add a note explaining your decision before continuing.</p>
-        <div class="review-disapprove-actions">
-          <button type="button" data-cancel-disapprove>Cancel</button>
-          <button type="button" data-confirm-disapprove>Disapprove</button>
-        </div>
-      </section>`;
-    document.body.appendChild(overlay);
-
-    const close = () => {
-      overlay.hidden = true;
-      previouslyFocusedElement?.focus({ preventScroll: true });
-    };
-    const cancelButtons = overlay.querySelectorAll("[data-cancel-disapprove]");
-    cancelButtons.forEach((button) => button.addEventListener("click", close));
-    overlay.querySelector("[data-confirm-disapprove]").addEventListener("click", () => {
-      const button = root.querySelector("#btnReject");
-      if (!button) {
-        close();
-        return;
-      }
-      close();
-      allowDisapproveClick = true;
-      acceptDisapproveConfirm = true;
-      button.click();
-      allowDisapproveClick = false;
-      window.setTimeout(() => {
-        acceptDisapproveConfirm = false;
-      }, 0);
-    });
-    document.addEventListener("keydown", (event) => {
-      if (overlay.hidden) return;
-      if (event.key === "Escape") {
-        event.preventDefault();
-        close();
-      } else if (event.key === "Tab") {
-        const buttons = [...overlay.querySelectorAll("button:not(:disabled)")];
-        if (event.shiftKey && document.activeElement === buttons[0]) {
-          event.preventDefault();
-          buttons[buttons.length - 1]?.focus();
-        } else if (!event.shiftKey && document.activeElement === buttons[buttons.length - 1]) {
-          event.preventDefault();
-          buttons[0]?.focus();
-        }
-      }
-    });
-    return overlay;
-  }
-
-  const nativeConfirm = window.confirm.bind(window);
-  window.confirm = (message) => {
-    if (acceptDisapproveConfirm && /\b(reject|disapprove)\b/i.test(String(message))) {
-      acceptDisapproveConfirm = false;
-      return true;
-    }
-    return nativeConfirm(message);
-  };
-
-  document.addEventListener("click", (event) => {
-    const target = event.target instanceof Element
-      ? event.target.closest("#btnReject")
-      : null;
-    if (!target || !root.contains(target) || allowDisapproveClick) return;
-
-    event.preventDefault();
-    event.stopImmediatePropagation();
-    const note = root.querySelector("#decisionNote");
-    if ((note?.value || "").trim().length < 3) {
-      const error = root.querySelector("#decisionError");
-      if (error) {
-        error.textContent = "Please enter a note of at least 3 characters explaining your decision to the organizer.";
-        error.hidden = false;
-      }
-      note?.focus();
-      return;
-    }
-
-    previouslyFocusedElement = target;
-    const overlay = createDisapproveConfirmation();
-    overlay.hidden = false;
-    overlay.querySelector("[data-confirm-disapprove]")?.focus();
-  }, true);
 
   root.addEventListener("input", (event) => {
     if (!event.target.matches(".reviewed-by-you-search")) return;

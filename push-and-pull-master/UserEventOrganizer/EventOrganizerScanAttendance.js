@@ -2490,6 +2490,9 @@ if (btnCompleteEvent) {
       applyAttendanceMode(ev);
       return;
     }
+    if (!window.confirm(
+      `Are you sure you want to mark "${ev.name || ev.title || "this event"}" as completed? This will finalize attendance.`,
+    )) return;
 
     btnCompleteEvent.disabled = true;
     btnCompleteEvent.textContent = "Validating...";

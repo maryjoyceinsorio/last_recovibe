@@ -38,7 +38,6 @@ const CANCELLED_RESCHEDULE_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 const publishedTrackerActionIds = [
   "btnTrackerEdit",
   "btnTrackerDelete",
-  "btnTrackerRemind",
   "btnTrackerResubmit",
   "btnTrackerPublish",
   "btnTrackerReschedule",
@@ -262,7 +261,6 @@ function syncPublishedActions() {
 
   if (selectedEventId && rowIsExpired(selectedRow)) {
     for (const id of [
-      "btnTrackerRemind",
       "btnTrackerCancel",
       "btnTrackerPublish",
       "btnTrackerEdit",
@@ -280,7 +278,6 @@ function syncPublishedActions() {
 
   if (selectedEventId && rowIsRejectedOrRevision(selectedRow)) {
     for (const id of [
-      "btnTrackerRemind",
       "btnTrackerCancel",
       "btnTrackerPublish",
       "btnTrackerEdit",

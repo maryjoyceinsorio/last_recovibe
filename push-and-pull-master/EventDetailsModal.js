@@ -116,9 +116,16 @@
           typeof record.cancellation === "object"
         ? record.cancellation
         : {};
+      const cancellationHistory = Array.isArray(record.approvalHistory)
+        ? [...record.approvalHistory].reverse().find((entry) =>
+            String(entry?.action || "").trim().toLowerCase() === "cancelled",
+          )
+        : null;
       const reason = [
         cancellation.reason,
         cancellation.cancellationReason,
+        cancellationHistory?.note,
+        cancellationHistory?.reason,
         record.cancellationReason,
         record.cancellation_reason,
         record.cancelReason,

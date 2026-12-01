@@ -200,7 +200,7 @@ import {
     const cachedOrgs = localStorage.getItem("recovibe_organizations");
     if (cachedOrgs) {
       const parsed = JSON.parse(cachedOrgs);
-      if (Array.isArray(parsed) && parsed.length > 0) {
+      if (Array.isArray(parsed)) {
         workingOrganizations = normalizeOrganizations(parsed);
         currentSettings.organizations = workingOrganizations;
       }
@@ -365,7 +365,8 @@ import {
       YES: "YES",
       JPCS: "Junior Philippine Computer Society",
     };
-    const normalized = (Array.isArray(rawList) ? rawList : []).map((item) => {
+    const sourceOrganizations = Array.isArray(rawList) ? rawList : defaultOrganizations;
+    const normalized = sourceOrganizations.map((item) => {
       if (typeof item === "string") {
         return {
           code: normalizeOrganizationCode(item),
@@ -382,10 +383,7 @@ import {
       };
     });
     const seen = new Set();
-    return [...normalized, ...defaultOrganizations.map((organization) => ({
-      ...organization,
-      active: true,
-    }))].filter((organization) => {
+    return normalized.filter((organization) => {
       const code = normalizeOrganizationCode(organization.code);
       if (!code || seen.has(code.toLowerCase())) return false;
       seen.add(code.toLowerCase());
@@ -658,8 +656,8 @@ import {
           aria-label="${escapeHtml(org.code || "Organization")} adviser email"
           ${!settingsReady ? "disabled" : ""}
         />
-        <button class="settings-org-remove-btn" type="button" aria-label="${active ? "Deactivate" : "Activate"} ${escapeHtml(org.code || "organization")}" title="${active ? "Deactivate" : "Activate"} organization" ${!settingsReady ? "disabled" : ""}>
-          ${active ? "×" : "↻"}
+        <button class="settings-org-remove-btn" type="button" aria-label="Remove ${escapeHtml(org.code || "organization")}" title="Remove organization" ${!settingsReady ? "disabled" : ""}>
+          ×
         </button>
       `;
 
@@ -721,7 +719,7 @@ import {
 
       if (removeBtn) {
         removeBtn.addEventListener("click", () => {
-          toggleOrganizationActive(index);
+          removeOrganization(index);
         });
       }
       if (selectStageBtn) {
@@ -756,12 +754,25 @@ import {
     if (stagesErrorEl) stagesErrorEl.hidden = true;
   }
 
-  function toggleOrganizationActive(index) {
+  function removeOrganization(index) {
     if (!settingsReady) return;
     if (index < 0 || index >= workingOrganizations.length) return;
-    workingOrganizations[index].active = workingOrganizations[index].active === false;
-    renderOrganizations();
-    if (stagesErrorEl) stagesErrorEl.hidden = true;
+    const organization = workingOrganizations[index];
+    const code = normalizeOrganizationCode(organization.code);
+    openConfirmationDialog({
+      title: "Remove organization?",
+      text: `Remove ${code || "this organization"} from the directory? Click Save System Settings afterward to persist this change.`,
+      yesText: "Remove organization",
+      cancelText: "Keep organization",
+      onConfirm: () => {
+        workingOrganizations.splice(index, 1);
+        renderOrganizations();
+        if (stagesErrorEl) stagesErrorEl.hidden = true;
+        refreshLegacyDirty();
+        return true;
+      },
+      onCancel: () => {},
+    });
   }
 
   function renderApprovalStages() {

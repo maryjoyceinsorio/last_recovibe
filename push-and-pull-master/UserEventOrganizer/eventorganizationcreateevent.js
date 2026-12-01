@@ -671,27 +671,44 @@ loadCachedOrganizations();
     return auth?.currentUser?.uid || currentAuthUid || userIdentifier;
   }
 
-  function getStoredReuseLibrary() {
-    const uid = getEffectiveUid();
-    const stored = readJSON(`recovibeReuseLibrary_${uid}`, null) ||
-                   readJSON(`recovibeReuseLibrary_${userIdentifier}`, null) ||
-                   {};
-    return stored;
-  }
+  let reuseLibrary = {};
+  let activeReuseListenerRef = null;
+  let activeEventRecordsUnsubscribe = null;
+  let activeConfirmationTriggerBtn = null;
+  const undoTimeouts = new Map();
+  let sharedEventRecords = [];
+  let sharedEventRecordsLoaded = false;
+  let sharedReuseLibraryLoaded = false;
+  let sharedEventRecordsError = null;
+  let sharedReuseLibraryError = null;
+  let sharedLibraryLoadTimeout = null;
 
-  function saveStoredReuseLibrary(data) {
-    const uid = getEffectiveUid();
-    writeJSON(`recovibeReuseLibrary_${userIdentifier}`, data);
-    if (uid && uid !== userIdentifier) {
-      writeJSON(`recovibeReuseLibrary_${uid}`, data);
+  function updateExistingLibraryLoadState() {
+    state.reuseLoading = !(sharedEventRecordsLoaded && sharedReuseLibraryLoaded);
+    state.reuseError = sharedEventRecordsError || sharedReuseLibraryError;
+    if (!state.reuseLoading && sharedLibraryLoadTimeout) {
+      clearTimeout(sharedLibraryLoadTimeout);
+      sharedLibraryLoadTimeout = null;
+    }
+    if (state.mode === "existing") {
+      refreshExistingEventsLists();
     }
   }
 
-  let reuseLibrary = getStoredReuseLibrary();
-  let activeReuseListenerRef = null;
-  let activeConfirmationTriggerBtn = null;
-  const undoTimeouts = new Map();
-
+  function startSharedLibraryLoadTimeout() {
+    if (sharedLibraryLoadTimeout) clearTimeout(sharedLibraryLoadTimeout);
+    sharedLibraryLoadTimeout = setTimeout(() => {
+      if (!sharedEventRecordsLoaded) {
+        sharedEventRecordsLoaded = true;
+        sharedEventRecordsError = new Error("Shared event records did not load in time.");
+      }
+      if (!sharedReuseLibraryLoaded) {
+        sharedReuseLibraryLoaded = true;
+        sharedReuseLibraryError = new Error("Shared event preferences did not load in time.");
+      }
+      updateExistingLibraryLoadState();
+    }, 10000);
+  }
   // System Settings
   const systemSettings = readJSON("recovibeSystemSettings", {}) || {};
   const isCancelledEventReschedule = isOrganizerPage &&
@@ -1535,35 +1552,47 @@ loadCachedOrganizations();
 
   // 7. Load Past Events for Current User
   function loadCurrentUserEvents() {
-    const list = readJSON(storageKeyEvents, []);
-    const seenEventIds = new Set(
-      list.map((ev) => String(ev?.id || ev?.eventId || "")).filter(Boolean),
-    );
-    readJSON("recovibeEventsCache", []).forEach((ev) => {
-      const eventId = String(ev?.id || ev?.eventId || "");
-      if (!eventId || seenEventIds.has(eventId)) return;
-      seenEventIds.add(eventId);
-      list.push(ev);
-    });
     const ownerIdentifiers = new Set(
-      [
-        userIdentifier,
-        currentAuthUid,
-        organizerProfile.uid,
-        organizerProfile.id,
-        organizerProfile.userId,
-        organizerProfile.organizerId,
-        organizerProfile.email,
-        organizerProfile.username,
-      ]
+      (isOrganizerPage
+        ? [currentAuthUid]
+        : [
+            userIdentifier,
+            currentAuthUid,
+            organizerProfile.uid,
+            organizerProfile.id,
+            organizerProfile.userId,
+            organizerProfile.organizerId,
+            organizerProfile.email,
+            organizerProfile.username,
+          ])
         .filter(Boolean)
         .map((value) => String(value).trim().toLowerCase()),
     );
-    const filtered = list.filter((ev) => {
+    const currentOrganizationCode = getCanonicalOrganizationCode(
+      isOrganizerPage
+        ? organizerOrganizationIdentifier
+        : organizerOrganizationIdentifier || organizerOrgName,
+    );
+    return sharedEventRecords.filter((ev) => {
       if (!ev) return false;
       if (isOrganizerPage) {
-        const eventOrganizer = String(ev.organizer || ev.organizerName || "").toLowerCase();
-        const orgMatch = Boolean(organizerOrgName && eventOrganizer.includes(organizerOrgName.toLowerCase()));
+        const eventOrganizationCodes = [
+          ev.organizer,
+          ev.organizerName,
+          ev.organizationCode,
+          ev.organizerOrganization,
+          ev.orgCode,
+          ev.orgId,
+          ev.organization,
+          ev.organizationName,
+          ev.organizerOrg,
+        ]
+          .map(getCanonicalOrganizationCode)
+          .filter(Boolean);
+        const orgCodeMatch = Boolean(
+          currentOrganizationCode &&
+          eventOrganizationCodes.includes(currentOrganizationCode),
+        );
         const idMatch = [
           ev.organizerUid,
           ev.organizerId,
@@ -1576,7 +1605,7 @@ loadCachedOrganizations();
           owner !== undefined &&
           ownerIdentifiers.has(String(owner).trim().toLowerCase()),
         );
-        return orgMatch || idMatch;
+        return orgCodeMatch || idMatch;
       } else {
         const creatorMatch = Boolean(userIdentifier && String(ev.createdBy || ev.teacherId || "").toLowerCase() === userIdentifier.toLowerCase());
         const facultyMatch = Array.isArray(ev.participatingFaculty) && ev.participatingFaculty.some((f) =>
@@ -1587,8 +1616,6 @@ loadCachedOrganizations();
         return creatorMatch || facultyMatch || nameMatch;
       }
     });
-
-    return filtered;
   }
 
   // 8. Load Faculty Pool from Database (Firestore adminUser / users & RTDB)
@@ -1866,66 +1893,93 @@ loadCachedOrganizations();
   }
 
   // 11. "Create Existing Event" View & Favorites/Recently Logic
-  let reuseLoadingTimeout = null;
   function attachReuseLibraryListener(uid) {
-    if (!rtdb || !isFirebaseConfigured) return;
     if (activeReuseListenerRef) {
       try { off(activeReuseListenerRef); } catch (e) {}
     }
-    const hasLocalData = (reuseLibrary && Object.keys(reuseLibrary).length > 0) || loadCurrentUserEvents().length > 0;
-    if (!hasLocalData) {
-      state.reuseLoading = true;
+    sharedReuseLibraryLoaded = false;
+    sharedReuseLibraryError = null;
+    reuseLibrary = {};
+    updateExistingLibraryLoadState();
+    if (!rtdb || !isFirebaseConfigured || !uid) {
+      sharedReuseLibraryLoaded = true;
+      sharedReuseLibraryError = new Error("Shared event preferences are unavailable.");
+      updateExistingLibraryLoadState();
+      return;
     }
-    if (reuseLoadingTimeout) {
-      clearTimeout(reuseLoadingTimeout);
-      reuseLoadingTimeout = null;
-    }
-    reuseLoadingTimeout = setTimeout(() => {
-      if (state.reuseLoading) {
-        state.reuseLoading = false;
-        if (state.mode === "existing") {
-          refreshExistingEventsLists();
-        }
-      }
-    }, 1500);
 
+    startSharedLibraryLoadTimeout();
     activeReuseListenerRef = ref(rtdb, `reuseLibrary/${uid}`);
     onValue(
       activeReuseListenerRef,
       (snapshot) => {
-        if (reuseLoadingTimeout) {
-          clearTimeout(reuseLoadingTimeout);
-          reuseLoadingTimeout = null;
-        }
-        state.reuseLoading = false;
-        state.reuseError = null;
         const val = snapshot.val();
-        if (val && typeof val === "object" && Object.keys(val).length > 0) {
-          reuseLibrary = { ...reuseLibrary, ...val };
-          saveStoredReuseLibrary(reuseLibrary);
+        if (val && typeof val === "object") {
+          reuseLibrary = val;
         } else {
-          const localVal = getStoredReuseLibrary();
-          if (localVal && Object.keys(localVal).length > 0) {
-            reuseLibrary = { ...localVal, ...reuseLibrary };
-          }
+          reuseLibrary = {};
         }
-        if (state.mode === "existing") {
-          refreshExistingEventsLists();
-        }
+        sharedReuseLibraryLoaded = true;
+        sharedReuseLibraryError = null;
+        updateExistingLibraryLoadState();
       },
       (err) => {
-        if (reuseLoadingTimeout) {
-          clearTimeout(reuseLoadingTimeout);
-          reuseLoadingTimeout = null;
-        }
         console.warn("Could not load reuseLibrary from RTDB:", err);
-        state.reuseLoading = false;
-        reuseLibrary = getStoredReuseLibrary();
-        if (state.mode === "existing") {
-          refreshExistingEventsLists();
-        }
+        reuseLibrary = {};
+        sharedReuseLibraryLoaded = true;
+        sharedReuseLibraryError = err;
+        updateExistingLibraryLoadState();
       }
     );
+  }
+
+  function attachSharedEventRecordsListener() {
+    if (activeEventRecordsUnsubscribe) {
+      activeEventRecordsUnsubscribe();
+      activeEventRecordsUnsubscribe = null;
+    }
+    sharedEventRecords = [];
+    sharedEventRecordsLoaded = false;
+    sharedEventRecordsError = null;
+    updateExistingLibraryLoadState();
+    if (!db || !isFirebaseConfigured) {
+      sharedEventRecordsLoaded = true;
+      sharedEventRecordsError = new Error("Shared event records are unavailable.");
+      updateExistingLibraryLoadState();
+      return;
+    }
+
+    startSharedLibraryLoadTimeout();
+    try {
+      activeEventRecordsUnsubscribe = onSnapshot(
+        collection(db, "events"),
+        { includeMetadataChanges: true },
+        (snapshot) => {
+          if (snapshot.metadata.fromCache) return;
+          sharedEventRecords = snapshot.docs.map((eventDocument) => ({
+            ...eventDocument.data(),
+            id: eventDocument.id,
+            eventId: eventDocument.id,
+          }));
+          sharedEventRecordsLoaded = true;
+          sharedEventRecordsError = null;
+          updateExistingLibraryLoadState();
+        },
+        (err) => {
+          console.error("Could not load shared event records:", err);
+          sharedEventRecords = [];
+          sharedEventRecordsLoaded = true;
+          sharedEventRecordsError = err;
+          updateExistingLibraryLoadState();
+        }
+      );
+    } catch (err) {
+      console.error("Could not subscribe to shared event records:", err);
+      sharedEventRecords = [];
+      sharedEventRecordsLoaded = true;
+      sharedEventRecordsError = err;
+      updateExistingLibraryLoadState();
+    }
   }
 
   // Keep in sync with the other role's page.
@@ -1935,6 +1989,11 @@ loadCachedOrganizations();
       if (!organizerId && !organizerProfile?.email) {
         location.replace(isOrganizerPage ? "EventOrganizerLogin.html" : "../UserTeacher/TeacherLogin.html");
       } else {
+        sharedEventRecordsLoaded = true;
+        sharedReuseLibraryLoaded = true;
+        sharedEventRecordsError = new Error("Sign in to load shared event records.");
+        sharedReuseLibraryError = new Error("Sign in to load shared event preferences.");
+        updateExistingLibraryLoadState();
         signalCreateEventPageReady();
       }
       return;
@@ -1967,15 +2026,9 @@ loadCachedOrganizations();
       }
     }
     root.hidden = false;
-    const userStored = readJSON(`recovibeReuseLibrary_${user.uid}`, null);
-    if (userStored && typeof userStored === "object") {
-      reuseLibrary = { ...reuseLibrary, ...userStored };
-      saveStoredReuseLibrary(reuseLibrary);
-    }
-    if (rtdb) {
-      attachReuseLibraryListener(user.uid);
-      await loadDraftForEditing(user.uid);
-    }
+    attachSharedEventRecordsListener();
+    attachReuseLibraryListener(user.uid);
+    if (rtdb) await loadDraftForEditing(user.uid);
     if (isOrganizerPage) consumeReschedulePrefill();
     signalCreateEventPageReady();
   })).catch((error) => {
@@ -1985,10 +2038,26 @@ loadCachedOrganizations();
 
   function getEventTimestamp(ev) {
     if (!ev) return 0;
-    const raw = ev.date || ev.dateISO || ev.eventDate || ev.startAt || "";
-    if (!raw) return 0;
-    const d = new Date(raw);
-    return isNaN(d.getTime()) ? 0 : d.getTime();
+    const toTimestamp = (value) => {
+      if (value && typeof value.toMillis === "function") return value.toMillis();
+      if (value && typeof value.toDate === "function") return value.toDate().getTime();
+      if (typeof value === "number") return value;
+      if (!value) return 0;
+      const timestamp = new Date(value).getTime();
+      return Number.isNaN(timestamp) ? 0 : timestamp;
+    };
+    return toTimestamp(ev.createdAt) ||
+      toTimestamp(ev.created_at) ||
+      toTimestamp(ev.updatedAt) ||
+      toTimestamp(ev.updated_at);
+  }
+
+  function compareEventsByCreationTime(a, b) {
+    const timestampDifference = getEventTimestamp(b) - getEventTimestamp(a);
+    if (timestampDifference) return timestampDifference;
+    const aId = String(a.id || a.eventId || "");
+    const bId = String(b.id || b.eventId || "");
+    return aId < bId ? -1 : aId > bId ? 1 : 0;
   }
 
   function formatLastHeldDate(dateVal) {
@@ -2046,8 +2115,8 @@ loadCachedOrganizations();
       }
     });
 
-    favoriteEvents.sort((a, b) => getEventTimestamp(b) - getEventTimestamp(a));
-    recentEvents.sort((a, b) => getEventTimestamp(b) - getEventTimestamp(a));
+    favoriteEvents.sort(compareEventsByCreationTime);
+    recentEvents.sort(compareEventsByCreationTime);
 
     const filterFn = (ev) => {
       if (!query) return true;
@@ -2106,9 +2175,9 @@ loadCachedOrganizations();
 
         <div class="ce-status-line" id="reuseStatusLine" aria-live="polite" role="status" hidden></div>
 
-        ${state.reuseLoading && Object.keys(reuseLibrary).length === 0 && loadCurrentUserEvents().length === 0
-          ? '<p role="status">Loading saved events...</p>'
-          : state.reuseError && loadCurrentUserEvents().length === 0
+        ${state.reuseLoading
+          ? '<p role="status">Loading shared events...</p>'
+          : state.reuseError
           ? `
             <div class="ce-existing-error" role="alert">
               <p>Couldn't load events</p>
@@ -2328,6 +2397,7 @@ loadCachedOrganizations();
   }
 
   async function executeSetFavorite({ eventId, favorite, replaceEventId, allowDuplicate, title }) {
+    const uid = getEffectiveUid();
     if (isFirebaseConfigured && functions) {
       try {
         const setFavFn = httpsCallable(functions, "setFavorite");
@@ -2346,53 +2416,57 @@ loadCachedOrganizations();
           err.code === "functions/failed-precondition" ||
           err.code === "functions/already-exists"
         ) {
+          attachReuseLibraryListener(uid);
           throw new Error(errMsg);
         }
         console.warn("Cloud Function setFavorite notice (offline/local fallback):", err);
       }
     }
 
-    // Direct RTDB update if configured
-    if (isFirebaseConfigured && rtdb) {
-      const uid = getEffectiveUid();
-      try {
-        const itemRef = ref(rtdb, `reuseLibrary/${uid}/${eventId}`);
-        const updatePromise = update(itemRef, { favorite: Boolean(favorite), updatedAt: Date.now() });
-        const timeoutPromise = new Promise((_, reject) =>
-          setTimeout(() => reject(new Error("RTDB timeout")), 1500)
-        );
-        await Promise.race([updatePromise, timeoutPromise]);
-        if (replaceEventId) {
-          const repRef = ref(rtdb, `reuseLibrary/${uid}/${replaceEventId}`);
-          await Promise.race([
-            update(repRef, { favorite: false, updatedAt: Date.now() }),
-            new Promise((_, reject) => setTimeout(() => reject(new Error("RTDB timeout")), 1500))
-          ]);
-        }
-      } catch (rtdbErr) {
-        console.warn("RTDB update notice (using local storage fallback):", rtdbErr.message || rtdbErr);
-      }
+    if (!isFirebaseConfigured || !rtdb || !uid) {
+      throw new Error("Shared favorites are unavailable.");
     }
 
-    return { success: true };
+    try {
+      const itemRef = ref(rtdb, `reuseLibrary/${uid}/${eventId}`);
+      const updatePromise = update(itemRef, { favorite: Boolean(favorite), updatedAt: Date.now() });
+      const timeoutPromise = new Promise((_, reject) =>
+        setTimeout(() => reject(new Error("RTDB timeout")), 1500)
+      );
+      await Promise.race([updatePromise, timeoutPromise]);
+      if (replaceEventId) {
+        const repRef = ref(rtdb, `reuseLibrary/${uid}/${replaceEventId}`);
+        await Promise.race([
+          update(repRef, { favorite: false, updatedAt: Date.now() }),
+          new Promise((_, reject) => setTimeout(() => reject(new Error("RTDB timeout")), 1500))
+        ]);
+      }
+      return { success: true };
+    } catch (rtdbError) {
+      console.warn("Could not update shared favorites in RTDB:", rtdbError);
+      attachReuseLibraryListener(uid);
+      throw rtdbError;
+    }
   }
 
   async function executeSetHidden({ eventId, hidden }) {
-    if (isFirebaseConfigured && rtdb) {
-      const uid = getEffectiveUid();
-      try {
-        const itemRef = ref(rtdb, `reuseLibrary/${uid}/${eventId}`);
-        const updatePromise = update(itemRef, { hidden: Boolean(hidden), updatedAt: Date.now() });
-        const timeoutPromise = new Promise((_, reject) =>
-          setTimeout(() => reject(new Error("RTDB timeout")), 1500)
-        );
-        await Promise.race([updatePromise, timeoutPromise]);
-        return { success: true };
-      } catch (err) {
-        console.warn("Could not update hidden in RTDB:", err.message || err);
-      }
+    const uid = getEffectiveUid();
+    if (!isFirebaseConfigured || !rtdb || !uid) {
+      throw new Error("Shared event preferences are unavailable.");
     }
-    return { success: true };
+    try {
+      const itemRef = ref(rtdb, `reuseLibrary/${uid}/${eventId}`);
+      const updatePromise = update(itemRef, { hidden: Boolean(hidden), updatedAt: Date.now() });
+      const timeoutPromise = new Promise((_, reject) =>
+        setTimeout(() => reject(new Error("RTDB timeout")), 1500)
+      );
+      await Promise.race([updatePromise, timeoutPromise]);
+      return { success: true };
+    } catch (err) {
+      console.warn("Could not update hidden in RTDB:", err);
+      attachReuseLibraryListener(uid);
+      throw err;
+    }
   }
 
   async function handleConfirmActionClick(btn) {
@@ -2423,7 +2497,6 @@ loadCachedOrganizations();
           favorite: false,
           updatedAt: Date.now(),
         };
-        saveStoredReuseLibrary(reuseLibrary);
         closeActiveConfirmation();
         announceStatus(`“${title}” moved back to Recently Events.`);
 
@@ -2436,7 +2509,6 @@ loadCachedOrganizations();
               favorite: true,
               updatedAt: Date.now(),
             };
-            saveStoredReuseLibrary(reuseLibrary);
             refreshExistingEventsLists();
             announceStatus(err.message || "Failed to update favorites.", true);
           }
@@ -2448,7 +2520,6 @@ loadCachedOrganizations();
           hidden: reuseLibrary[eventId]?.hidden || false,
           updatedAt: Date.now(),
         };
-        saveStoredReuseLibrary(reuseLibrary);
         closeActiveConfirmation();
         announceStatus(`Added “${title}” to Favorite Events.`);
 
@@ -2460,7 +2531,6 @@ loadCachedOrganizations();
               reuseLibrary[eventId].favorite = false;
               reuseLibrary[eventId].updatedAt = Date.now();
             }
-            saveStoredReuseLibrary(reuseLibrary);
             refreshExistingEventsLists();
             announceStatus(err.message || "Failed to add to favorites.", true);
           }
@@ -2477,7 +2547,6 @@ loadCachedOrganizations();
           reuseLibrary[replaceId].favorite = false;
           reuseLibrary[replaceId].updatedAt = Date.now();
         }
-        saveStoredReuseLibrary(reuseLibrary);
         closeActiveConfirmation();
         announceStatus(`Added “${title}” to Favorite Events.`);
 
@@ -2491,7 +2560,6 @@ loadCachedOrganizations();
             if (replaceId && reuseLibrary[replaceId]) {
               reuseLibrary[replaceId].favorite = true;
             }
-            saveStoredReuseLibrary(reuseLibrary);
             refreshExistingEventsLists();
             announceStatus(err.message || "Failed to replace favorite.", true);
           }
@@ -2503,7 +2571,6 @@ loadCachedOrganizations();
           hidden: reuseLibrary[eventId]?.hidden || false,
           updatedAt: Date.now(),
         };
-        saveStoredReuseLibrary(reuseLibrary);
         closeActiveConfirmation();
         announceStatus(`Added “${title}” to Favorite Events.`);
 
@@ -2514,7 +2581,6 @@ loadCachedOrganizations();
             if (reuseLibrary[eventId]) {
               reuseLibrary[eventId].favorite = false;
             }
-            saveStoredReuseLibrary(reuseLibrary);
             refreshExistingEventsLists();
             announceStatus(err.message || "Failed to add favorite.", true);
           }
@@ -2525,7 +2591,6 @@ loadCachedOrganizations();
           hidden: true,
           updatedAt: Date.now(),
         };
-        saveStoredReuseLibrary(reuseLibrary);
         state.activeConfirm = null;
 
         if (undoTimeouts.has(eventId)) {
@@ -2544,7 +2609,11 @@ loadCachedOrganizations();
           try {
             await executeSetHidden({ eventId, hidden: true });
           } catch (err) {
-            console.warn("Could not update hidden in RTDB:", err);
+            if (undoTimeouts.has(eventId)) {
+              clearTimeout(undoTimeouts.get(eventId));
+              undoTimeouts.delete(eventId);
+            }
+            announceStatus(err.message || "Could not remove the event from Recently Events.", true);
           }
         })();
       }
@@ -2564,7 +2633,6 @@ loadCachedOrganizations();
     const title = eventObj ? (eventObj.title || eventObj.eventName || "Event") : "Event";
 
     reuseLibrary[eventId] = { ...(reuseLibrary[eventId] || {}), hidden: false, updatedAt: Date.now() };
-    saveStoredReuseLibrary(reuseLibrary);
     refreshExistingEventsLists();
     announceStatus(`Restored “${title}” to Recently Events.`);
 
@@ -2572,7 +2640,7 @@ loadCachedOrganizations();
       try {
         await executeSetHidden({ eventId, hidden: false });
       } catch (err) {
-        console.warn("Could not sync undo hidden to RTDB:", err);
+        announceStatus(err.message || "Could not restore the event to Recently Events.", true);
       }
     })();
   }
@@ -2626,6 +2694,7 @@ loadCachedOrganizations();
     if (retryBtn) {
       retryBtn.addEventListener("click", () => {
         attachReuseLibraryListener(currentAuthUid);
+        attachSharedEventRecordsListener();
       });
     }
   }
@@ -2685,7 +2754,6 @@ loadCachedOrganizations();
                   reuseLibrary[repId].favorite = false;
                   reuseLibrary[repId].updatedAt = Date.now();
                 }
-                saveStoredReuseLibrary(reuseLibrary);
                 showToast(`Added “${title}” to Favorite Events.`);
                 await executeSetFavorite({ eventId, favorite: true, replaceEventId: repId, title });
               } catch (e) {
@@ -2696,7 +2764,6 @@ loadCachedOrganizations();
             onCancel: async () => {
               try {
                 reuseLibrary[eventId] = { ...(reuseLibrary[eventId] || {}), favorite: true, hidden: false, updatedAt: Date.now() };
-                saveStoredReuseLibrary(reuseLibrary);
                 showToast(`Added “${title}” to Favorite Events.`);
                 await executeSetFavorite({ eventId, favorite: true, allowDuplicate: true, title });
               } catch (e) {
@@ -2708,7 +2775,6 @@ loadCachedOrganizations();
         });
       } else {
         reuseLibrary[eventId] = { ...(reuseLibrary[eventId] || {}), favorite: true, hidden: false, updatedAt: Date.now() };
-        saveStoredReuseLibrary(reuseLibrary);
         showToast(`Added “${title}” to Favorite Events.`);
         await executeSetFavorite({ eventId, favorite: true, title });
       }
@@ -3813,7 +3879,7 @@ loadCachedOrganizations();
             state.favoriteTemplateFingerprint = "";
           }
           if (newMode === "existing") {
-            state.reuseLoading = false;
+            state.reuseLoading = !(sharedEventRecordsLoaded && sharedReuseLibraryLoaded);
           }
           state.mode = newMode;
           render();
@@ -3832,7 +3898,7 @@ loadCachedOrganizations();
       state.copiedFrom = null;
       state.editingEventId = null;
       state.activeConfirm = null;
-      state.reuseLoading = false;
+      state.reuseLoading = !(sharedEventRecordsLoaded && sharedReuseLibraryLoaded);
     }
     state.mode = newMode;
     render();

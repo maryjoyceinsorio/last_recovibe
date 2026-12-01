@@ -3602,11 +3602,6 @@
           ],
         },
         {
-          value: "JPCS",
-          label: "JPCS",
-          aliases: ["JPCS", "Junior Philippine Computer Society"],
-        },
-        {
           value: "PIIE",
           label: "PIIE",
           aliases: [
@@ -3660,6 +3655,11 @@
           .replace(/[\u0300-\u036f]/g, "")
           .toLowerCase()
           .replace(/[^a-z0-9]/g, "");
+      const isJpcsOrganizationValue = (value) => {
+        const identifier = normalizeOrganizationIdentifier(value);
+        return identifier.includes("jpcs") ||
+          identifier.includes("juniorphilippinecomputersociety");
+      };
       const organizationAliasKeys = (organization) =>
         new Set(
           [organization.value, ...organization.aliases]
@@ -3756,9 +3756,11 @@
         const dynamicOptions = [];
 
         rawEventsMap.forEach((event) => {
-          const values = eventOrganizationValues(event).filter(
-            (value) => normalizeOrganizationIdentifier(value) !== "campusstudentcouncil",
-          );
+          const values = eventOrganizationValues(event).filter((value) => {
+            const identifier = normalizeOrganizationIdentifier(value);
+            return identifier !== "campusstudentcouncil" &&
+              !isJpcsOrganizationValue(value);
+          });
           const aliasKeys = new Set(values.map(normalizeOrganizationIdentifier).filter(Boolean));
           if (!aliasKeys.size) return;
 

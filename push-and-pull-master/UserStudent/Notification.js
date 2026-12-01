@@ -455,6 +455,22 @@ function deterministicId(type, eventId, timestamp) {
   return `${type}-${eventId}-${timestamp}`;
 }
 
+function getEventCancellationReason(event) {
+  const history = Array.isArray(event.approvalHistory)
+    ? event.approvalHistory
+    : [];
+  const cancellation = [...history].reverse().find((entry) =>
+    String(entry?.action || "").trim().toLowerCase() === "cancelled",
+  );
+  return String(
+    event.cancellationReason ||
+    event.cancellation?.reason ||
+    cancellation?.note ||
+    cancellation?.reason ||
+    "",
+  ).trim();
+}
+
 function derivedItems() {
   const now = Date.now();
   const derived = [];
@@ -534,6 +550,9 @@ function derivedItems() {
       const updatedAt = toMillis(event.updatedAt);
       if (!updatedAt) return;
       const type = status === "rescheduled" ? "rescheduled" : "cancelled";
+      const cancellationReason = type === "cancelled"
+        ? getEventCancellationReason(event)
+        : "";
       derived.push({
         id: deterministicId(type, eventId, updatedAt),
         eventId,
@@ -541,7 +560,9 @@ function derivedItems() {
         title: status === "rescheduled" ? `${title} was rescheduled` : `${title} was cancelled`,
         message: status === "rescheduled"
           ? "The event schedule has changed."
-          : "The organizer cancelled this event.",
+          : cancellationReason
+            ? `The organizer cancelled this event. Reason: ${cancellationReason}`
+            : "The organizer cancelled this event.",
         createdAtMillis: updatedAt,
         read: false,
         source: "derived",

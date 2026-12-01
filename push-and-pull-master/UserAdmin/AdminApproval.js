@@ -3577,11 +3577,11 @@ import { eventBoundaryMillis } from "../UserEventOrganizer/eventOrganizerDashboa
 
         const confirmMsg =
           decision === "approve"
-            ? "Approve this proposal and advance to the next step?"
+            ? "Are you sure you want to approve this event proposal? This will advance it to the next step."
             : decision === "revise"
             ? "Request changes from the organizer for this proposal?"
-            : "Reject this event proposal?";
-        if (!confirm(confirmMsg)) return;
+            : "Are you sure you want to disapprove this event proposal?";
+        if (!window.confirm(confirmMsg)) return;
 
         // Disable buttons
         [btnApprove, btnRevise, btnReject].forEach((b) => {

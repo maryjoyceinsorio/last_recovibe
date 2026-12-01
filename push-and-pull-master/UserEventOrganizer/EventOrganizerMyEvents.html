@@ -480,9 +480,6 @@
             <button type="button" class="tracker-btn tracker-btn-outline" id="btnTrackerEdit" hidden>Continue editing</button>
             <button type="button" class="tracker-btn tracker-btn-danger" id="btnTrackerDelete" hidden>Delete</button>
             <a class="tracker-btn tracker-btn-outline" id="btnTrackerScan" href="#" hidden>Scan attendance</a>
-            <button type="button" class="tracker-btn tracker-btn-outline" id="btnTrackerRemind">
-              Remind Approver
-            </button>
             <button type="button" class="tracker-btn tracker-btn-danger" id="btnTrackerCancel">
               Cancel Proposal
             </button>
@@ -500,6 +497,43 @@
           </div>
         </footer>
       </div>
+    </div>
+
+    <div class="my-events-dialog-overlay" id="trackerCancelReasonOverlay" hidden>
+      <section
+        class="my-events-dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="trackerCancelReasonTitle"
+        aria-describedby="trackerCancelReasonDescription"
+      >
+        <h2 id="trackerCancelReasonTitle">Cancel this event?</h2>
+        <p id="trackerCancelReasonDescription">
+          Enter the reason students will see in their in-app notification.
+        </p>
+        <label for="trackerCancelReasonInput">Cancellation reason/message</label>
+        <textarea
+          id="trackerCancelReasonInput"
+          rows="4"
+          required
+          placeholder="Explain why this event is being cancelled."
+          aria-describedby="trackerCancelReasonDescription trackerCancelReasonFeedback"
+        ></textarea>
+        <p
+          id="trackerCancelReasonFeedback"
+          class="my-events-dialog-feedback is-error"
+          role="alert"
+          hidden
+        ></p>
+        <div class="my-events-dialog-actions">
+          <button type="button" class="my-events-dialog-secondary" id="trackerCancelReasonBack">
+            Back
+          </button>
+          <button type="button" class="my-events-dialog-danger" id="trackerCancelReasonSubmit">
+            Confirm cancellation
+          </button>
+        </div>
+      </section>
     </div>
 
     <div

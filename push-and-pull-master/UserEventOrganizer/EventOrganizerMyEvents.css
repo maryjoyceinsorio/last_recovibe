@@ -1352,6 +1352,34 @@ body.my-events-dialog-open {
   line-height: 1.5;
 }
 
+.my-events-dialog label {
+  display: block;
+  margin-top: 16px;
+  color: var(--ink);
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.my-events-dialog textarea {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 110px;
+  margin-top: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #fff;
+  color: var(--ink);
+  font: inherit;
+  line-height: 1.45;
+  resize: vertical;
+}
+
+.my-events-dialog textarea:focus {
+  border-color: var(--maroon);
+  outline: 3px solid rgb(122 31 46 / 16%);
+}
+
 .my-events-dialog-actions {
   display: flex;
   flex-wrap: wrap;

@@ -694,6 +694,9 @@ form.addEventListener("submit", async (event) => {
       "Student registration is not configured yet. Please contact support.";
     return;
   }
+  if (!window.confirm(
+    "Are you sure you want to create this student account with the entered details?",
+  )) return;
 
   const lastName = valueOf(fields.lastName);
   const firstName = valueOf(fields.firstName);

@@ -188,7 +188,11 @@ import { recordCalendarEventOverride } from "../calendarEventVisibility.mjs";
   const trackerReplaceDriveError = document.getElementById("trackerReplaceDriveError");
   const btnTrackerReplaceConfirm = document.getElementById("btnTrackerReplaceConfirm");
   const btnTrackerReplaceCancel = document.getElementById("btnTrackerReplaceCancel");
-  const btnTrackerRemind = document.getElementById("btnTrackerRemind");
+  const trackerCancelReasonOverlay = document.getElementById("trackerCancelReasonOverlay");
+  const trackerCancelReasonInput = document.getElementById("trackerCancelReasonInput");
+  const trackerCancelReasonFeedback = document.getElementById("trackerCancelReasonFeedback");
+  const trackerCancelReasonBack = document.getElementById("trackerCancelReasonBack");
+  const trackerCancelReasonSubmit = document.getElementById("trackerCancelReasonSubmit");
   const btnTrackerCancel = document.getElementById("btnTrackerCancel");
   const btnTrackerResubmit = document.getElementById("btnTrackerResubmit");
   const btnTrackerPublish = document.getElementById("btnTrackerPublish");
@@ -206,6 +210,8 @@ import { recordCalendarEventOverride } from "../calendarEventVisibility.mjs";
 
   let activeTrackingEventId = null;
   let activeReplacingFileId = null;
+  let pendingCancellationEventId = null;
+  let cancellationReasonReturnFocus = null;
   let cancelledEventExpiryTimer = null;
   let approvalReceiptReturnFocus = null;
   let approvalReceiptPreviousOverflow = "";
@@ -1772,6 +1778,52 @@ import { recordCalendarEventOverride } from "../calendarEventVisibility.mjs";
     }
   }
 
+  function openTrackerCancellationReason(eventId) {
+    if (
+      !trackerCancelReasonOverlay ||
+      !trackerCancelReasonInput ||
+      !trackerCancelReasonFeedback
+    ) {
+      window.alert("The cancellation reason form is unavailable. The event was not cancelled.");
+      return;
+    }
+    pendingCancellationEventId = String(eventId || "");
+    cancellationReasonReturnFocus = document.activeElement;
+    trackerCancelReasonInput.value = "";
+    trackerCancelReasonFeedback.textContent = "";
+    trackerCancelReasonFeedback.hidden = true;
+    trackerCancelReasonOverlay.hidden = false;
+    document.body.classList.add("my-events-dialog-open");
+    window.requestAnimationFrame(() => trackerCancelReasonInput.focus());
+  }
+
+  function closeTrackerCancellationReason() {
+    if (!trackerCancelReasonOverlay) return;
+    trackerCancelReasonOverlay.hidden = true;
+    document.body.classList.remove("my-events-dialog-open");
+    pendingCancellationEventId = null;
+    if (cancellationReasonReturnFocus?.isConnected) {
+      cancellationReasonReturnFocus.focus();
+    }
+    cancellationReasonReturnFocus = null;
+  }
+
+  async function submitTrackerCancellationReason() {
+    const cancellationReason = String(trackerCancelReasonInput?.value || "").trim();
+    if (!cancellationReason) {
+      if (trackerCancelReasonFeedback) {
+        trackerCancelReasonFeedback.textContent = "Enter a cancellation reason before continuing.";
+        trackerCancelReasonFeedback.hidden = false;
+      }
+      trackerCancelReasonInput?.focus();
+      return;
+    }
+    const eventId = pendingCancellationEventId;
+    if (!eventId) return;
+    closeTrackerCancellationReason();
+    await finalizeCancelEvent(eventId, cancellationReason);
+  }
+
   function getReviewOutcome(value) {
     const raw = String(value ?? "").trim().toLowerCase().replace(/[\s_-]+/g, " ");
     if (/reject|disapprov/.test(raw)) {
@@ -2270,20 +2322,6 @@ import { recordCalendarEventOverride } from "../calendarEventVisibility.mjs";
     }
 
     // 4. Action Buttons State
-    const activeReviewers = membersList.filter((m) => m.status === "review");
-    if (btnTrackerRemind) {
-      if (activeReviewers.length > 1) {
-        btnTrackerRemind.textContent = `Remind ${activeReviewers.length} approvers`;
-        btnTrackerRemind.disabled = false;
-      } else if (activeReviewers.length === 1) {
-        btnTrackerRemind.textContent = `Remind ${activeReviewers[0].label}`;
-        btnTrackerRemind.disabled = false;
-      } else {
-        btnTrackerRemind.textContent = "Remind Approver";
-        btnTrackerRemind.disabled = true;
-      }
-    }
-
     if (btnTrackerResubmit) {
       const isRevisionState = ["revision", "rejected", "expired"].includes(effStatus) ||
         anyChangesRequested || Boolean(reviewFeedback);
@@ -2334,7 +2372,6 @@ import { recordCalendarEventOverride } from "../calendarEventVisibility.mjs";
       btnTrackerScan.href = getScanAttendanceHref(event);
       btnTrackerScan.textContent = "Scan attendance";
     }
-    if (btnTrackerRemind) btnTrackerRemind.hidden = isDraft || isExpired || isReviewOutcome || isCancelled;
     if (btnTrackerPublish) {
       btnTrackerPublish.hidden = isDraft || isExpired || isReviewOutcome || isCancelled;
     }
@@ -2679,7 +2716,12 @@ import { recordCalendarEventOverride } from "../calendarEventVisibility.mjs";
 
   async function cancelFirestoreProposal(
     eventId,
-    { allowLegacy = false, requirePending = false, returnNullIfMissing = false } = {},
+    {
+      allowLegacy = false,
+      requirePending = false,
+      returnNullIfMissing = false,
+      cancellationReason = "",
+    } = {},
   ) {
     const event = findOrganizerEvent(eventId);
     const activeUser = auth?.currentUser;
@@ -2742,14 +2784,14 @@ import { recordCalendarEventOverride } from "../calendarEventVisibility.mjs";
         action: "cancelled",
         by: activeUser.displayName || activeUser.email || "Event Organizer",
         at: now,
-        note: "Cancelled by organizer.",
+        note: cancellationReason,
       }),
     });
 
     return { event, activeEventId };
   }
 
-  async function cancelRealtimeProposal(eventId) {
+  async function cancelRealtimeProposal(eventId, cancellationReason) {
     if (!rtdb) return null;
     const event = findOrganizerEvent(eventId);
     const activeUser = auth?.currentUser;
@@ -2798,6 +2840,17 @@ import { recordCalendarEventOverride } from "../calendarEventVisibility.mjs";
       [`events/${activeEventId}/isPublished`]: false,
       [`events/${activeEventId}/cancelledAt`]: now,
       [`events/${activeEventId}/updatedAt`]: now,
+      [`events/${activeEventId}/approvalHistory`]: [
+        ...(Array.isArray(latestEvent.approvalHistory)
+          ? latestEvent.approvalHistory
+          : []),
+        {
+          action: "cancelled",
+          by: activeUser.displayName || activeUser.email || "Event Organizer",
+          at: now,
+          note: cancellationReason,
+        },
+      ],
     };
     const approvalRef = ref(rtdb, `approvals/${activeEventId}`);
     const approvalSnapshot = await get(approvalRef);
@@ -2810,7 +2863,12 @@ import { recordCalendarEventOverride } from "../calendarEventVisibility.mjs";
     return { event, activeEventId };
   }
 
-  async function ensureFirestoreCancellationState(eventId, activeUser, now) {
+  async function ensureFirestoreCancellationState(
+    eventId,
+    activeUser,
+    now,
+    cancellationReason,
+  ) {
     if (!firestoreDb) return null;
     try {
       const eventRef = doc(firestoreDb, "events", eventId);
@@ -2828,14 +2886,36 @@ import { recordCalendarEventOverride } from "../calendarEventVisibility.mjs";
       if (!isUidOwner && !isOrgOwner) {
         throw new Error("You don't have permission to update this event.");
       }
-      await updateDoc(eventRef, {
+      const cancellationHistory = Array.isArray(latestEvent.approvalHistory)
+        ? latestEvent.approvalHistory
+        : [];
+      const reasonAlreadyStored =
+        String(latestEvent.cancellationReason || latestEvent.cancellation?.reason || "").trim() ===
+          cancellationReason ||
+        cancellationHistory.some((entry) =>
+          normalizeStatus(entry?.action) === "cancelled" &&
+          String(entry?.note || entry?.reason || "").trim() === cancellationReason,
+        );
+      if (normalizeStatus(latestEvent.status) === "cancelled" && reasonAlreadyStored) {
+        return null;
+      }
+      const updatePayload = {
         status: "cancelled",
         approvalStatus: "cancelled",
         published: false,
         isPublished: false,
         cancelledAt: now,
         updatedAt: now,
-      });
+      };
+      if (!reasonAlreadyStored) {
+        updatePayload.approvalHistory = arrayUnion({
+          action: "cancelled",
+          by: activeUser.displayName || activeUser.email || "Event Organizer",
+          at: now,
+          note: cancellationReason,
+        });
+      }
+      await updateDoc(eventRef, updatePayload);
       return null;
     } catch (error) {
       console.error("[My Events] Could not synchronize the Firestore cancellation state:", error);
@@ -2843,7 +2923,16 @@ import { recordCalendarEventOverride } from "../calendarEventVisibility.mjs";
     }
   }
 
-  async function handleCancelEvent(eventId) {
+  function handleCancelEvent(eventId) {
+    openTrackerCancellationReason(eventId);
+  }
+
+  async function finalizeCancelEvent(eventId, cancellationReason) {
+    cancellationReason = String(cancellationReason || "").trim();
+    if (!cancellationReason) {
+      window.alert("Enter a cancellation reason before continuing.");
+      return;
+    }
     const event = findOrganizerEvent(eventId);
     const activeUser = auth?.currentUser;
     if (!event) {
@@ -2854,21 +2943,21 @@ import { recordCalendarEventOverride } from "../calendarEventVisibility.mjs";
       window.alert("Your sign-in session changed. Please refresh and try again.");
       return;
     }
-    if (!window.confirm("Are you sure you want to cancel this event proposal?")) return;
 
     try {
       let activeEventId;
       if (event.firestoreSubmission) {
-        const cancelledEvent = await cancelFirestoreProposal(eventId);
+        const cancelledEvent = await cancelFirestoreProposal(eventId, { cancellationReason });
         activeEventId = cancelledEvent.activeEventId;
         cancelledEvent.event.status = "cancelled";
         cancelledEvent.event.approvalStatus = "cancelled";
+        cancelledEvent.event.cancellationReason = cancellationReason;
       } else {
         if (!functions) throw new Error("The cancellation service is unavailable. Try again later.");
         try {
           await httpsCallable(functions, "cancelEvent")({
             eventId,
-            reason: "Cancelled by organizer.",
+            reason: cancellationReason,
           });
         } catch (serviceError) {
           console.error("[My Events] cancelEvent service failed; attempting verified Firestore fallback:", serviceError);
@@ -2878,8 +2967,11 @@ import { recordCalendarEventOverride } from "../calendarEventVisibility.mjs";
               allowLegacy: true,
               requirePending: true,
               returnNullIfMissing: true,
+              cancellationReason,
             });
-            if (!cancelledEvent) cancelledEvent = await cancelRealtimeProposal(eventId);
+            if (!cancelledEvent) {
+              cancelledEvent = await cancelRealtimeProposal(eventId, cancellationReason);
+            }
             if (!cancelledEvent) {
               throw new Error("This event is no longer available.");
             }
@@ -2891,6 +2983,7 @@ import { recordCalendarEventOverride } from "../calendarEventVisibility.mjs";
           activeEventId = cancelledEvent.activeEventId;
           cancelledEvent.event.status = "cancelled";
           cancelledEvent.event.approvalStatus = "cancelled";
+          cancelledEvent.event.cancellationReason = cancellationReason;
         }
         event.status = "cancelled";
         activeEventId = String(event.eventId || event.id);
@@ -2904,6 +2997,7 @@ import { recordCalendarEventOverride } from "../calendarEventVisibility.mjs";
       event.approvalStatus = "cancelled";
       event.published = false;
       event.isPublished = false;
+      event.cancellationReason = cancellationReason;
       event.cancelledAt = now;
       event.updatedAt = now;
       const overrideRecorded = recordCalendarEventChange(activeEventId, "cancelled");
@@ -2911,6 +3005,7 @@ import { recordCalendarEventOverride } from "../calendarEventVisibility.mjs";
         activeEventId,
         activeUser,
         now,
+        cancellationReason,
       );
       const mirrorFailures = await updateRealtimeCalendarCopies(
         activeEventId,
@@ -2985,57 +3080,6 @@ import { recordCalendarEventOverride } from "../calendarEventVisibility.mjs";
     } catch (err) {
       console.error("Could not prepare proposal for resubmission:", err);
       window.alert(err.message || "Could not prepare this proposal for resubmission.");
-    }
-  }
-
-  async function handleRemindApprovers(eventId) {
-    try {
-      const event = findOrganizerEvent(eventId);
-      if (!event) throw new Error("This event is no longer available. Refresh your submissions and try again.");
-      let eventRef = null;
-      let activeUser = null;
-      let approval;
-      if (event.firestoreSubmission) {
-        const ownedEvent = await getOwnedFirestoreEvent(eventId);
-        eventRef = ownedEvent.eventRef;
-        activeUser = ownedEvent.activeUser;
-        approval = buildFirestoreApproval(ownedEvent.latestEvent);
-      } else {
-        approval = getHistoryBasedApproval(event);
-      }
-      const activeReviewers = Object.values(approval.members || {})
-        .filter((member) => member.status === "review");
-      if (!activeReviewers.length) {
-        window.alert("There are no active approvers to remind right now.");
-        return;
-      }
-
-      const reviewerNames = activeReviewers.map((member) => member.label).join(", ");
-      if (!window.confirm(`Send a reminder to ${reviewerNames}?`)) return;
-
-      const now = Date.now();
-      if (eventRef) {
-        await updateDoc(eventRef, {
-          updatedAt: now,
-          approvalHistory: arrayUnion({
-            action: "reminded",
-            by: activeUser.displayName || activeUser.email || "Event Organizer",
-            at: now,
-            note: `Reminder sent to ${reviewerNames}.`,
-            targetApprovers: activeReviewers.map(({ key, label }) => ({ key, label })),
-          }),
-        });
-      } else {
-        if (!functions) throw new Error("The reminder service is unavailable. Try again later.");
-        await httpsCallable(functions, "remindApprovers")({
-          eventId,
-          keys: activeReviewers.map(({ key }) => key),
-        });
-      }
-      window.alert(`Reminder logged for ${reviewerNames}.`);
-    } catch (err) {
-      console.error("Could not log approver reminder:", err);
-      window.alert(err.message || "Could not send the approver reminder.");
     }
   }
 
@@ -3173,8 +3217,27 @@ import { recordCalendarEventOverride } from "../calendarEventVisibility.mjs";
         closeApprovalReceipt();
         return;
       }
+      if (e.key === "Escape" && trackerCancelReasonOverlay && !trackerCancelReasonOverlay.hidden) {
+        closeTrackerCancellationReason();
+        return;
+      }
       if (e.key === "Escape" && trackerModalOverlay && !trackerModalOverlay.hidden) {
         closeApprovalTracker();
+      }
+    });
+
+    trackerCancelReasonBack?.addEventListener("click", closeTrackerCancellationReason);
+    trackerCancelReasonSubmit?.addEventListener("click", () => {
+      void submitTrackerCancellationReason();
+    });
+    trackerCancelReasonInput?.addEventListener("input", () => {
+      if (trackerCancelReasonInput.value.trim() && trackerCancelReasonFeedback) {
+        trackerCancelReasonFeedback.hidden = true;
+      }
+    });
+    trackerCancelReasonOverlay?.addEventListener("click", (event) => {
+      if (event.target === trackerCancelReasonOverlay) {
+        closeTrackerCancellationReason();
       }
     });
 
@@ -3188,10 +3251,6 @@ import { recordCalendarEventOverride } from "../calendarEventVisibility.mjs";
 
     btnTrackerResubmit?.addEventListener("click", () => {
       if (activeTrackingEventId) handleResubmitEvent(activeTrackingEventId);
-    });
-
-    btnTrackerRemind?.addEventListener("click", () => {
-      if (activeTrackingEventId) handleRemindApprovers(activeTrackingEventId);
     });
 
     btnTrackerEdit?.addEventListener("click", () => {
