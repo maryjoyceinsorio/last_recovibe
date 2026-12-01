@@ -64,6 +64,10 @@ import { recordCalendarEventOverride } from "../calendarEventVisibility.mjs";
   let activeEventsListenerRef = null;
   const realtimeDatabaseConfigured = Boolean(rtdb?.app?.options?.databaseURL);
   const firestoreDb = db;
+  const approvalNoteForDisplay = (note) =>
+    note === "Automatically bypassed because no venue conflict was found."
+      ? "Automatically waived because no venue conflict was detected."
+      : note;
 
   function signalMyEventsPageReady() {
     if (pageLoadSignaled) return;
@@ -680,7 +684,7 @@ import { recordCalendarEventOverride } from "../calendarEventVisibility.mjs";
         status,
         note: stageState.state === "current" && !hasApprover
           ? "No approver assigned"
-          : historyEntry?.note || "",
+          : approvalNoteForDisplay(historyEntry?.note || ""),
         updatedAt: historyEntry?.timestamp || historyEntry?.at || historyEntry?.createdAt || null,
         approvedByName: historyEntry?.decidedByName || historyEntry?.by || "",
       };
@@ -824,6 +828,20 @@ import { recordCalendarEventOverride } from "../calendarEventVisibility.mjs";
       hour: "numeric",
       minute: "2-digit",
     });
+  }
+
+  function isCompletedTrackerStep(status) {
+    const normalized = String(status || "").trim().toLowerCase().replace(/[\s_-]+/g, "");
+    return ["ok", "approved", "approvedandforwarded", "forwarded", "reviewed", "complete", "completed", "done"]
+      .includes(normalized);
+  }
+
+  function formatApprovalStageDisplayTitle(value) {
+    const title = String(value || "").trim();
+    if (!title || /^(submitted|finish)$/i.test(title) || /(?:^|\s)review$/i.test(title)) {
+      return title;
+    }
+    return `${title} Review`;
   }
 
   function toApprovalDate(value) {
@@ -1415,7 +1433,8 @@ import { recordCalendarEventOverride } from "../calendarEventVisibility.mjs";
       } else {
         allApproved = false;
       }
-      return `<span class="approval-segment ${segmentClass}" title="Step ${member.step} of ${totalSteps}: ${escapeHtml(member.label)} (${member.status})" aria-label="Step ${member.step} of ${totalSteps}: ${escapeHtml(member.label)}, ${escapeHtml(member.status)}"></span>`;
+      const stageTitle = formatApprovalStageDisplayTitle(member.label);
+      return `<span class="approval-segment ${segmentClass}" title="Step ${member.step} of ${totalSteps}: ${escapeHtml(stageTitle)} (${member.status})" aria-label="Step ${member.step} of ${totalSteps}: ${escapeHtml(stageTitle)}, ${escapeHtml(member.status)}"></span>`;
     })
       .join("");
 
@@ -1909,21 +1928,31 @@ import { recordCalendarEventOverride } from "../calendarEventVisibility.mjs";
 
     const stepsMarkup = membersList
       .map((member, index) => {
-        const isOk = member.status === "ok";
+        const isCompleted = isCompletedTrackerStep(member.status);
         const isReview = member.status === "review";
         const isRev = member.status === "rev";
         const isRej = member.status === "rej";
         const isPaused = anyChangesRequested && member.status === "wait";
+        const stageTitle = formatApprovalStageDisplayTitle(member.label);
 
         let dotClass = "is-wait";
         let dotContent = "—";
         let statusText = "Waiting";
+        let reviewedDate = "";
 
-        if (isOk) {
+        if (isCompleted) {
           dotClass = "is-ok";
           dotContent = `<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2.5" width="14" height="14"><polyline points="4 10 8 14 16 6"/></svg>`;
-          const approvedAt = formatDateTime(member.updatedAt);
-          statusText = approvedAt ? `Approved ${approvedAt}` : "Approved";
+          statusText = "Reviewed the Proposal";
+          const reviewedAt = toApprovalDate(member.updatedAt);
+          reviewedDate = reviewedAt
+            ? reviewedAt.toLocaleDateString("en-US", {
+                month: "short",
+                day: "numeric",
+                year: "numeric",
+                timeZone: "Asia/Manila",
+              })
+            : "";
         } else if (isReview) {
           dotClass = "is-review";
           dotContent = `<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" width="14" height="14"><circle cx="10" cy="10" r="7"/><polyline points="10 6 10 10 13 12"/></svg>`;
@@ -1941,7 +1970,7 @@ import { recordCalendarEventOverride } from "../calendarEventVisibility.mjs";
           statusText = "Paused";
         }
 
-        const isLineFinished = isOk;
+        const isLineFinished = isCompleted;
         const isActive = isReview || isRev;
 
         return `
@@ -1952,8 +1981,9 @@ import { recordCalendarEventOverride } from "../calendarEventVisibility.mjs";
             </div>
             <div class="timeline-content-col">
               <span class="timeline-step-tag">STEP ${member.step || index + 1}</span>
-              <strong class="timeline-step-name">${escapeHtml(member.label)}</strong>
+              <strong class="timeline-step-name">${escapeHtml(stageTitle)}</strong>
               <span class="timeline-step-status">${escapeHtml(statusText)}</span>
+              ${reviewedDate ? `<span class="timeline-step-status">${escapeHtml(reviewedDate)}</span>` : ""}
             </div>
           </div>`;
       })
@@ -2031,7 +2061,7 @@ import { recordCalendarEventOverride } from "../calendarEventVisibility.mjs";
             <div class="tracker-note-avatar" aria-hidden="true">${statusDetails.icon}</div>
             <div class="tracker-note-body">
               <div class="tracker-note-header">
-                <span class="tracker-note-title">Step ${member.step} · ${escapeHtml(member.label)}</span>
+                <span class="tracker-note-title">Step ${member.step} · ${escapeHtml(formatApprovalStageDisplayTitle(member.label))}</span>
                 <span class="tracker-note-date">${escapeHtml(timestamp)}</span>
               </div>
               <p class="tracker-note-text">${escapeHtml(detail)}</p>
@@ -2046,7 +2076,11 @@ import { recordCalendarEventOverride } from "../calendarEventVisibility.mjs";
 
     const historyEntries = history
       .filter((entry) => entry && typeof entry === "object")
-      .map((entry, index) => ({ ...entry, _index: index }))
+      .map((entry, index) => ({
+        ...entry,
+        note: approvalNoteForDisplay(entry.note),
+        _index: index,
+      }))
       .sort((first, second) => {
         const firstValue = first.timestamp || first.at || first.createdAt || 0;
         const secondValue = second.timestamp || second.at || second.createdAt || 0;

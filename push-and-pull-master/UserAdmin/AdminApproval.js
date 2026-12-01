@@ -24,6 +24,10 @@ import { eventBoundaryMillis } from "../UserEventOrganizer/eventOrganizerDashboa
 
 (() => {
   "use strict";
+  const approvalNoteForDisplay = (note) =>
+    note === "Automatically bypassed because no venue conflict was found."
+      ? "Automatically waived because no venue conflict was detected."
+      : note;
   const DEBUG = false;
   const ORGANIZATION_FIELDS = [
     "organizationCode",
@@ -438,6 +442,45 @@ import { eventBoundaryMillis } from "../UserEventOrganizer/eventOrganizerDashboa
   let diagnosticUsersOrganizations = [];
   let diagnosticApproverOrganizations = [];
   let diagnosticGlobalConfigOrganizations = [];
+  const reserveAutoApprovalStorageKey = "recovibe_reserve_auto_approval";
+  let reserveAutoApprovalStorageMode = "local";
+  function parseReserveAutoApprovalPreference(value) {
+    if (value === "true") return true;
+    if (value === "false") return false;
+    return null;
+  }
+  function readReserveAutoApprovalPreference() {
+    try {
+      const localValue = parseReserveAutoApprovalPreference(
+        localStorage.getItem(reserveAutoApprovalStorageKey),
+      );
+      reserveAutoApprovalStorageMode = "local";
+      return localValue ?? true;
+    } catch (error) {
+      console.warn("[AdminApproval] Local storage is unavailable for Reserve Auto-Approval:", error);
+    }
+    reserveAutoApprovalStorageMode = "memory";
+    return true;
+  }
+  function reserveAutoApprovalPersistenceLabel() {
+    if (reserveAutoApprovalStorageMode === "memory") return " · this page only";
+    return "";
+  }
+  let reserveAutoApprovalEnabled = readReserveAutoApprovalPreference();
+  window.addEventListener("storage", (event) => {
+    if (event.key !== reserveAutoApprovalStorageKey) return;
+    reserveAutoApprovalEnabled = event.newValue !== "false";
+    reserveAutoApprovalStorageMode = "local";
+    const currentToggle = root?.querySelector("#reserveAutoApprovalToggle");
+    const currentFeedback = root?.querySelector("#reserveAutoApprovalFeedback");
+    if (currentToggle) currentToggle.checked = reserveAutoApprovalEnabled;
+    if (currentFeedback) {
+      currentFeedback.textContent = reserveAutoApprovalEnabled
+        ? "Auto-approval enabled"
+        : "Manual review active";
+      currentFeedback.classList.remove("is-storage-fallback");
+    }
+  });
   let verifiedAdminProfileUid = null;
   let currentAdminKey = null; // e.g. "org_adv"
   let requestedQueueFocusEventId = "";
@@ -533,6 +576,21 @@ import { eventBoundaryMillis } from "../UserEventOrganizer/eventOrganizerDashboa
       label: String(directoryEntry.label || directoryEntry.name || currentAdminKey),
       roleKey: currentAdminKey === "org_adv" ? "org_adv" : "",
     };
+  }
+
+  function canManageReserveAutoApproval() {
+    const accountStage = getAccountStage();
+    if (accountStage?.key) return accountStage.key === "sir_abelida";
+
+    const profileRoles = [
+      currentAdminProfile?.role,
+      currentAdminProfile?.userRole,
+      currentAdminProfile?.adminRole,
+      currentAdminProfile?.userType,
+    ].map(normalizeApprovalKey);
+    return profileRoles.some((role) =>
+      ["admin", "administrator", "superadmin", "superadministrator"].includes(role),
+    );
   }
 
   function getStageLabel(key, event = null) {
@@ -1091,6 +1149,27 @@ import { eventBoundaryMillis } from "../UserEventOrganizer/eventOrganizerDashboa
       year: "numeric",
       timeZone: "Asia/Manila",
     });
+  }
+
+  function isCompletedTrackerStep(status) {
+    const normalized = String(status || "").trim().toLowerCase().replace(/[\s_-]+/g, "");
+    return ["ok", "approved", "approvedandforwarded", "forwarded", "reviewed", "complete", "completed", "done"]
+      .includes(normalized);
+  }
+
+  function formatApprovalStageDisplayTitle(value) {
+    const title = String(value || "").trim();
+    if (!title || /^(submitted|finish)$/i.test(title) || /(?:^|\s)review$/i.test(title)) {
+      return title;
+    }
+    return `${title} Review`;
+  }
+
+  function getApprovalTrackerStageTitle(member) {
+    const label = member.key.toLowerCase() === "osas" || /^osas$/i.test(member.label)
+      ? "Head of Student Affairs and Services (HSAS)"
+      : member.label;
+    return formatApprovalStageDisplayTitle(label);
   }
 
   function reviewedEventTimestamp(event) {
@@ -2478,14 +2557,14 @@ import { eventBoundaryMillis } from "../UserEventOrganizer/eventOrganizerDashboa
               ? `data-search-ticket="${esc(ticketNumber)}" data-search-name="${esc(eventName)}"`
               : "";
             const cardInteractionAttributes = isIncoming
-              ? 'data-openable="false" aria-disabled="true"'
+              ? 'data-openable="false"'
               : 'data-openable="true" tabindex="0"';
             const cardAriaLabel = isIncoming
               ? `aria-label="Incoming proposal ${esc(eventName)}"`
               : isReviewed
                 ? `aria-label="Event preview ${esc(eventName)}"`
                 : `aria-label="${readOnly ? "Preview" : "Review"} proposal ${esc(eventName)}"`;
-            const actionLabel = isReviewed
+            const actionLabel = isReviewed || isIncoming
               ? "Event Preview"
               : readOnly
                 ? "Preview proposal"
@@ -2522,9 +2601,7 @@ import { eventBoundaryMillis } from "../UserEventOrganizer/eventOrganizerDashboa
                     <div class="queue-card-meta-item"><span>${esc(event.venue || event.location || "PUP Biñan Campus")}</span></div>
                     <div class="queue-card-meta-item"><span>${esc(event.category || "Academic & Learning")}</span></div>
                   </div>`;
-              const cardFooter = isIncoming
-                ? ""
-                : `<div class="queue-card-footer">
+              const cardFooter = `<div class="queue-card-footer">
                     <button type="button" class="btn-queue-review" data-action="${buttonAction}" data-id="${esc(eventId)}" data-read-only="${readOnly}">${actionLabel}</button>
                   </div>`;
               cards.push(`
@@ -2553,9 +2630,7 @@ import { eventBoundaryMillis } from "../UserEventOrganizer/eventOrganizerDashboa
                 ? `<a class="btn-queue-review" href="${esc(adminDocumentsLink)}" target="_blank" rel="noopener noreferrer">Review admin documents</a>`
                 : `<span role="status">No valid Google Drive link was provided.</span>`
               : "";
-            const cardFooter = isIncoming
-              ? ""
-              : `<div class="queue-card-footer">
+            const cardFooter = `<div class="queue-card-footer">
                   <button type="button" class="btn-queue-review" data-action="${buttonAction}" data-id="${esc(eventId)}" data-read-only="${readOnly}">${actionLabel}</button>
                   ${secondaryAction}
                 </div>`;
@@ -2660,6 +2735,18 @@ import { eventBoundaryMillis } from "../UserEventOrganizer/eventOrganizerDashboa
       : recentDecisions.filter((decision) =>
           !proposalsById.has(String(decision.eventId || "")),
         );
+    const reserveAutoApprovalControlHtml = canManageReserveAutoApproval()
+      ? `
+        <label class="reserve-auto-approval-control">
+          <span>Reserve Auto-Approval</span>
+          <span class="reserve-auto-approval-switch">
+            <input id="reserveAutoApprovalToggle" type="checkbox" role="switch" aria-label="Reserve Auto-Approval" ${reserveAutoApprovalEnabled ? "checked" : ""}>
+            <span class="reserve-auto-approval-track" aria-hidden="true"></span>
+          </span>
+        </label>
+        <span id="reserveAutoApprovalFeedback" class="reserve-auto-approval-feedback${reserveAutoApprovalStorageMode === "local" ? "" : " is-storage-fallback"}" role="status">${reserveAutoApprovalEnabled ? "Auto-approval enabled" : "Manual review active"}${reserveAutoApprovalPersistenceLabel()}</span>
+      `
+      : "";
     if (visibleRecentDecisions.length > 0) {
       recentHtml = `
         <section class="recent-decisions-section">
@@ -2700,9 +2787,12 @@ import { eventBoundaryMillis } from "../UserEventOrganizer/eventOrganizerDashboa
         <div class="queue-title-block">
           <h2>Review queue</h2>
         </div>
-        <div class="approver-role-switcher">
-          <span>Acting as:</span>
-          <strong>${esc(currentAdminKey ? getStageLabel(currentAdminKey) : "Approval role not assigned")}</strong>
+        <div class="queue-header-actions">
+          ${reserveAutoApprovalControlHtml}
+          <div class="approver-role-switcher">
+            <span>Acting as:</span>
+            <strong>${esc(currentAdminKey ? getStageLabel(currentAdminKey) : "Approval role not assigned")}</strong>
+          </div>
         </div>
       </div>
 
@@ -2710,6 +2800,28 @@ import { eventBoundaryMillis } from "../UserEventOrganizer/eventOrganizerDashboa
       ${firestoreProposalsHtml}
       ${recentHtml}
     `;
+
+    const reserveAutoApprovalToggle = root.querySelector("#reserveAutoApprovalToggle");
+    const reserveAutoApprovalFeedback = root.querySelector("#reserveAutoApprovalFeedback");
+    reserveAutoApprovalToggle?.addEventListener("change", () => {
+      const nextValue = reserveAutoApprovalToggle.checked;
+      reserveAutoApprovalEnabled = nextValue;
+      reserveAutoApprovalStorageMode = "local";
+      try {
+        localStorage.setItem(reserveAutoApprovalStorageKey, String(nextValue));
+      } catch (error) {
+        reserveAutoApprovalStorageMode = "memory";
+        console.warn("[AdminApproval] Could not persist Reserve Auto-Approval in local storage:", error);
+      }
+      if (reserveAutoApprovalFeedback) {
+        reserveAutoApprovalFeedback.textContent =
+          `${nextValue ? "Auto-approval enabled" : "Manual review active"}${reserveAutoApprovalPersistenceLabel()}`;
+        reserveAutoApprovalFeedback.classList.toggle(
+          "is-storage-fallback",
+          reserveAutoApprovalStorageMode !== "local",
+        );
+      }
+    });
 
     if (requestedQueueFocusEventId) {
       const focusedCard = [...root.querySelectorAll("[data-firestore-event-id]")]
@@ -2847,7 +2959,7 @@ import { eventBoundaryMillis } from "../UserEventOrganizer/eventOrganizerDashboa
             : "wait",
         note: stageState.state === "current" && !hasApprover
           ? "No approver assigned"
-          : historyEntry?.note || "",
+          : approvalNoteForDisplay(historyEntry?.note || ""),
         updatedAt: historyEntry?.timestamp || historyEntry?.at || historyEntry?.createdAt || null,
         approvedByName: historyEntry?.decidedByName || historyEntry?.by || "",
       };
@@ -3169,16 +3281,15 @@ import { eventBoundaryMillis } from "../UserEventOrganizer/eventOrganizerDashboa
     sortedMembers.forEach((m, idx) => {
       const isLast = idx === sortedMembers.length - 1;
       const isOwnStep = m.key === (activeFirestoreReview ? activeStageKey : currentAdminKey);
+      const isCompleted = isCompletedTrackerStep(m.status);
       const stepDate = formatTrackerDate(m.updatedAt);
-      const trackerLabel = m.key.toLowerCase() === "osas" || /^osas$/i.test(m.label)
-        ? "Head of Student Affairs and Services (HSAS)"
-        : m.label;
+      const trackerTitle = getApprovalTrackerStageTitle(m);
       let dotClass = "dot-wait";
       let dotIcon = "–";
       let statusText = "Waiting";
       let connectorGreen = false;
 
-      if (m.status === "ok") {
+      if (isCompleted) {
         dotClass = "dot-ok";
         dotIcon = "✓";
         statusText = stepDate ? `Approved ${stepDate}` : "Approved";
@@ -3198,19 +3309,17 @@ import { eventBoundaryMillis } from "../UserEventOrganizer/eventOrganizerDashboa
       }
       const stepDescription = m.status === "review"
         ? "Currently Reviewing the Proposal"
-        : m.status === "ok"
-          ? /hsas|osas|student affairs and services/i.test(`${m.key} ${m.label}`)
-            ? "Thinks the Event is Ready for Publication"
-            : "Approves the Proposal"
+        : isCompleted
+          ? "Reviewed the Proposal"
           : "";
 
       trackItemsHtml += `
         <div class="admin-tracker-step ${isOwnStep ? "is-own" : ""}" id="trackerStep_${esc(m.key)}">
           ${!isLast ? `<div class="admin-step-connector ${connectorGreen ? "is-green" : ""}"></div>` : `<div class="admin-step-connector ${connectorGreen ? "is-green" : ""}"></div>`}
-          <div class="admin-step-dot ${dotClass}" title="${esc(trackerLabel)}: ${statusText}">${dotIcon}</div>
+          <div class="admin-step-dot ${dotClass}" title="${esc(trackerTitle)}: ${statusText}">${dotIcon}</div>
           <span class="admin-step-num">STEP ${m.step}</span>
-          <span class="admin-step-label">${esc(trackerLabel)}${stepDescription ? `<span class="admin-step-description">${stepDescription}</span>` : ""}${stepDate ? `<span class="admin-step-date">${stepDate}</span>` : ""}</span>
-          <span class="admin-step-status">${statusText}</span>
+          <span class="admin-step-label">${esc(trackerTitle)}${stepDescription ? `<span class="admin-step-description">${stepDescription}</span>` : ""}${stepDate ? `<span class="admin-step-date">${stepDate}</span>` : ""}</span>
+          <span class="admin-step-status">${isCompleted ? "" : statusText}</span>
         </div>
       `;
     });
@@ -3247,7 +3356,7 @@ import { eventBoundaryMillis } from "../UserEventOrganizer/eventOrganizerDashboa
             <article class="admin-note-row is-${statusClass}">
               <div class="admin-note-avatar" aria-hidden="true">${statusIcon}</div>
               <div class="admin-note-body">
-                <strong>Step ${m.step} · ${esc(m.label)}</strong>
+                <strong>Step ${m.step} · ${esc(getApprovalTrackerStageTitle(m))}</strong>
                 <span class="admin-stage-status">${statusText}${updatedAt ? ` · ${updatedAt}` : ""}</span>
                 <p>${esc(noteText)}</p>
               </div>

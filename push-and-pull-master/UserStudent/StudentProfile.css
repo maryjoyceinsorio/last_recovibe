@@ -1953,6 +1953,20 @@ a {
   max-width: 100%;
 }
 
+#qrModalContainer .modal-footer {
+  flex-wrap: nowrap;
+  gap: 6px;
+  width: 100%;
+}
+
+#qrModalContainer .modal-footer > button {
+  flex: 0 1 auto;
+  min-width: 0;
+  padding-inline: 6px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
 /* ==========================================================================
    Confirmation Pop-up Modal
    ========================================================================== */

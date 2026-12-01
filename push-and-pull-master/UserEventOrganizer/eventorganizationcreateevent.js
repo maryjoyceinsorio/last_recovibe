@@ -14,6 +14,27 @@ import { getStages, resolveApprovalStages } from "../eventWorkflow.js";
 import { normalizeVenueName, VENUE_GROUPS } from "../venueNames.js";
 
 const FAVORITES_LIMIT = 5;
+const RESERVE_AUTO_APPROVAL_STORAGE_KEY = "recovibe_reserve_auto_approval";
+let reserveAutoApprovalStorageWarningLogged = false;
+function readReserveAutoApprovalPreference(fallback = true) {
+  let localStorageError = null;
+  try {
+    const stored = localStorage.getItem(RESERVE_AUTO_APPROVAL_STORAGE_KEY);
+    if (stored === "true") return true;
+    if (stored === "false") return false;
+  } catch (error) {
+    localStorageError = error;
+  }
+  if (localStorageError && !reserveAutoApprovalStorageWarningLogged) {
+    console.warn(
+      "[CreateEvent] Local storage is unavailable for Reserve Auto-Approval; using the default preference:",
+      localStorageError,
+    );
+    reserveAutoApprovalStorageWarningLogged = true;
+  }
+  return fallback;
+}
+let reserveAutoApprovalEnabled = readReserveAutoApprovalPreference();
 const storage = app ? getStorage(app) : null;
 
 function sanitizeRtdbValue(value) {
@@ -1194,8 +1215,28 @@ loadCachedOrganizations();
     reuseLoading: false,
     reuseError: null,
     hapSelectionTouched: false,
-    selectedApprovers: systemApprovalStages.map((s) => s.id),
+    selectedApprovers: systemApprovalStages
+      .filter((stage) => reserveAutoApprovalEnabled || !isSirAbelidaApprovalStage(stage))
+      .map((stage) => stage.id),
   };
+
+  window.addEventListener("storage", (event) => {
+    if (event.key !== RESERVE_AUTO_APPROVAL_STORAGE_KEY) return;
+    const wasEnabled = reserveAutoApprovalEnabled;
+    reserveAutoApprovalEnabled = readReserveAutoApprovalPreference();
+    if (wasEnabled === reserveAutoApprovalEnabled) return;
+
+    const administrativeStage = getFormApprovalStageOptions().find(isSirAbelidaApprovalStage);
+    if (
+      !reserveAutoApprovalEnabled &&
+      administrativeStage
+    ) {
+      state.selectedApprovers = state.selectedApprovers.filter(
+        (stageId) => String(stageId) !== String(administrativeStage.id),
+      );
+    }
+    renderApprovers();
+  });
 
   function getCurrentApprovalOrganizationCode(explicitCode = "") {
     if (explicitCode) {
@@ -1281,7 +1322,7 @@ loadCachedOrganizations();
       !state.hapSelectionTouched;
     state.selectedApprovers = systemApprovalStages
       .filter((stage) => !stage.notApplicable &&
-        (stage.required ||
+        (isFormApprovalStageRequired(stage) ||
           selected.has(stage.id) ||
           selected.has(stage.name) ||
           (shouldDefaultHap && getCoreApprovalRole(stage) === "hap")))
@@ -3786,9 +3827,12 @@ loadCachedOrganizations();
     ].map(String));
     state.selectedApprovers = getFormApprovalStageOptions()
       .filter((stage) =>
-        stage.required ||
-        savedApprovalSteps.has(String(stage.id)) ||
-        savedApprovalSteps.has(String(stage.key)),
+        isFormApprovalStageRequired(stage) ||
+        (
+          (reserveAutoApprovalEnabled || !isSirAbelidaApprovalStage(stage)) &&
+          (savedApprovalSteps.has(String(stage.id)) ||
+            savedApprovalSteps.has(String(stage.key)))
+        ),
       )
       .map((stage) => stage.id);
 
@@ -4416,6 +4460,9 @@ loadCachedOrganizations();
                   }
                 }
 
+                reserveAutoApprovalEnabled =
+                  readReserveAutoApprovalPreference(reserveAutoApprovalEnabled);
+
                 submissionStage = "building Firestore event";
                 const formPayload = serializeEvent("pending");
                 const submittedAt = new Date().toISOString();
@@ -4985,11 +5032,19 @@ loadCachedOrganizations();
     }));
   }
 
+  function formatApprovalStageDisplayTitle(value) {
+    const title = String(value || "").trim();
+    if (!title || /^(submitted|finish)$/i.test(title) || /(?:^|\s)review$/i.test(title)) {
+      return title;
+    }
+    return `${title} Review`;
+  }
+
   function getSelectedApprovalStages() {
     const selected = new Set((state.selectedApprovers || []).map(String));
     return getFormApprovalStageOptions().filter((stage) =>
       !stage.notApplicable && (
-        stage.required ||
+        isFormApprovalStageRequired(stage) ||
         selected.has(stage.id) ||
         selected.has(stage.name) ||
         selected.has(stage.key)
@@ -5014,14 +5069,20 @@ loadCachedOrganizations();
     });
   }
 
+  function isFormApprovalStageRequired(stage) {
+    return stage.required === true &&
+      (reserveAutoApprovalEnabled || !isSirAbelidaApprovalStage(stage));
+  }
+
   function syncVenueAssignedApprover() {
     const stage = getFormApprovalStageOptions().find(isSirAbelidaApprovalStage);
     if (!stage || stage.notApplicable) return;
 
     const selected = new Set((state.selectedApprovers || []).map(String));
-    if (getSelectedVenues().length) {
+    const hasSelectedVenue = getSelectedVenues().length > 0;
+    if (reserveAutoApprovalEnabled && hasSelectedVenue) {
       selected.add(stage.id);
-    } else if (!stage.required) {
+    } else if (reserveAutoApprovalEnabled && !hasSelectedVenue && !stage.required) {
       selected.delete(stage.id);
     }
     state.selectedApprovers = [...selected];
@@ -5060,7 +5121,7 @@ loadCachedOrganizations();
     const stages = getFormApprovalStageOptions();
     const hasSelectedVenue = getSelectedVenues().length > 0;
     stages.forEach((stage) => {
-      if (stage.required && !state.selectedApprovers.includes(stage.id)) {
+      if (isFormApprovalStageRequired(stage) && !state.selectedApprovers.includes(stage.id)) {
         state.selectedApprovers.push(stage.id);
       }
     });
@@ -5069,7 +5130,10 @@ loadCachedOrganizations();
       const checkedIds = stages
         .filter((stage) => {
           if (stage.notApplicable) return false;
-          if (stage.required || (hasSelectedVenue && isSirAbelidaApprovalStage(stage))) return true;
+          if (
+            isFormApprovalStageRequired(stage) ||
+            (reserveAutoApprovalEnabled && hasSelectedVenue && isSirAbelidaApprovalStage(stage))
+          ) return true;
           const input = document.getElementById(`approver-${stage.id}`);
           return input
             ? input.checked
@@ -5124,13 +5188,16 @@ loadCachedOrganizations();
     list.innerHTML = stages
       .map((stage) => {
         const isNotApplicable = Boolean(stage.notApplicable);
-        const isVenueAssigned = hasSelectedVenue && isSirAbelidaApprovalStage(stage);
-        const isPreChecked = !isNotApplicable && (stage.required ||
+        const isVenueAssigned = reserveAutoApprovalEnabled &&
+          hasSelectedVenue &&
+          isSirAbelidaApprovalStage(stage);
+        const isStageRequired = isFormApprovalStageRequired(stage);
+        const isPreChecked = !isNotApplicable && (isStageRequired ||
           isVenueAssigned ||
           state.selectedApprovers.includes(stage.id) ||
           state.selectedApprovers.includes(stage.name) ||
           state.selectedApprovers.includes(stage.key));
-        const isLocked = Boolean(stage.required || isNotApplicable || isVenueAssigned);
+        const isLocked = Boolean(isStageRequired || isNotApplicable || isVenueAssigned);
         const reviewerExtra = stage.reviewer && stage.reviewer.trim() !== stage.name.trim()
           ? `<span style="font-size:12px;color:#6b7280;margin-left:6px;font-weight:normal;">(${escapeHTML(stage.reviewer)})</span>`
           : "";
@@ -5139,10 +5206,10 @@ loadCachedOrganizations();
           <div class="ce-approver-item ${isPreChecked ? "is-selected" : ""} ${isLocked ? "is-disabled" : ""} ${isNotApplicable ? "is-not-applicable" : ""}" id="approverItem-${stage.id}">
             <div class="ce-approver-col-left">
               <span class="ce-step-tag" id="stepTag-${stage.id}">Step -</span>
-              <span class="ce-approver-name">${escapeHTML(stage.name)} ${reviewerExtra}</span>
+              <span class="ce-approver-name">${escapeHTML(formatApprovalStageDisplayTitle(stage.name))} ${reviewerExtra}</span>
               ${isNotApplicable
                 ? '<span class="ce-approver-note">Not required for CSC</span>'
-                : stage.required ? '<span class="ce-req-badge">Required</span>' : ""}
+                : isStageRequired ? '<span class="ce-req-badge">Required</span>' : ""}
             </div>
             <div class="ce-approver-col-right">
               <input type="checkbox"
@@ -5159,8 +5226,8 @@ loadCachedOrganizations();
 
     stages.forEach((stage) => {
       const input = document.getElementById(`approver-${stage.id}`);
-      if (input && !stage.required && !stage.notApplicable &&
-          !(hasSelectedVenue && isSirAbelidaApprovalStage(stage))) {
+      if (input && !isFormApprovalStageRequired(stage) && !stage.notApplicable &&
+          !(reserveAutoApprovalEnabled && hasSelectedVenue && isSirAbelidaApprovalStage(stage))) {
         input.addEventListener("change", () => {
           if (getCoreApprovalRole(stage) === "hap") {
             state.hapSelectionTouched = true;
@@ -9047,7 +9114,7 @@ loadCachedOrganizations();
     }
 
     // 13. Sequential Approval Steps
-    const requiredStages = getFormApprovalStageOptions().filter((stage) => stage.required);
+    const requiredStages = getFormApprovalStageOptions().filter(isFormApprovalStageRequired);
     const missingReq = requiredStages.filter((stage) =>
       !state.selectedApprovers.includes(stage.id) &&
       !state.selectedApprovers.includes(stage.name) &&
@@ -9271,7 +9338,8 @@ loadCachedOrganizations();
     const sirAbelidaStepId = sirAbelidaStage
       ? String(sirAbelidaStage.id || sirAbelidaStage.key || "")
       : "";
-    const autoBypassSirAbelida = status === "pending" &&
+    const autoBypassSirAbelida = reserveAutoApprovalEnabled &&
+      status === "pending" &&
       !state.conflict &&
       sirAbelidaStepId &&
       approvalSteps.includes(sirAbelidaStepId);
@@ -9784,7 +9852,23 @@ loadCachedOrganizations();
       state.externalGuests = Array.isArray(target.externalGuests) ? [...target.externalGuests] : [];
       state.outsideGuests = Boolean((state.externalGuests && state.externalGuests.length > 0) || target.outsideGuests);
       if (Array.isArray(target.approvers)) {
-        state.selectedApprovers = [...target.approvers];
+        const administrativeStage = getFormApprovalStageOptions().find(isSirAbelidaApprovalStage);
+        const administrativeStageIds = new Set(
+          administrativeStage
+            ? [
+                administrativeStage.id,
+                administrativeStage.key,
+                administrativeStage.name,
+                administrativeStage.reviewer,
+                administrativeStage.reviewerName,
+                ...(administrativeStage.aliases || []),
+              ].map((value) => String(value || "").trim().toLowerCase().replace(/[^a-z0-9]/g, ""))
+            : [],
+        );
+        state.selectedApprovers = target.approvers.filter((stageId) =>
+          reserveAutoApprovalEnabled ||
+          !administrativeStageIds.has(String(stageId).trim().toLowerCase().replace(/[^a-z0-9]/g, "")),
+        );
       }
     }
   }

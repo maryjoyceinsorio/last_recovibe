@@ -217,10 +217,6 @@
   outline-offset: 2px;
 }
 
-.student-event-overlay .event-details-footer {
-  display: none !important;
-}
-
 @media (max-width: 760px) {
   .student-event-card {
     padding: 16px;

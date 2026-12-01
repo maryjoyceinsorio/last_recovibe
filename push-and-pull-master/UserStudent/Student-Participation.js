@@ -2170,7 +2170,11 @@ function bindFilterControls() {
         const eventId = detailsBtn.dataset.eventId;
         const ev = rawEventsMap.get(eventId);
         if (ev && window.RecovibeStudentEventDetails) {
-          window.RecovibeStudentEventDetails.open(ev);
+          window.RecovibeStudentEventDetails.open(ev, {
+            currentUserRegistered: isActiveRegistration(
+              userRegistrationsMap.get(String(eventId)),
+            ),
+          });
         }
       }
     });
@@ -2400,6 +2404,7 @@ function openQrModal(eventName = "", eventId = "") {
 
 function closeQrModal() {
   if (!qrModalOverlay || (qrModalOverlay.hidden && qrModalOverlay.style.display === "none")) return;
+  setQrModalZoom(false);
   qrModalOverlay.hidden = true;
   qrModalOverlay.style.display = "none";
   qrModalOverlay.setAttribute("aria-hidden", "true");

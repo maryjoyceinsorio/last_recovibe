@@ -682,22 +682,23 @@ a.event-details-document:hover {
 .student-event-confirm {
   width: min(430px, 100%);
   padding: 28px 26px 24px;
-  border: 1px solid #765092;
+  border: 1px solid #e5dadb;
   border-radius: 12px;
-  background: #f2f2f2;
-  color: #241a17;
-  box-shadow: 0 20px 55px rgba(25, 12, 18, 0.35);
+  background: #fffdfc;
+  color: #30252b;
+  box-shadow: 0 16px 42px rgba(39, 27, 31, 0.2);
   font-family: "Poppins", sans-serif;
   text-align: center;
 }
 .student-event-confirm h2 {
   margin: 0 0 11px;
+  color: #30252b;
   font-size: 21px;
   font-weight: 700;
 }
 .student-event-confirm p {
   margin: 0;
-  color: #4a3d38;
+  color: #655b60;
   font-size: 13px;
   line-height: 1.65;
   overflow-wrap: anywhere;
@@ -728,10 +729,20 @@ a.event-details-document:hover {
   cursor: pointer;
 }
 .student-event-confirm-primary {
-  background: #00a24f;
+  background: #34745f;
+}
+.student-event-confirm-primary:not(:disabled):hover {
+  background: #285f4d;
 }
 .student-event-confirm-cancel {
-  background: #6b1220;
+  background: #76565d;
+}
+.student-event-confirm-cancel:not(:disabled):hover {
+  background: #63464d;
+}
+.student-event-confirm .student-event-confirm-actions button:focus-visible {
+  outline: 3px solid #9bb9a9;
+  outline-offset: 2px;
 }
 .student-event-confirm-actions button:disabled {
   opacity: 0.6;

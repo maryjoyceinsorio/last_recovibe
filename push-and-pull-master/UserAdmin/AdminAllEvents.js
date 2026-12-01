@@ -40,6 +40,7 @@ import { normalizeVenueName } from "../venueNames.js";
     searchTimer;
   let datePickerCleanup = null;
   let firestoreEvents = [];
+  let configuredOrganizations = [];
   let firstPageDocuments = new Map();
   const additionalPageDocuments = new Map();
   let eventCursor = null;
@@ -74,10 +75,51 @@ import { normalizeVenueName } from "../venueNames.js";
   const statusFilterOptions = statusOptions.filter(
     (option) => !["Draft", "Pending"].includes(option),
   );
-  const sources = [
-    "PUP Official",
-    "Organizational",
-    "Others / External",
+  const CANONICAL_ORGANIZATIONS = [
+    {
+      value: "CSC",
+      label: "CSC",
+      aliases: ["CSC", "Central Student Council", "College Student Council"],
+    },
+    {
+      value: "ACES",
+      label: "ACES",
+      aliases: ["ACES", "Association of Computer Engineering Students"],
+    },
+    {
+      value: "HRSS",
+      label: "HRSS",
+      aliases: ["HRSS", "Human Resource Students Society"],
+    },
+    {
+      value: "IBITS",
+      label: "IBITS",
+      aliases: [
+        "IBITS",
+        "Institute of Bachelors in Information Technology Studies",
+        "Information Technology and Business Intelligence Society",
+      ],
+    },
+    {
+      value: "PIIE",
+      label: "PIIE",
+      aliases: [
+        "PIIE",
+        "PIEE",
+        "Philippine Institute of Industrial Engineers",
+        "Philippine Institute of Industrial Engineers PUP Biñan Student Chapter",
+      ],
+    },
+    {
+      value: "SMS",
+      label: "SMS",
+      aliases: ["SMS", "Samahan ng mga Mag-aaral ng Sikolohiya"],
+    },
+    {
+      value: "YES",
+      label: "YES",
+      aliases: ["YES", "Young Educators' Society"],
+    },
   ];
   const categories = [
     "Academic & Learning",
@@ -93,9 +135,14 @@ import { normalizeVenueName } from "../venueNames.js";
     "Arts & Culture",
     "University & Campuses",
   ];
+  const requestedSource = (params.get("source") || "").trim();
+  const legacySourceFilter =
+    /^(all|all org|all sources|all organizations|organizational|pup official|others \/ external)$/i.test(
+      requestedSource,
+    );
   const state = {
     q: params.get("q") || "",
-    source: params.get("source") || "",
+    source: legacySourceFilter ? "" : requestedSource,
     category: params.get("category") || "",
     date: params.get("date") ||
       (params.get("from") && params.get("to")
@@ -113,12 +160,6 @@ import { normalizeVenueName } from "../venueNames.js";
           : "all"),
     status: normalizeFilterStatus(params.get("status") || ""),
   };
-  if (
-    /\bcsc\b/i.test(state.source) ||
-    /campus student council|central student council/i.test(state.source)
-  ) {
-    state.source = "Organizational";
-  }
   document.querySelector(".admin-logout").onclick = async (event) => {
     event.preventDefault();
     try {
@@ -224,6 +265,7 @@ import { normalizeVenueName } from "../venueNames.js";
           venue: normalizeVenueName(data.venue || data.location || data.venueOther || ""),
           location: normalizeVenueName(data.venue || data.location || data.venueOther || ""),
           organization: data.organization || data.organizerName || data.organizer || "",
+          raw: data,
         };
       })
       .filter(Boolean);
@@ -271,34 +313,225 @@ import { normalizeVenueName } from "../venueNames.js";
       date,
     );
   }
-  function normalizeSource(source) {
-    const value = String(source || "").trim().toLowerCase();
+  const ORGANIZATION_FIELDS = [
+    "organizationName",
+    "organization",
+    "orgName",
+    "organizerOrganization",
+    "organizerOrg",
+    "studentOrganization",
+    "studentOrg",
+    "organizations",
+    "studentOrganizations",
+    "affiliation",
+    "organizationCode",
+    "orgCode",
+    "organizationId",
+    "orgId",
+  ];
+  const ORGANIZATION_OBJECT_FIELDS = [
+    "organizationCode",
+    "orgCode",
+    "organizationId",
+    "orgId",
+    "code",
+    "organizationName",
+    "orgName",
+    "name",
+    "label",
+    "displayName",
+    "value",
+    "subtitle",
+    "aliases",
+  ];
+  const normalizeOrganizationIdentifier = (value) =>
+    String(value || "")
+      .normalize("NFKD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .toLowerCase()
+      .replace(/[^a-z0-9]/g, "");
+  const excludedOrganizationIdentifiers = new Set([
+    "CAMPUS STUDENT COUNCIL",
+    "CAMPUS STUDNET COUNCIL",
+    "TEST",
+    "EVENT HEAD",
+    "JPCS",
+    "Junior Philippine Computer Society",
+  ].map(normalizeOrganizationIdentifier));
+  const organizationAliasKeys = (organization) =>
+    new Set(
+      [organization.value, ...organization.aliases]
+        .map(normalizeOrganizationIdentifier)
+        .filter(Boolean),
+    );
+  let organizationFilterOptions = [
+    { value: "", label: "All Org", aliases: new Set() },
+    ...CANONICAL_ORGANIZATIONS.map((organization) => ({
+      ...organization,
+      aliases: organizationAliasKeys(organization),
+    })),
+  ];
+
+  function collectOrganizationValues(value, results, depth = 0) {
+    if (depth > 4 || value === null || value === undefined) return;
+    if (Array.isArray(value)) {
+      value.forEach((item) => collectOrganizationValues(item, results, depth + 1));
+      return;
+    }
+    if (typeof value === "object") {
+      ORGANIZATION_OBJECT_FIELDS.forEach((field) => {
+        collectOrganizationValues(value[field], results, depth + 1);
+      });
+      return;
+    }
+    const text = String(value).trim();
+    const normalized = normalizeOrganizationIdentifier(text);
     if (
-      /\bcsc\b/.test(value) ||
-      value.includes("campus student council") ||
-      value.includes("central student council")
-    )
-      return "Organizational";
-    if (/organization|organizational|ibits|event organizer|organizer/.test(value))
-      return "Organizational";
-    if (/external|admin|other/.test(value)) return "Others / External";
-    if (/pup|campus|cite/.test(value)) return "PUP Official";
-    return "Others / External";
+      text &&
+      ![
+        "eventorganizer",
+        "notspecified",
+        "na",
+        "none",
+        "null",
+        "undefined",
+        "pupofficial",
+        "organizational",
+        "othersexternal",
+        "teacherfaculty",
+      ].includes(normalized)
+    ) {
+      results.push(text);
+      text
+        .split(/[,;|\/()]/)
+        .map((part) => part.trim())
+        .filter(Boolean)
+        .forEach((part) => results.push(part));
+    }
   }
-  function eventSourceText(event) {
-    return [
-      event.source,
-      event.eventSource,
-      event.organization,
-      event.organizationName,
-      event.organizerName,
-    ].map((value) => String(value || "").trim()).filter(Boolean).join(" ");
+
+  function eventOrganizationValues(event) {
+    const values = [];
+    const records = [event.raw, event].filter(
+      (record) => record && typeof record === "object",
+    );
+    records.forEach((record, recordIndex) => {
+      ORGANIZATION_FIELDS.forEach((field) => {
+        if (recordIndex === 1 && field === "organization" && event.raw && !event.raw.organization) return;
+        if (recordIndex === 1 && field === "organizationName" && event.raw) return;
+        collectOrganizationValues(record[field], values);
+      });
+    });
+    return [...new Set(values)];
   }
-  function sourceGroups(...sources) {
-    const value = sources.map((source) => String(source || "").trim()).filter(Boolean).join(" ");
-    const normalized = normalizeSource(value);
-    if (normalized !== "Organizational") return [normalized];
-    return ["Organizational", "Others / External"];
+
+  function eventOrganizationMatchValues(event) {
+    const values = eventOrganizationValues(event);
+    const fallbackFields = [
+      "organizerName",
+      "organizer",
+      "org",
+      "createdByOrg",
+      "source",
+      "eventSource",
+    ];
+    [event.raw, event].forEach((record) => {
+      if (!record || typeof record !== "object") return;
+      fallbackFields.forEach((field) => {
+        collectOrganizationValues(record[field], values);
+      });
+    });
+    return [...new Set(values)];
+  }
+
+  function updateOrganizationFilterOptions() {
+    const allOrganizationsOption = {
+      value: "",
+      label: "All Org",
+      aliases: new Set(),
+    };
+    const options = CANONICAL_ORGANIZATIONS.map((organization) => ({
+      ...organization,
+      aliases: organizationAliasKeys(organization),
+    }));
+    const directoryEntries = Array.isArray(configuredOrganizations)
+      ? configuredOrganizations.map((organization) =>
+          organization && typeof organization === "object"
+            ? organization
+            : { code: String(organization || "") },
+        )
+      : Object.entries(configuredOrganizations || {}).map(([code, organization]) => ({
+          code,
+          ...(organization && typeof organization === "object"
+            ? organization
+            : { name: String(organization || "") }),
+        }));
+    const organizationValueGroups = [
+      ...directoryEntries.map((organization) => {
+        const values = [];
+        collectOrganizationValues(organization, values);
+        return values;
+      }),
+      ...firestoreEvents.map((event) => eventOrganizationValues(event)),
+    ];
+
+    organizationValueGroups.forEach((rawValues) => {
+      const values = rawValues.filter(
+        (value) => !excludedOrganizationIdentifiers.has(normalizeOrganizationIdentifier(value)),
+      );
+      const aliasKeys = new Set(values.map(normalizeOrganizationIdentifier).filter(Boolean));
+      if (!aliasKeys.size) return;
+
+      const existing = options.find(
+        (option) =>
+          option.value &&
+          [...aliasKeys].some((alias) => option.aliases.has(alias)),
+      );
+
+      const label =
+        values.find((value) => /\s/.test(value) && normalizeOrganizationIdentifier(value).length > 8) ||
+        values[0];
+      if (!label) return;
+
+      if (existing) {
+        aliasKeys.forEach((alias) => existing.aliases.add(alias));
+        if (existing.value.startsWith("custom:") &&
+          label.length > existing.label.length &&
+          /\s/.test(label) &&
+          normalizeOrganizationIdentifier(label).length > 8
+        ) {
+          existing.label = label;
+        }
+      } else {
+        options.push({
+          value: `custom:${normalizeOrganizationIdentifier(label)}`,
+          label,
+          aliases: aliasKeys,
+        });
+      }
+    });
+
+    organizationFilterOptions = [
+      allOrganizationsOption,
+      ...options.sort((first, second) =>
+        first.label.localeCompare(second.label, undefined, { sensitivity: "base" }),
+      ),
+    ];
+  }
+
+  function matchesOrganization(event, selectedOrganization) {
+    if (!selectedOrganization) return true;
+    const option =
+      organizationFilterOptions.find((candidate) => candidate.value === selectedOrganization) ||
+      organizationFilterOptions.find((candidate) =>
+        candidate.aliases.has(normalizeOrganizationIdentifier(selectedOrganization)),
+      );
+    const expectedAliases = option?.aliases || new Set([
+      normalizeOrganizationIdentifier(selectedOrganization),
+    ]);
+    return eventOrganizationMatchValues(event).some((value) =>
+      expectedAliases.has(normalizeOrganizationIdentifier(value)),
+    );
   }
   function timeMins(value) {
     const text = String(value || "").trim();
@@ -452,6 +685,67 @@ import { normalizeVenueName } from "../venueNames.js";
     const statuses = eventWorkflowStatuses(event);
     return statuses[0] || "";
   }
+  function isPendingEvent(event) {
+    const statusValues = [
+      event.status,
+      event.approvalStatus,
+      event.approval_status,
+      event.adminStatus,
+      event.admin_status,
+      event.adminApprovalStatus,
+      event.approvalState,
+      event.approval_state,
+      event.reviewStatus,
+      event.reviewDecision,
+      event.submissionStatus,
+      event.workflowStatus,
+      event.publicationStatus,
+      event.moderationStatus,
+      event.eventStatus,
+      event.decision,
+      event.approval?.approvalStatus,
+      event.approval?.status,
+      event.approval?.state,
+      event.approval?.decision,
+      event.admin?.status,
+      event.review?.status,
+      event.review?.decision,
+      event.workflow?.status,
+      event.moderation?.status,
+      event.approvalData?.status,
+      event.approvalData?.approvalStatus,
+      event.stageStatus,
+      event.currentStageStatus,
+      event.approvalStageStatus,
+      event.currentApprovalStageStatus,
+    ];
+    const stageValues = [
+      event.stage,
+      event.currentStage,
+      event.currentApprovalStage,
+      event.approvalStage,
+    ];
+    stageValues.forEach((stage) => {
+      if (stage && typeof stage === "object") {
+        statusValues.push(stage.status, stage.approvalStatus, stage.state, stage.decision);
+      } else {
+        statusValues.push(stage);
+      }
+    });
+    const approvalStages = Array.isArray(event.approvalStages)
+      ? event.approvalStages
+      : event.approvalStages && typeof event.approvalStages === "object"
+        ? Object.values(event.approvalStages)
+        : [event.approvalStages];
+    approvalStages.forEach((stage) => {
+      if (stage && typeof stage === "object") {
+        statusValues.push(stage.status, stage.approvalStatus, stage.state, stage.decision);
+      } else {
+        statusValues.push(stage);
+      }
+    });
+    return statusValues.some((value) => normalizedStatus(value) === "Pending");
+  }
   function dateFromKey(value) {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(value || "")) return null;
     const [year, month, day] = value.split("-").map(Number);
@@ -539,6 +833,7 @@ import { normalizeVenueName } from "../venueNames.js";
     return 0;
   }
   function matches(event) {
+    if (isPendingEvent(event)) return false;
     const date = eventScheduleDate(event),
       workflowStatuses = eventWorkflowStatuses(event),
       query = state.q.trim().toLowerCase();
@@ -548,16 +843,9 @@ import { normalizeVenueName } from "../venueNames.js";
     const dateMatch =
       state.date === "all" ||
       Boolean(date && range && date >= range[0] && date <= range[1]);
-    const sources = sourceGroups(
-      event.source,
-      event.eventSource,
-      event.organization,
-      event.organizationName,
-      event.organizerName,
-    );
     return (
       (!query || text.includes(query)) &&
-      (!state.source || sources.includes(state.source)) &&
+      matchesOrganization(event, state.source) &&
       (!state.category ||
         (event.categories || event.category || event.tag || "")
           .toString()
@@ -580,6 +868,7 @@ import { normalizeVenueName } from "../venueNames.js";
     const selectionEnd = restoreSearchFocus ? activeSearch.selectionEnd : null;
     const selectionDirection = restoreSearchFocus ? activeSearch.selectionDirection : null;
     try {
+      updateOrganizationFilterOptions();
       const selected = allEvents().filter(matches).sort(
         (first, second) => creationTime(second) - creationTime(first),
       );
@@ -587,7 +876,7 @@ import { normalizeVenueName } from "../venueNames.js";
       document.title = "All Events · RecoVibe";
       happeningSection.hidden = true;
       const canLoadMore = selected.length > shown || eventHasMore;
-      toolbar.innerHTML = `<input class="admin-search" id="eventSearch" type="search" placeholder="Search events, organizer or venue" aria-label="Search events" value="${esc(state.q)}">${dropdown("source", "All Sources", ["All Sources", ...sources])}${dropdown("category", "All Categories", ["All Categories", ...categories])}${dateDropdown()}${dropdown("status", "All Statuses", statusFilterOptions)}<button type="button" id="clearEvents" class="admin-link-button" ${hasFilters() ? "" : "hidden"}>Clear filters</button>`;
+      toolbar.innerHTML = `<input class="admin-search" id="eventSearch" type="search" placeholder="Search events, organizer or venue" aria-label="Search events" value="${esc(state.q)}">${dropdown("source", "All Org", organizationFilterOptions)}${dropdown("category", "All Categories", ["All Categories", ...categories])}${dateDropdown()}${dropdown("status", "All Statuses", statusFilterOptions)}<button type="button" id="clearEvents" class="admin-link-button" ${hasFilters() ? "" : "hidden"}>Clear filters</button>`;
       const sections = selected.length
         ? `<div class="admin-event-grid">${selected.slice(0, shown).map(card).join("")}</div>`
         : `<div class="admin-empty">${hasFilters() ? "No events match these filters." : "No events are available."}</div>`;
@@ -616,6 +905,7 @@ import { normalizeVenueName } from "../venueNames.js";
             if (event) {
               window.RecovibeEventDetails?.open(event, {
                 showStatusNotice: false,
+                showAction: false,
               });
             }
           }),
@@ -650,11 +940,16 @@ import { normalizeVenueName } from "../venueNames.js";
   }
   function dropdown(key, label, options) {
     const current = state[key];
+    const normalizedOptions = options.map((option) =>
+      typeof option === "string" ? { value: option, label: option } : option,
+    );
     const selected =
-      options.find(
-        (option) => option.toLowerCase() === String(current).toLowerCase(),
-      ) || options[0];
-    return `<div class="admin-filter" data-filter="${key}"><button type="button" aria-haspopup="listbox" aria-expanded="false">${esc(current || selected)}</button><div class="admin-filter-menu" role="listbox" hidden>${options.map((option) => `<button type="button" role="option" aria-selected="${option === selected}" data-value="${esc(option === options[0] ? "" : option)}">${esc(option)}</button>`).join("")}</div></div>`;
+      normalizedOptions.find(
+        (option) => option.value.toLowerCase() === String(current).toLowerCase(),
+      ) || normalizedOptions.find((option) =>
+        option.aliases?.has(normalizeOrganizationIdentifier(current)),
+      ) || normalizedOptions[0];
+    return `<div class="admin-filter" data-filter="${key}"><button type="button" aria-haspopup="listbox" aria-expanded="false">${esc(selected.label)}</button><div class="admin-filter-menu" role="listbox" hidden>${normalizedOptions.map((option, index) => `<button type="button" role="option" aria-selected="${option === selected}" data-value="${esc(index === 0 ? "" : option.value)}">${esc(option.label)}</button>`).join("")}</div></div>`;
   }
   function dateFilterLabel(value) {
     const preset = dateOptions.find(([key]) => key === value);
@@ -1146,7 +1441,11 @@ import { normalizeVenueName } from "../venueNames.js";
       Object.keys(state).forEach(
         (key) =>
           (state[key] =
-            key === "date" ? "all" : ""),
+            key === "date"
+              ? "all"
+              : key === "source"
+                ? ""
+                : ""),
       );
       pushState();
       shown = 10;
@@ -1271,6 +1570,20 @@ import { normalizeVenueName } from "../venueNames.js";
       showLoadError("Could not verify your Admin access. Please try again.");
       return;
     }
+    try {
+      const settingsSnapshot = await getDoc(doc(db, "system_settings", "global_config"));
+      const organizations = settingsSnapshot.exists()
+        ? settingsSnapshot.data()?.organizations
+        : [];
+      configuredOrganizations = Array.isArray(organizations) ||
+        (organizations && typeof organizations === "object")
+        ? organizations
+        : [];
+    } catch (error) {
+      console.error("Could not load the organization directory:", error);
+      configuredOrganizations = [];
+    }
+    if (loadExpired) return;
     unsubscribeEvents?.();
     unsubscribeEvents = onSnapshot(
       query(

@@ -1119,7 +1119,11 @@ import {
         const selectedEvent = events.find(
           (item) => String(item.id || item.eventId) === String(eventId),
         );
-        if (selectedEvent) window.RecovibeEventDetails?.open(selectedEvent);
+        if (selectedEvent) {
+          window.RecovibeEventDetails?.open(selectedEvent, {
+            showApprovalReason: false,
+          });
+        }
       });
   }
 

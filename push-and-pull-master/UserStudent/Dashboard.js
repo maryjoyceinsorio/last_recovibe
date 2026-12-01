@@ -726,6 +726,12 @@ function getRegistrationBlockReason(event, now = getNow(), eventEndMs = event.en
     : "";
 }
 
+function getRegistrationCardLabel(reason) {
+  return reason.startsWith("Registration Not Yet Open")
+    ? "Registration Not Yet Open"
+    : reason;
+}
+
 function highlightMatch(text, query) {
   if (!query || !text) return escapeHtml(text);
   const q = query.trim();
@@ -1719,7 +1725,7 @@ function renderHappeningNow() {
       } else {
         const registrationBlockReason = getRegistrationBlockReason(ev, now);
         if (registrationBlockReason) {
-          actionHtml = `<button type="button" class="btn-disabled-sm" disabled>${registrationBlockReason}</button>`;
+          actionHtml = `<button type="button" class="btn-disabled-sm" disabled>${getRegistrationCardLabel(registrationBlockReason)}</button>`;
         } else {
           const isRegistering = pendingRegistrationIds.has(ev.id);
           actionHtml = `<button type="button" class="btn-primary-sm btn-register" data-event-id="${ev.id}" ${isRegistering ? "disabled aria-busy=\"true\"" : ""}>${isRegistering ? "Registering..." : "Register"}</button>`;
@@ -1868,44 +1874,14 @@ function renderUpcoming() {
   container.innerHTML = filtered
     .slice(0, 3)
     .map((ev) => {
-      const isRegistered = registeredEventIds.has(ev.id);
-      const isDetailsOpen = openDetailsEventIds.has(ev.id);
-
       const evDate = new Date(ev.startMs);
+      const isRegistered = registeredEventIds.has(ev.id);
 
       const dateParts = {
         month: evDate.toLocaleDateString("en-US", { month: "short" }).toUpperCase(),
         day: evDate.getDate(),
         year: evDate.getFullYear(),
       };
-      let actionBtn = "";
-      if (!isRegistered) {
-        const registrationBlockReason = getRegistrationBlockReason(ev, now);
-        if (registrationBlockReason) {
-          actionBtn = `<button type="button" class="btn-disabled-sm" disabled>${registrationBlockReason}</button>`;
-        } else {
-          const isRegistering = pendingRegistrationIds.has(ev.id);
-          actionBtn = `<button type="button" class="btn-primary-sm btn-register" data-event-id="${ev.id}" ${isRegistering ? "disabled aria-busy=\"true\"" : ""}>${isRegistering ? "Registering..." : "Register"}</button>`;
-        }
-      }
-
-      let detailsPanelHtml = "";
-      if (isDetailsOpen) {
-        detailsPanelHtml = `
-          <div class="inline-details-panel" id="inlineDetails_${ev.id}">
-            <div class="inline-details-row">
-              <span class="inline-details-label">About</span>
-              <div class="inline-details-desc">${escapeHtml(ev.description)}</div>
-            </div>
-            <div class="inline-details-row">
-              <span class="inline-details-label">Organizer</span>
-              <div>${escapeHtml(ev.organizerName || "PUP Biñan Campus")} (${escapeHtml(ev.source || "Official")})</div>
-            </div>
-            ${renderPublicDocumentLinks(ev)}
-            ${ev.capacity > 0 ? `<div class="inline-details-row"><span class="inline-details-label">Capacity</span><div>${ev.capacity} attendees (${ev.registeredCount} registered)</div></div>` : ""}
-          </div>
-        `;
-      }
 
       const categories = getEventCategories(ev);
       const primaryCategory = categories[0] || "Academic & Learning";
@@ -1922,8 +1898,8 @@ function renderUpcoming() {
               <div class="event-card-categories">
                 <span class="category category-${categoryClass(primaryCategory)}">${escapeHtml(primaryCategory)}</span>
                 ${categories.length > 1 ? `<span class="rec-category-more">+${categories.length - 1}</span>` : ""}
+                ${isRegistered ? '<span class="tag-registered-small">Registered</span>' : ""}
               </div>
-              ${isRegistered ? '<span class="tag-registered-small">Registered</span>' : ''}
             </div>
             <div class="event-meta">
               <span>${eventMetaIconClock()} ${formatTime(ev.startMs)}</span>
@@ -1932,11 +1908,9 @@ function renderUpcoming() {
             <div class="event-foot">
               <span class="slots">${ev.capacity > 0 ? `${Math.max(0, Math.min(ev.capacity, ev.capacity - ev.registeredCount))} slots left` : "Open registration"}</span>
               <div class="event-actions">
-                ${actionBtn}
-                <button type="button" class="btn-outline btn-toggle-details" data-event-id="${ev.id}" aria-expanded="${isDetailsOpen}">Details</button>
+                <button type="button" class="btn-outline btn-open-event-details" data-event-id="${ev.id}">View Details</button>
               </div>
             </div>
-            ${detailsPanelHtml}
           </div>
         </article>
       `;
@@ -2487,6 +2461,24 @@ function applyMergedRegistrationStates() {
     if (isRegistered) registeredEventIds.add(eventId);
     else registeredEventIds.delete(eventId);
     changed ||= wasRegistered !== isRegistered;
+    const event = rawEventsMap.get(eventId);
+    if (event) {
+      const registeredCount = Math.max(
+        0,
+        Math.floor(Number(event.registeredCount) || 0),
+      );
+      const displayedCount = isRegistered
+        ? Math.max(registeredCount, 1)
+        : registeredCount;
+      if (
+        event.registeredCount !== displayedCount ||
+        event.expectedParticipants !== displayedCount
+      ) {
+        event.registeredCount = displayedCount;
+        event.expectedParticipants = displayedCount;
+        changed = true;
+      }
+    }
   });
   if (!changed) return;
   saveParticipationsToStorage();
@@ -2794,6 +2786,7 @@ function wireEvents() {
         const opened =
           window.RecovibeStudentEventDetails.openRegistrationConfirmation(
             getDashboardEventDetails(eventId, event),
+            { currentUserRegistered: false },
           );
         if (!opened) showToast("This event is no longer available for registration.");
       } else {
@@ -2826,6 +2819,24 @@ function wireEvents() {
       return;
     }
 
+    const viewDetailsBtn = e.target.closest(".btn-open-event-details");
+    if (viewDetailsBtn) {
+      e.preventDefault();
+      const eventId = viewDetailsBtn.getAttribute("data-event-id");
+      const event = eventId && rawEventsMap.get(eventId);
+      if (event && window.RecovibeStudentEventDetails) {
+        window.RecovibeStudentEventDetails.open(
+          getDashboardEventDetails(eventId, event),
+          {
+            currentUserRegistered: registeredEventIds.has(eventId),
+          },
+        );
+      } else {
+        showToast("Event details are unavailable. Please try again.");
+      }
+      return;
+    }
+
     // Toggle Details
     const detailsBtn = e.target.closest(".btn-toggle-details");
     if (detailsBtn) {
@@ -2836,7 +2847,10 @@ function wireEvents() {
         if (event && window.RecovibeStudentEventDetails) {
           window.RecovibeStudentEventDetails.open(
             getDashboardEventDetails(eventId, event),
-            { dashboard: true },
+            {
+              dashboard: true,
+              currentUserRegistered: registeredEventIds.has(eventId),
+            },
           );
           return;
         }
@@ -2860,7 +2874,10 @@ function wireEvents() {
       if (event && window.RecovibeStudentEventDetails) {
         window.RecovibeStudentEventDetails.open(
           getDashboardEventDetails(eventId, event),
-          { dashboard: true },
+          {
+            dashboard: true,
+            currentUserRegistered: registeredEventIds.has(eventId),
+          },
         );
       }
     }

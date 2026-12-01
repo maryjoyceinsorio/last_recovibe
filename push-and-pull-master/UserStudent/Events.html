@@ -4187,8 +4187,7 @@
           state !== "registered" &&
           getRegistrationAvailability(ev).reason === "registration-not-open"
         ) {
-          const openingLabel = registrationOpeningLabel(ev);
-          return `<button type="button" class="btn-live-reg" disabled>Registration Not Yet Open${openingLabel ? ` (opens ${escapeHTML(openingLabel)})` : ""}</button>`;
+          return '<button type="button" class="btn-live-reg" disabled>Registration Not Yet Open</button>';
         }
         if (state === "loading") {
           return '<button type="button" class="btn-live-reg" disabled>Checking registration...</button>';
@@ -4205,8 +4204,7 @@
           return `<button type="button" class="btn-live-reg" disabled>${EVENT_REGISTRATION_CLOSED_MESSAGE}</button>`;
         }
         if (availability.reason === "registration-not-open") {
-          const openingLabel = registrationOpeningLabel(ev);
-          return `<button type="button" class="btn-live-reg" disabled>Registration Not Yet Open${openingLabel ? ` (opens ${escapeHTML(openingLabel)})` : ""}</button>`;
+          return '<button type="button" class="btn-live-reg" disabled>Registration Not Yet Open</button>';
         }
         if (availability.reason === "registration-closed") {
           return '<button type="button" class="btn-live-reg" disabled>Registration Closed</button>';
@@ -5495,12 +5493,26 @@
             registrationStates.set(eventId, "error");
             return;
           }
-          const isRegistered = registration && isRegistrationActive(registration);
+          const isRegistered = Boolean(
+            registration && isRegistrationActive(registration),
+          );
           registrationStates.set(
             eventId,
             isRegistered ? "registered" : "not-registered",
           );
           if (isRegistered) registeredEventIds.add(eventId);
+          const event = rawEventsMap.get(eventId);
+          if (event) {
+            const registeredCount = Math.max(
+              0,
+              Math.floor(Number(event.registeredCount) || 0),
+            );
+            const displayedCount = isRegistered
+              ? Math.max(registeredCount, 1)
+              : registeredCount;
+            event.registeredCount = displayedCount;
+            event.expectedParticipants = displayedCount;
+          }
         });
       }
 
@@ -5998,8 +6010,6 @@
         list.innerHTML = eventsToDisplay
           .map((ev) => {
             const classification = getEventClassification(ev, now);
-            const registrationState = getRegistrationState(ev.id);
-            const isRegistered = registrationState === "registered";
             const isEnded = classification === "ended";
             const isLive = classification === "live";
 
@@ -6084,8 +6094,6 @@
               ? "No capacity limit"
               : `${openSlots} out of ${capacity} Slots are Open`;
 
-            // Action buttons
-            const actionBtn = isCancelled || isEnded ? "" : renderRegistrationButton(ev);
             const organizerName = ev.organizerName && ev.organizerName !== "Event Organizer"
               ? ev.organizerName
               : ev.organizationName || ev.organizerName || "Event Organizer";
@@ -6117,10 +6125,8 @@
                   <div class="student-event-card-pills">
                     <span class="student-event-category-pill">${escapeHTML(ev.category || "General")}</span>
                     <span class="student-event-status-pill is-${statusKey}">${escapeHTML(statusLabel)}</span>
-                    ${isRegistered ? '<span class="student-event-status-pill is-registered">Registered</span>' : ""}
                   </div>
                   <div class="student-event-card-actions">
-                    ${actionBtn}
                     <button class="student-event-details-btn" type="button" data-action="open-modal" data-event-id="${escapeHTML(ev.id)}">View Details</button>
                   </div>
                 </footer>
@@ -6610,6 +6616,7 @@
               const opened =
                 window.RecovibeStudentEventDetails.openRegistrationConfirmation(
                   confirmationEvent,
+                  { currentUserRegistered: false },
                 );
               if (!opened) showToast("This event is no longer available for registration.");
             } else {
@@ -6661,6 +6668,8 @@
               window.RecovibeStudentEventDetails.open({
                 ...(ev.raw || {}),
                 ...ev,
+              }, {
+                currentUserRegistered: getRegistrationState(id) === "registered",
               });
             }
             return;
@@ -6673,6 +6682,8 @@
               window.RecovibeStudentEventDetails.open({
                 ...(ev.raw || {}),
                 ...ev,
+              }, {
+                currentUserRegistered: getRegistrationState(ev.id) === "registered",
               });
             }
           }

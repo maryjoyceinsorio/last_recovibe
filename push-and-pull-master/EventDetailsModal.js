@@ -231,9 +231,12 @@
       candidates.find((candidate) => candidate.isRoot && candidate.specific) ||
       candidates.find((candidate) => candidate.specific) ||
       candidates.sort((left, right) => right.timestamp - left.timestamp)[0];
+    const reason = reasonCandidate?.text || "";
     return {
       rejected,
-      reason: reasonCandidate?.text || "",
+      reason: reason === "Automatically bypassed because no venue conflict was found."
+        ? "Automatically waived because no venue conflict was detected."
+        : reason,
       context: reasonCandidate
         ? [reasonCandidate.stage && `Stage: ${reasonCandidate.stage}`,
           reasonCandidate.reviewer && `Reviewer: ${reasonCandidate.reviewer}`]
@@ -606,7 +609,7 @@
       ...requirements,
     ];
     const approvalReason = approvalReasonDetails(event);
-    const approvalReasonMarkup = approvalReason.show
+    const approvalReasonMarkup = options.showApprovalReason !== false && approvalReason.show
       ? `<aside class="student-event-rejection-reason" role="note"><strong>Disapproval / rejection reason</strong>${approvalReason.context ? `<span>${escapeHTML(approvalReason.context)}</span>` : ""}<p>${escapeHTML(approvalReason.reason || "No disapproval reason was provided.")}</p></aside>`
       : "";
     const objectives = firstValue(event, [
@@ -746,6 +749,7 @@
     modal.querySelector('[data-field="content"]').innerHTML = detailContent;
 
     const action = modal.querySelector(".event-details-action");
+    action.hidden = options.showAction === false;
     action.textContent = options.actionLabel || "Continue";
     action.disabled =
       typeof options.onAction !== "function" || Boolean(options.actionDisabled);
@@ -754,6 +758,8 @@
     notice.textContent = notice.hidden
       ? ""
       : event.registrationStatus || event.status || "Registration status: N/A";
+    modal.querySelector(".event-details-footer").hidden =
+      action.hidden && notice.hidden;
     action.onclick =
       typeof options.onAction === "function"
         ? () => {
@@ -861,6 +867,7 @@
     const participationKey = "recovibeParticipations";
     const slotsKey = "recovibeEventSlots";
     let selectedEvent = null;
+    let selectedEventIsRegistered = false;
     let selectedAction = "join";
     let pending = false;
     let dashboardRegistrationConfirmation = false;
@@ -906,16 +913,21 @@
       );
       return value === undefined ? null : Math.floor(Number(value));
     };
+    const registeredParticipantCount = (event) =>
+      Math.max(
+        0,
+        Math.floor(Number(event.registeredCount) || 0),
+        selectedEventIsRegistered ? 1 : 0,
+      );
     const openSlots = (event) => {
       if (event.capacityMode === "N/A" || capacity(event) === null) return Infinity;
       const eventCapacity = capacity(event);
-      const registeredCount = Math.max(
-        0,
-        Math.floor(Number(event.registeredCount) || 0),
-      );
       return Math.max(
         0,
-        Math.min(eventCapacity, eventCapacity - registeredCount),
+        Math.min(
+          eventCapacity,
+          eventCapacity - registeredParticipantCount(event),
+        ),
       );
     };
     const categoryTone = (value) => {
@@ -1237,7 +1249,7 @@
       return "";
     };
     const registrationState = (event) => {
-      if (readIds().has(String(event.id || event.eventId))) return "Registered";
+      if (selectedEventIsRegistered) return "Registered";
       return blockReason(event, "join") || "Open";
     };
     function attachmentsMarkup(event) {
@@ -1284,10 +1296,7 @@
       const displayedSlots = Number.isFinite(availableNumber)
         ? Math.max(0, Math.floor(availableNumber))
         : null;
-      const participants =
-        event.expectedParticipants ??
-        event.registeredCount ??
-        (!capacityKnown ? "N/A" : Math.max(0, total - available));
+      const participants = registeredParticipantCount(event);
       const registrationStartText =
         registrationOpeningText(event) ||
         dateTimeText(event.registrationStart || event.registration_start);
@@ -1421,10 +1430,6 @@
             ]
           : entries(event.requirements)),
       ];
-      const approvalReason = approvalReasonDetails(event);
-      const approvalReasonMarkup = approvalReason.show
-        ? `<aside class="student-event-rejection-reason" role="note"><strong>Disapproval / rejection reason</strong>${approvalReason.context ? `<span>${escapeHTML(approvalReason.context)}</span>` : ""}<p>${escapeHTML(approvalReason.reason || "No disapproval reason was provided.")}</p></aside>`
-        : "";
       const infoCard = (label, value, className = "") =>
         `<div class="student-event-info-card${className ? ` ${className}` : ""}"><strong>${escapeHTML(label)}</strong><span>${escapeHTML(displayText(value, "N/A", event))}</span></div>`;
       const scheduleRows = dailySchedules
@@ -1486,32 +1491,37 @@
         <div class="student-event-bottom-grid">
           <section class="student-event-section student-event-contact"><h3>Contact Person</h3><p><strong>Name:</strong> ${escapeHTML(displayText(person || "N/A", "N/A", event))}</p><p><strong>Email:</strong> ${email ? `<a href="mailto:${escapeHTML(displayText(email, "N/A", event))}">${escapeHTML(displayText(email, "N/A", event))}</a>` : "N/A"}</p><p><strong>Number:</strong> ${escapeHTML(displayText(phone || "N/A", "N/A", event))}</p><p><strong>Faculty In Charge:</strong> ${escapeHTML(displayText(facultyInChargeName || "N/A", "N/A", event))}</p></section>
           <section class="student-event-section student-event-documents"><h3>Participant Documents</h3><p>Open the participant document links in a new tab.</p><div class="student-event-attachments">${attachmentsMarkup(event)}</div><small>(Make sure to download and fill up these files. Its needed for participation)</small></section>
-        </div>
-        ${approvalReasonMarkup}`;
+        </div>`;
     }
 
     function updateAction() {
-      const registered = readIds().has(
-        String(selectedEvent && (selectedEvent.id || selectedEvent.eventId)),
-      );
+      const registered = selectedEventIsRegistered;
       selectedAction = registered ? "cancel" : "join";
       const reason = blockReason(selectedEvent, selectedAction);
       const state = registrationState(selectedEvent);
+      const reasonLabel = reason.startsWith("Registration Not Yet Open")
+        ? "Registration Not Yet Open"
+        : reason === "Fully Booked"
+          ? "Event Full"
+          : /registration.*closed|closed by the administrator|deadline|no longer open/i.test(reason)
+            ? "Registration Closed"
+            : reason;
       actionButton.textContent = pending
         ? "Processing..."
         : registered
           ? "Cancel Participation"
-          : reason || "Register";
+          : reasonLabel || "Participate";
       actionButton.classList.toggle("is-cancel", registered);
       actionButton.disabled = pending || Boolean(reason);
       actionButton.title = reason;
+      noticeElement.hidden = !registered;
+      noticeElement.textContent = registered ? state : "";
       actionButton.setAttribute(
         "aria-label",
         reason
           ? `${actionButton.textContent}. ${reason}`
           : actionButton.textContent,
       );
-      noticeElement.textContent = state;
     }
 
     const handleAccessSettingsChanged = () => {
@@ -1601,11 +1611,7 @@
       if (actionButton.disabled) return false;
       const eventTitle = selectedEvent.title || selectedEvent.eventName ||
         selectedEvent.name || "event";
-      selectedAction = readIds().has(
-        String(selectedEvent.id || selectedEvent.eventId),
-      )
-        ? "cancel"
-        : "join";
+      selectedAction = selectedEventIsRegistered ? "cancel" : "join";
       titleElement.textContent =
         selectedAction === "join" ? "Join Event?" : "Cancel Participation?";
       messageElement.textContent =
@@ -1651,7 +1657,7 @@
         const available = openSlots(selectedEvent);
         const limit = capacity(selectedEvent);
         if (action === "join") {
-          if (registrations.has(id))
+          if (selectedEventIsRegistered || registrations.has(id))
             throw new Error("You are already registered for this event.");
           const blocked = blockReason(selectedEvent, "join");
           if (blocked) throw new Error(blocked);
@@ -1674,7 +1680,7 @@
           if (limit !== null) savedSlots[id] = available - 1;
           else delete savedSlots[id];
         } else {
-          if (!registrations.has(id))
+          if (!selectedEventIsRegistered && !registrations.has(id))
             throw new Error("You are not registered for this event.");
           if (typeof window.recovibeCancelRegistration === "function") {
             const cancellationResult = await window.recovibeCancelRegistration(id);
@@ -1702,16 +1708,17 @@
           localStorage.setItem(slotsKey, JSON.stringify(previousSlots));
           throw error;
         }
+        selectedEventIsRegistered = action === "join";
         selectedEvent.slotsOpen =
           selectedEvent.capacityMode === "N/A" ? undefined : savedSlots[id];
+        selectedEvent.registeredCount = Math.max(
+          0,
+          Number(selectedEvent.registeredCount || 0) +
+            (action === "join" ? 1 : -1),
+        );
         if (selectedEvent.capacityMode !== "N/A") {
           selectedEvent.slotsLeft = savedSlots[id];
           selectedEvent.availableSlots = savedSlots[id];
-          selectedEvent.registeredCount = Math.max(
-            0,
-            Number(selectedEvent.registeredCount || 0) +
-              (action === "join" ? 1 : -1),
-          );
         }
         closeConfirmation(false);
         renderEvent(selectedEvent);
@@ -1831,6 +1838,11 @@
     window.addEventListener("storage", (event) => {
       if (!selectedEvent || ![participationKey, slotsKey].includes(event.key))
         return;
+      if (event.key === participationKey) {
+        selectedEventIsRegistered = readIds().has(
+          String(selectedEvent.id || selectedEvent.eventId),
+        );
+      }
       selectedEvent.slotsOpen = openSlots(selectedEvent);
       renderEvent(selectedEvent);
       updateAction();
@@ -1840,6 +1852,10 @@
       open(event, options = {}) {
         if (!event || isHoliday(event)) return;
         selectedEvent = event;
+        selectedEventIsRegistered =
+          typeof options.currentUserRegistered === "boolean"
+            ? options.currentUserRegistered
+            : readIds().has(String(event.id || event.eventId));
         dashboardRegistrationConfirmation =
           options.dashboardRegistrationConfirmation === true;
         if (!detailOverlay.classList.contains("is-open")) {
@@ -1853,10 +1869,14 @@
         detailDialog.focus();
         if (dashboardRegistrationConfirmation) openConfirmation();
       },
-      openRegistrationConfirmation(event) {
+      openRegistrationConfirmation(event, options = {}) {
         if (!event || isHoliday(event)) return false;
         if (detailOverlay.classList.contains("is-open")) closeDetails();
         selectedEvent = event;
+        selectedEventIsRegistered =
+          typeof options.currentUserRegistered === "boolean"
+            ? options.currentUserRegistered
+            : readIds().has(String(event.id || event.eventId));
         dashboardRegistrationConfirmation = false;
         renderEvent(event);
         updateAction();

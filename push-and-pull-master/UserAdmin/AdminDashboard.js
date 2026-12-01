@@ -25,6 +25,7 @@ import {
 } from "../UserStudent/firebaseConfig.js";
 import { mountHelpBot } from "../recoVibeHelpBot.js";
 import { getCurrentStageKey, getStages } from "../eventWorkflow.js";
+import { eventBoundaryMillis } from "../UserEventOrganizer/eventOrganizerDashboardDates.js";
 
 (() => {
   "use strict";
@@ -397,6 +398,11 @@ import { getCurrentStageKey, getStages } from "../eventWorkflow.js";
       .replace(/[ -]+/g, "_");
     return value === "pending" ? "pending_approval" : value;
   }
+  function isExpiredPendingEvent(event, now) {
+    if (statusOf(event) !== "pending_approval") return false;
+    const endAt = eventBoundaryMillis(event, true);
+    return endAt !== null && now >= endAt;
+  }
   function openItems(events) {
     return events
       .flatMap((event) => {
@@ -682,7 +688,12 @@ import { getCurrentStageKey, getStages } from "../eventWorkflow.js";
   }
   function updateDashboardRows(events) {
     const queryText = dashboardTableState.query.trim().toLowerCase();
-    const filtered = events.filter((event) =>
+    const now = Date.now();
+    const availableEvents = events.filter((event) =>
+      !isExpiredPendingEvent(event, now),
+    );
+    const hasExpiredPendingEvents = availableEvents.length < events.length;
+    const filtered = availableEvents.filter((event) =>
       (!queryText || String(event.eventName || event.title || "").toLowerCase().includes(queryText)) &&
       (!dashboardTableState.status || statusOf(event) === dashboardTableState.status) &&
       (!dashboardTableState.organization ||
@@ -698,7 +709,8 @@ import { getCurrentStageKey, getStages } from "../eventWorkflow.js";
     const empty = root.querySelector("#eventsEmpty");
     empty.hidden = filtered.length > 0;
     empty.textContent = events.length &&
-      (queryText || dashboardTableState.status || dashboardTableState.organization)
+      (queryText || dashboardTableState.status || dashboardTableState.organization ||
+        hasExpiredPendingEvents)
       ? "No matching events."
       : "No event submissions yet.";
     const more = root.querySelector("#showMoreEvents");

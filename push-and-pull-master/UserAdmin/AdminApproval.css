@@ -817,6 +817,104 @@ body {
   color: #786f70;
 }
 
+.queue-header-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 10px;
+  max-width: 100%;
+  margin-left: auto;
+}
+
+.reserve-auto-approval-control {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 38px;
+  padding: 6px 11px;
+  border: 1px solid #e7e5e4;
+  border-radius: 8px;
+  background: #fff;
+  color: #57534e;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.reserve-auto-approval-switch {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  width: 38px;
+  height: 22px;
+}
+
+.reserve-auto-approval-switch input {
+  position: absolute;
+  z-index: 1;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.reserve-auto-approval-track {
+  position: absolute;
+  inset: 0;
+  border-radius: 999px;
+  background: #c9c4c2;
+  transition: background-color 160ms ease;
+}
+
+.reserve-auto-approval-track::before {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.2);
+  content: "";
+  transition: transform 160ms ease;
+}
+
+.reserve-auto-approval-switch input:checked + .reserve-auto-approval-track {
+  background: #2f7659;
+}
+
+.reserve-auto-approval-switch input:checked + .reserve-auto-approval-track::before {
+  transform: translateX(16px);
+}
+
+.reserve-auto-approval-switch input:focus-visible + .reserve-auto-approval-track {
+  outline: 3px solid rgba(122, 31, 46, 0.28);
+  outline-offset: 2px;
+}
+
+.reserve-auto-approval-switch input:disabled {
+  cursor: wait;
+}
+
+.reserve-auto-approval-switch input:disabled + .reserve-auto-approval-track {
+  opacity: 0.65;
+}
+
+.reserve-auto-approval-feedback {
+  max-width: 220px;
+  color: #2f7659;
+  font-size: 11px;
+}
+
+.reserve-auto-approval-feedback.is-storage-fallback {
+  color: #8a5b16;
+}
+
 .approver-role-switcher {
   display: flex;
   align-items: center;

@@ -3340,6 +3340,14 @@ loadCachedOrganizations();
     });
   }
 
+  function formatApprovalStageDisplayTitle(value) {
+    const title = String(value || "").trim();
+    if (!title || /^(submitted|finish)$/i.test(title) || /(?:^|\s)review$/i.test(title)) {
+      return title;
+    }
+    return `${title} Review`;
+  }
+
   function renderApprovers() {
     const list = document.getElementById("approverList");
     const countText = document.getElementById("approverCountText");
@@ -3416,7 +3424,7 @@ loadCachedOrganizations();
           <div class="ce-approver-item ${isPreChecked ? "is-selected" : ""} ${isReq ? "is-disabled" : ""}" id="approverItem-${stage.id}">
             <div class="ce-approver-col-left">
               <span class="ce-step-tag" id="stepTag-${stage.id}">Step -</span>
-              <span class="ce-approver-name">${escapeHTML(stage.name)} ${reviewerExtra}</span>
+              <span class="ce-approver-name">${escapeHTML(formatApprovalStageDisplayTitle(stage.name))} ${reviewerExtra}</span>
               ${isReq ? '<span class="ce-req-badge">Required</span>' : ""}
             </div>
             <div class="ce-approver-col-right">

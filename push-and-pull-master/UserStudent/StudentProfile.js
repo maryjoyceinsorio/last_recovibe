@@ -3044,6 +3044,7 @@ function renderMyQr(canvas, options = {}) {
 
   function closeModal() {
     if (!modalOverlay || (modalOverlay.hidden && modalOverlay.style.display === "none")) return;
+    setModalQrZoom(false);
     modalOverlay.hidden = true;
     modalOverlay.style.display = "none";
     modalOverlay.setAttribute("aria-hidden", "true");
