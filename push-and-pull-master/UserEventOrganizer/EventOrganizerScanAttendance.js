@@ -18,6 +18,7 @@ import {
 } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 import {
   buildManualAttendeeIndex,
+  mergeManualCourseSection,
   normalizeManualCourseSection,
   searchManualAttendees,
 } from "./scanAttendanceManualLookup.js";
@@ -1605,19 +1606,7 @@ async function refreshSelectedEventForAttendance(eventId) {
 
 function mergeAttendanceCourseSection(...sources) {
   try {
-    const records = sources.flatMap((source) => {
-      if (!source || typeof source !== "object") return [];
-      return [source, source.student, source.studentProfile, source.profile]
-        .filter((record) => record && typeof record === "object");
-    });
-    const normalized = records.map((record) => normalizeManualCourseSection(record));
-    const firstValue = (key) =>
-      normalized.find((record) => record[key] && record[key] !== "Unspecified")?.[key] || "";
-    return normalizeManualCourseSection({
-      course: firstValue("course"),
-      section: firstValue("section"),
-      courseSection: firstValue("courseSection"),
-    });
+    return mergeManualCourseSection(...sources);
   } catch (error) {
     console.warn("[Scan Attendance] Could not merge participant course and section:", {
       code: error?.code || "unknown",
@@ -1627,41 +1616,127 @@ function mergeAttendanceCourseSection(...sources) {
   }
 }
 
-function loadAttendanceStudentProfile(uid) {
-  const studentUid = String(uid || "").trim();
-  if (!studentUid || !db) return Promise.resolve({});
-  if (studentProfileCache.has(studentUid)) return studentProfileCache.get(studentUid);
+async function loadAttendanceStudentProfile(uid, ...sources) {
+  const identityRecords = sources.flatMap((source) => {
+    if (!source || typeof source !== "object") return [];
+    return [source, source.student, source.studentProfile, source.profile]
+      .filter((record) => record && typeof record === "object");
+  });
+  const profileIds = [...new Set([
+    uid,
+    ...identityRecords.flatMap((record) => [
+      record.uid,
+      record.userId,
+      record.studentUid,
+    ]),
+  ].map((value) => String(value || "").trim()).filter(Boolean))];
+  const studentNumbers = [...new Set(identityRecords.flatMap((record) => [
+    record.studentNumber,
+    record.studentNo,
+    record.studentId,
+    record.idNumber,
+  ]).map((value) => String(value || "").trim().toUpperCase()).filter(Boolean))];
+  if ((!profileIds.length && !studentNumbers.length) || !db) return {};
+
+  const cacheKey = [
+    ...profileIds.map((value) => `uid:${value}`),
+    ...studentNumbers.map((value) => `student:${value}`),
+  ].sort().join("|");
+  if (studentProfileCache.has(cacheKey)) return studentProfileCache.get(cacheKey);
 
   const promise = (async () => {
-    const results = await Promise.allSettled(["users", "students"].map((collectionName) =>
-      getDocCached(
-        getDoc,
-        doc(db, collectionName, studentUid),
-        auth?.currentUser?.uid || "",
+    const directResults = await Promise.allSettled(profileIds.flatMap((profileId) =>
+      ["users", "students"].map((collectionName) =>
+        getDocCached(
+          getDoc,
+          doc(db, collectionName, profileId),
+          auth?.currentUser?.uid || "",
+        ),
       ),
     ));
-    const profiles = results
-      .filter((result) => result.status === "fulfilled" && result.value.exists())
-      .map((result) => result.value.data() || {});
-    if (!profiles.length && results.every((result) => result.status === "rejected")) {
-      console.warn("[Scan Attendance] Could not load the student's profile for course and section:", {
-        studentUid,
-        errors: results.map((result) => ({
-          code: result.reason?.code || "unknown",
-          message: result.reason?.message || String(result.reason),
-        })),
-      });
+    const profilesByKey = new Map();
+    directResults.forEach((result, index) => {
+      if (result.status === "fulfilled" && result.value.exists()) {
+        profilesByKey.set(`direct:${index}`, result.value.data() || {});
+      }
+    });
+    let profiles = [...profilesByKey.values()];
+    const directCourseSection = mergeAttendanceCourseSection(...profiles);
+    if (
+      studentNumbers.length &&
+      (
+        directCourseSection.course === "Unspecified" ||
+        directCourseSection.section === "Unspecified"
+      )
+    ) {
+      const lookupErrors = [];
+      for (const field of ["studentNumber", "studentId", "studentNo"]) {
+        const profileQueries = studentNumbers.flatMap((studentNumber) =>
+          ["users", "students"].map((collectionName) => ({
+            key: `${collectionName}:${field}:${studentNumber}`,
+            request: getDocsCached(
+              getDocs,
+              query(
+                collection(db, collectionName),
+                where(field, "==", studentNumber),
+              ),
+              `attendance-profile:${collectionName}:${field}:${studentNumber}`,
+              auth?.currentUser?.uid || "",
+            ),
+          })),
+        );
+        const lookupResults = await Promise.allSettled(
+          profileQueries.map(({ request }) => request),
+        );
+        lookupResults.forEach((result, index) => {
+          if (result.status === "rejected") {
+            lookupErrors.push(result);
+            return;
+          }
+          result.value.docs.forEach((profileDocument) => {
+            profilesByKey.set(
+              `${profileQueries[index].key}:${profileDocument.id}`,
+              profileDocument.data() || {},
+            );
+          });
+        });
+        profiles = [...profilesByKey.values()];
+        const resolvedCourseSection = mergeAttendanceCourseSection(...profiles);
+        if (
+          resolvedCourseSection.course !== "Unspecified" &&
+          resolvedCourseSection.section !== "Unspecified"
+        ) break;
+      }
+      const failedLookups = [
+        ...directResults,
+        ...lookupErrors,
+      ].filter((result) => result.status === "rejected");
+      if (failedLookups.length) {
+        console.warn("[Scan Attendance] Could not load the student's profile for course and section:", {
+          profileIds,
+          studentNumbers,
+          errors: failedLookups.map((result) => ({
+            code: result.reason?.code || "unknown",
+            message: result.reason?.message || String(result.reason),
+          })),
+        });
+      }
     }
-    return Object.assign({}, ...profiles);
+
+    return {
+      ...Object.assign({}, ...profiles),
+      ...mergeAttendanceCourseSection(...profiles),
+    };
   })().catch((error) => {
     console.warn("[Scan Attendance] Student profile lookup failed:", {
-      studentUid,
+      profileIds,
+      studentNumbers,
       code: error?.code || "unknown",
       message: error?.message || String(error),
     });
     return {};
   });
-  studentProfileCache.set(studentUid, promise);
+  studentProfileCache.set(cacheKey, promise);
   return promise;
 }
 
@@ -1672,7 +1747,7 @@ async function resolveAttendanceCourseSection(uid, ...sources) {
       existing.course !== "Unspecified" &&
       existing.section !== "Unspecified"
     ) return existing;
-    const profile = await loadAttendanceStudentProfile(uid);
+    const profile = await loadAttendanceStudentProfile(uid, ...sources);
     return mergeAttendanceCourseSection(...sources, profile);
   } catch (error) {
     console.warn("[Scan Attendance] Could not resolve participant course and section:", {
@@ -2068,15 +2143,25 @@ async function enrichCurrentAttendanceRows(eventId, revision) {
   const registrationsByUid = new Map(
     currentRegisteredRows.map((row) => [String(row.uid), row]),
   );
+  const registrationsByStudentNumber = new Map(
+    currentRegisteredRows
+      .map((row) => [
+        stripStudentNo(row.studentNo || row.studentNumber || row.studentId),
+        row,
+      ])
+      .filter(([studentNumber]) => studentNumber),
+  );
   const rows = [...currentAttendanceRows];
-  const enrichedRows = await Promise.all(rows.map(async (row) => ({
-    ...row,
-    ...await resolveAttendanceCourseSection(
-      row.uid,
-      row,
-      registrationsByUid.get(String(row.uid)),
-    ),
-  })));
+  const enrichedRows = await Promise.all(rows.map(async (row) => {
+    const registration = registrationsByUid.get(String(row.uid)) ||
+      registrationsByStudentNumber.get(
+        stripStudentNo(row.studentNo || row.studentNumber || row.studentId),
+      );
+    return {
+      ...row,
+      ...await resolveAttendanceCourseSection(row.uid, row, registration),
+    };
+  }));
   if (
     String(currentEventId) !== String(eventId) ||
     revision !== attendanceRowsRevision
@@ -3803,11 +3888,67 @@ async function loadManualRegistrationIndex(eventId) {
   try {
     const value = await promise;
     manualRegistrationCache.set(key, { value, loadedAt: Date.now() });
+    reconcileRegisteredCountFromRoster(key, value);
     return value;
   } catch (error) {
     manualRegistrationCache.delete(key);
     throw error;
   }
+}
+
+function reconcileRegisteredCountFromRoster(eventId, registrationIndex) {
+  if (
+    !db ||
+    registrationIndex?.hasPartialSourceFailure ||
+    String(currentEventId) !== String(eventId)
+  ) return;
+
+  const ownerUid = String(auth?.currentUser?.uid || "");
+  if (!ownerUid || ownerUid !== String(organizerUid)) return;
+  const activeCount = registrationIndex.attendees.length;
+  const eventRef = doc(db, "events", String(eventId));
+
+  void (async () => {
+    try {
+      const eventSnapshot = await getDoc(eventRef);
+      if (
+        !eventSnapshot.exists() ||
+        String(currentEventId) !== String(eventId) ||
+        String(auth?.currentUser?.uid || "") !== ownerUid ||
+        ownerUid !== String(organizerUid)
+      ) return;
+
+      const eventData = eventSnapshot.data();
+      const eventOrganizationCode = normalizeOrganizationCode(
+        eventData.organizationCode || eventData.orgCode ||
+        eventData.organizationId || eventData.orgId,
+      );
+      if (
+        !eventIsOwnedByOrganizer(eventData) ||
+        eventOrganizationCode !== organizerOrganizationCode
+      ) return;
+
+      const storedCount = Number(eventData.registeredCount);
+      if (Number.isFinite(storedCount) && storedCount === activeCount) return;
+
+      await updateDoc(eventRef, { registeredCount: activeCount });
+      const eventIndex = currentEvents.findIndex((event) =>
+        String(event.id) === String(eventId),
+      );
+      if (eventIndex >= 0) {
+        currentEvents[eventIndex] = {
+          ...currentEvents[eventIndex],
+          registeredCount: activeCount,
+        };
+      }
+    } catch (error) {
+      console.warn("[Scan Attendance] Could not reconcile registeredCount from the participant roster:", {
+        eventId: String(eventId),
+        code: error?.code || "unknown",
+        message: error?.message || String(error),
+      });
+    }
+  })();
 }
 
 function titleCaseManualSearchTerm(term) {

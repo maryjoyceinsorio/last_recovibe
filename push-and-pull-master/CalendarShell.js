@@ -164,6 +164,17 @@
       .replace(/[^\p{L}\p{N}]+/gu, "");
   }
 
+  function holidayDateTitleKey(date, title) {
+    const normalizedDate = String(date || "").trim().slice(0, 10);
+    const normalizedName = normalizedTitle(
+      displayTitle(String(title || "").normalize("NFKC"))
+        .replace(/^(?:(?:philippine|pup)\s+)?holiday\s*(?::|[-–—])\s*/i, ""),
+    );
+    return /^\d{4}-\d{2}-\d{2}$/.test(normalizedDate) && normalizedName
+      ? `${normalizedDate}\u0000${normalizedName}`
+      : "";
+  }
+
   function similarTitles(first, second) {
     const a = normalizedTitle(first);
     const b = normalizedTitle(second);
@@ -498,6 +509,12 @@
     return holidays.filter((holiday) => holiday.date === date);
   }
 
+  function isAcademicHolidayEntry(entry) {
+    const category = String(entry?.category || "").trim().toLowerCase();
+    const type = String(entry?.type || entry?.label || "").trim().toLowerCase();
+    return category === "holiday" || /\bholiday\b/.test(type);
+  }
+
   function isAcademicCategoryVisible(entry) {
     if (isStudentCalendar()) {
       const officialFilter = document.querySelector(
@@ -582,19 +599,52 @@
     panel.appendChild(label);
   }
 
-  function removeDuplicateHolidayChips(cell, date, entries) {
-    const duplicates = entries.filter((entry) =>
-      academicCategory(entry) === "holiday" &&
-      holidayEntriesFor(date).some((holiday) => similarTitles(entry.title, holiday.title || holiday.name)),
+  function withoutCalendarHolidayDuplicates(date, entries, cell, kind) {
+    const calendarHolidays = holidayEntriesFor(date);
+    const calendarHolidayKeys = new Set(
+      calendarHolidays
+        .map((holiday) => holidayDateTitleKey(date, holiday.title || holiday.name))
+        .filter(Boolean),
     );
-    if (!duplicates.length) return;
-    cell.querySelectorAll(
-      ".calendar-badge.badge-holiday, .calendar-day-event.dot-holiday, .cal-day-bar.is-holiday-bar, .admin-event-bar.category-holiday",
-    ).forEach((node) => {
-      const title = node.title || node.querySelector(".bar-title")?.textContent || node.textContent;
-      if (duplicates.some((entry) => similarTitles(entry.title, title))) {
-        node.remove();
-      }
+    const barSelector = {
+      student: ".calendar-day-event",
+      admin: ".admin-event-bar",
+      shared: ".cal-day-bar",
+    }[kind];
+    const renderedHolidayTitles = [...cell.querySelectorAll(barSelector)]
+      .filter((bar) => isHolidayBar(bar, kind))
+      .map((bar) => bar.title || bar.querySelector(".bar-title")?.textContent || bar.textContent);
+    const authoritativeHolidayTitles = [
+      ...calendarHolidays.map((holiday) => holiday.title || holiday.name),
+      ...renderedHolidayTitles,
+    ];
+    if (!authoritativeHolidayTitles.length) return entries;
+    return entries.filter((entry) => {
+      const titleKey = holidayDateTitleKey(date, entry.title);
+      const sameHolidayTitle = calendarHolidayKeys.has(titleKey) ||
+        authoritativeHolidayTitles.some((title) => similarTitles(entry.title, title));
+      return !sameHolidayTitle &&
+        !(isAcademicHolidayEntry(entry) && authoritativeHolidayTitles.length > 0);
+    });
+  }
+
+  function deduplicateHolidayBars(bars, date, kind) {
+    const seen = new Set();
+    const calendarHolidayKeys = new Set(
+      holidayEntriesFor(date)
+        .map((holiday) => holidayDateTitleKey(date, holiday.title || holiday.name))
+        .filter(Boolean),
+    );
+    return bars.filter((bar) => {
+      const key = holidayDateTitleKey(
+        date,
+        bar.title || bar.querySelector(".bar-title")?.textContent || bar.textContent,
+      );
+      if (!key) return true;
+      if (!isHolidayBar(bar, kind) && !calendarHolidayKeys.has(key)) return true;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
     });
   }
 
@@ -716,7 +766,7 @@
       else cell.prepend(dots);
     }
     dots.replaceChildren();
-    bars.slice(0, 3).forEach((bar) => {
+    bars.forEach((bar) => {
       const categoryClass = bar.classList.contains("academic-calendar-entry")
         ? isStudentCalendar()
           ? "dot-official"
@@ -730,12 +780,6 @@
       if (bar.dataset.academicDate) dot.dataset.academicDate = bar.dataset.academicDate;
       dots.appendChild(dot);
     });
-    if (bars.length > 3) {
-      const overflow = document.createElement("span");
-      overflow.className = "event-dot-overflow";
-      overflow.textContent = `+${bars.length - 3}`;
-      dots.appendChild(overflow);
-    }
   }
 
   function fitStudentEventBars(list, bars, more) {
@@ -796,8 +840,12 @@
         const date = cell.dataset.date;
         cell.querySelector(":scope > .academic-calendar-labels")?.remove();
         cell.querySelectorAll(".academic-calendar-entry").forEach((bar) => bar.remove());
-        const entries = visibleAcademicEntries(date);
-        removeDuplicateHolidayChips(cell, date, entries);
+        const entries = withoutCalendarHolidayDuplicates(
+          date,
+          visibleAcademicEntries(date),
+          cell,
+          kind,
+        );
         let list = cell.querySelector({
           student: ":scope > .calendar-day-event-list",
           admin: ":scope > .admin-day-event-list",
@@ -818,12 +866,16 @@
         if (!list) list = dayEventList(cell, kind);
         const more = dayMoreControl(list, kind);
         const hiddenEventCount = baseOverflowCount(more, kind);
-        const bars = [...eventBars, ...academicBars].sort((first, second) => {
-          const priority = (bar) =>
-            isHolidayBar(bar, kind) ? 0 :
-              bar.classList.contains("academic-official-date") ? 2 : 1;
-          return priority(first) - priority(second);
-        });
+        const bars = deduplicateHolidayBars(
+          [...eventBars, ...academicBars].sort((first, second) => {
+            const priority = (bar) =>
+              isHolidayBar(bar, kind) ? 0 :
+                bar.classList.contains("academic-official-date") ? 2 : 1;
+            return priority(first) - priority(second);
+          }),
+          date,
+          kind,
+        );
         list.replaceChildren(...bars, more);
 
         let hiddenCount;
@@ -1223,10 +1275,7 @@
         badge.remove(),
       );
       const visibleEventCount = cell.querySelectorAll(".event-dots .dot").length;
-      const overflowCount = Number(
-        cell.querySelector(".event-dot-overflow")?.textContent.replace("+", ""),
-      );
-      const eventCount = visibleEventCount + (overflowCount || 0);
+      const eventCount = visibleEventCount;
       const hasHolidayEvent = Boolean(cell.querySelector(".dot-holiday"));
       const day = cell.querySelector(".day-num")?.textContent || "";
       const labels = [
@@ -1270,8 +1319,8 @@
   }
 
   async function loadHolidays() {
-    const { monthSelect, yearSelect } = calendarParts();
-    if (!monthSelect || !yearSelect) return;
+    const { monthSelect, yearSelect, isAdmin } = calendarParts();
+    if (!monthSelect || !yearSelect || isAdmin || isOrganizerCalendar()) return;
 
     const month = Number(monthSelect.value);
     const year = Number(yearSelect.value);

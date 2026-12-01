@@ -507,6 +507,46 @@ import {
     });
   }
 
+  function holidayDateTitleKey(date, title) {
+    const normalizedDate = String(date || "").trim().slice(0, 10);
+    const normalizedTitle = String(title || "")
+      .normalize("NFKC")
+      .replace(/^(?:(?:philippine|pup)\s+)?holiday\s*(?::|[-–—])\s*/i, "")
+      .trim()
+      .replace(/\s+/g, " ")
+      .toLowerCase();
+    return /^\d{4}-\d{2}-\d{2}$/.test(normalizedDate) && normalizedTitle
+      ? `${normalizedDate}\u0000${normalizedTitle}`
+      : "";
+  }
+
+  function deduplicateHolidayEventsForDate(events, date) {
+    const knownHolidayKeys = new Set(
+      state.holidays
+        .map((holiday) =>
+          holidayDateTitleKey(
+            holiday.startDay || holiday.dateISO || holiday.date,
+            holiday.title || holiday.name,
+          ),
+        )
+        .filter(Boolean),
+    );
+    const seenHolidayKeys = new Set();
+    return events.filter((event) => {
+      const key = holidayDateTitleKey(date, event.title || event.eventName || event.name);
+      const source = String(event.source || event.organization || "").toLowerCase();
+      const isHoliday =
+        event.isHoliday === true ||
+        event.categoryKey === "holiday" ||
+        source.includes("holiday") ||
+        knownHolidayKeys.has(key);
+      if (!isHoliday || !key) return true;
+      if (seenHolidayKeys.has(key)) return false;
+      seenHolidayKeys.add(key);
+      return true;
+    });
+  }
+
   function getFilteredEvents() {
     if (state.hiddenCategories.size === CATEGORY_DEFS.length) {
       return []; // All categories hidden
@@ -590,9 +630,12 @@ import {
 
     for (let day = 1; day <= totalDaysInMonth; day += 1) {
       const iso = `${year}-${String(month + 1).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
-      const dayEvents = filtered
-        .filter((ev) => eventOccursOnDate(ev, iso))
-        .sort((a, b) => (a.startAt || 0) - (b.startAt || 0));
+      const dayEvents = deduplicateHolidayEventsForDate(
+        filtered
+          .filter((ev) => eventOccursOnDate(ev, iso))
+          .sort((a, b) => (a.startAt || 0) - (b.startAt || 0)),
+        iso,
+      );
 
       cells.push({
         day,
@@ -687,6 +730,7 @@ import {
         `;
       })
       .join("");
+    window.RecoVibeCalendarShell?.renderAcademicCalendar?.();
 
     renderUpcomingList(monthEvents.length === 0);
   }
@@ -1073,15 +1117,18 @@ import {
               return [];
             }
           });
+        window.RecoVibeCalendarShell?.setHolidays?.(state.holidays);
         if (!state.isLoading) {
           renderCalendar();
         }
+        window.RecoVibeCalendarShell?.renderAcademicCalendar?.();
         initialCalendarHolidaysReady = true;
         signalCalendarPageReady();
       })
       .catch((err) => {
         if (currentSeq !== holidayRequestSequence) return;
         state.holidays = [];
+        window.RecoVibeCalendarShell?.setHolidays?.(state.holidays);
         console.warn("[OrganizerCalendar] Holiday load failed:", {
           code: err?.code || "unknown",
           message: err?.message || String(err),

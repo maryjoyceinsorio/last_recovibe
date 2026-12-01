@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  getStudentEventCancellationReason,
   isEventVisibleToStudent,
+  isStudentEventCancelled,
   isStudentEventPublished,
   isStudentEventStatus,
 } from "./eventAudience.js";
@@ -103,5 +105,30 @@ test("unpublished lifecycle states override publication markers", () => {
   assert.equal(
     isStudentEventPublished({ status: "published", approved: false }),
     false,
+  );
+});
+
+test("cancelled events are identified and internal bypass notes are not exposed as reasons", () => {
+  assert.equal(isStudentEventCancelled({ status: "Cancelled" }), true);
+  assert.equal(isStudentEventCancelled({ raw: { publicationStatus: "canceled" } }), true);
+  assert.equal(isStudentEventCancelled({ approvalStatus: "cancelled" }), true);
+  assert.equal(
+    getStudentEventCancellationReason({
+      cancellation: { reason: "The venue is no longer available." },
+    }),
+    "The venue is no longer available.",
+  );
+  assert.equal(
+    getStudentEventCancellationReason({
+      cancelReason: "Automatically waived because no venue conflict was detected.",
+    }),
+    "",
+  );
+  assert.equal(
+    getStudentEventCancellationReason({
+      cancellation: { reason: "Automatic no-conflict bypass." },
+      cancellationReason: "The venue is no longer available.",
+    }),
+    "The venue is no longer available.",
   );
 });

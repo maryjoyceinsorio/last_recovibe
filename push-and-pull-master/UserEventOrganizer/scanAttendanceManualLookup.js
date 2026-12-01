@@ -18,47 +18,99 @@ export function normalizeManualCourseSection(record = {}) {
     const firstValue = (...values) => values
       .map(normalizeText)
       .find((value) => value && value.toLowerCase() !== "unspecified") || "";
-    let course = firstValue(
+    const bestValue = (...values) => values
+      .map(normalizeText)
+      .filter((value) => value && value.toLowerCase() !== "unspecified")
+      .sort((first, second) => second.length - first.length)[0] || "";
+    const courseValues = [
       source.course,
       source.courseName,
+      source.course_name,
       source.program,
       source.programName,
+      source.program_name,
       source.courseOrganization,
+      source.course_organization,
       source.courseOrg,
+      source.course_org,
       source.department,
       source.departmentName,
+      source.department_name,
+      source.degreeProgram,
+      source.degree,
+      source.studentCourse,
+      source.student_course,
+    ].map(normalizeText).filter(Boolean);
+    const courseNameValues = courseValues.map((value) => {
+      const match = value.match(
+        /^(.*?)\s*(?:[·,|]\s*|\s+)(?:section\s*)?(\d{1,2}\s*[-–]\s*\d{1,2})$/i,
+      );
+      return match ? normalizeText(match[1]) : value;
+    });
+    let course = bestValue(...courseNameValues);
+    const yearLevel = firstValue(
+      source.yearLevel,
+      source.year_level,
+      source.year,
+      source.yearOfStudy,
+      source.year_of_study,
     );
-    let section = firstValue(
+    const sectionValues = [
       source.section,
       source.sectionName,
+      source.section_name,
       source.yearSection,
+      source.year_section,
+      source.yearAndSection,
+      source.year_and_section,
       source.sectionCode,
+      source.section_code,
       source.classSection,
-    );
-    const combined = firstValue(
+      source.class_section,
+      ...[
+        source.yearLevel,
+        source.year_level,
+        source.year,
+        source.yearOfStudy,
+        source.year_of_study,
+      ].map((value) => normalizeText(value).match(/(\d{1,2}\s*[-–]\s*\d{1,2})$/)?.[1] || ""),
+    ].map((value) => {
+      const text = normalizeText(value);
+      const pair = text.match(/(\d{1,2}\s*[-–]\s*\d{1,2})$/);
+      return pair ? pair[1] : text.replace(/^section\s*/i, "");
+    });
+    let section = bestValue(...sectionValues);
+    const combinedValues = [
       source.courseSection,
+      source.course_section,
       source.programSection,
       source.courseAndSection,
-      source.course_section,
-    );
-    if (combined) {
-      const match = combined.match(
+      source.program_section,
+      source.course_and_section,
+      source.programAndSection,
+      source.program_and_section,
+      ...courseValues,
+    ].map(normalizeText).filter(Boolean);
+
+    combinedValues.forEach((combined) => {
+      const cleanedCombined = combined.replace(/\s*[·,|]\s*unspecified$/i, "").trim();
+      const match = cleanedCombined.match(
         /^(.*?)\s*(?:[·,|]\s*|\s+)(?:section\s*)?(\d{1,2}\s*[-–]\s*\d{1,2})$/i,
       );
       if (match) {
-        course = course || normalizeText(match[1]);
-        section = section || match[2].replace(/[–\s]/g, "");
-      } else if (!course && !section) {
-        course = combined;
+        const combinedCourse = normalizeText(match[1]);
+        if (combinedCourse && combinedCourse.toLowerCase() !== "unspecified") {
+          course = bestValue(course, combinedCourse);
+        }
+        section = bestValue(section, match[2].replace(/[–\s]/g, ""));
+      } else if (!course && !section && cleanedCombined.toLowerCase() !== "unspecified") {
+        course = cleanedCombined;
       }
-    }
-    if (!section && course) {
-      const courseMatch = course.match(/^(.*?)\s+(\d{1,2}\s*[-–]\s*\d{1,2})$/);
-      if (courseMatch) {
-        course = normalizeText(courseMatch[1]);
-        section = courseMatch[2].replace(/[–\s]/g, "");
-      }
-    }
+    });
+
+    const year = yearLevel.match(/^\s*(\d{1,2})(?:st|nd|rd|th)?(?:\s*year)?\s*$/i)?.[1];
+    const numericSection = section.match(/^\s*(\d{1,2})\s*$/)?.[1];
+    if (year && numericSection) section = `${year}-${numericSection}`;
 
     course = course.replace(/\s+/g, " ");
     section = section.replace(/[–]/g, "-").replace(/\s*-\s*/g, "-");
@@ -83,6 +135,28 @@ export function normalizeManualCourseSection(record = {}) {
       courseSection: "Unspecified",
     };
   }
+}
+
+export function mergeManualCourseSection(...sources) {
+  const records = sources.flatMap((source) => {
+    if (!source || typeof source !== "object") return [];
+    return [source, source.student, source.studentProfile, source.profile]
+      .filter((record) => record && typeof record === "object");
+  });
+  const normalized = records.map((record) => normalizeManualCourseSection(record));
+  const course = normalized
+    .map((record) => record.course)
+    .filter((value) => value && value !== "Unspecified")
+    .sort((first, second) => second.length - first.length)[0] || "";
+  const section = normalized
+    .map((record) => record.section)
+    .filter((value) => value && value !== "Unspecified")
+    .sort((first, second) =>
+      Number(/^\d{1,2}-\d{1,2}$/.test(second)) -
+      Number(/^\d{1,2}-\d{1,2}$/.test(first)) ||
+      second.length - first.length,
+    )[0] || "";
+  return normalizeManualCourseSection({ course, section });
 }
 
 export function normalizeManualWalkInEntry({ name, studentNo, organization } = {}) {
@@ -172,15 +246,7 @@ export function buildManualAttendeeIndex(firestoreRegistrations = [], realtimeRe
       courseSection: "",
     };
     const next = attendeeFromRegistration(key, registration);
-    const course = next.course !== "Unspecified" ? next.course : previous.course;
-    const section = next.section !== "Unspecified" ? next.section : previous.section;
-    const courseSection = normalizeManualCourseSection({
-      course,
-      section,
-      courseSection: next.courseSection !== "Unspecified"
-        ? next.courseSection
-        : previous.courseSection,
-    });
+    const courseSection = mergeManualCourseSection(next, previous);
     attendees.set(key, {
       uid: key,
       name: next.name || previous.name,

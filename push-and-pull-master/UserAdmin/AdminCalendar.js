@@ -598,6 +598,18 @@ import { isOsasProfile } from "../correctionAccess.js";
     const category = eventCategory(event);
     return category ? [category] : [];
   }
+  function holidayDateTitleKey(date, title) {
+    const normalizedDate = String(date || "").trim().slice(0, 10);
+    const normalizedTitle = String(title || "")
+      .normalize("NFKC")
+      .replace(/^(?:(?:philippine|pup)\s+)?holiday\s*(?::|[-–—])\s*/i, "")
+      .trim()
+      .replace(/\s+/g, " ")
+      .toLowerCase();
+    return /^\d{4}-\d{2}-\d{2}$/.test(normalizedDate) && normalizedTitle
+      ? `${normalizedDate}\u0000${normalizedTitle}`
+      : "";
+  }
   function visibleEvents() {
     const calendarEvents = [
       ...allEvents(),
@@ -611,13 +623,30 @@ import { isOsasProfile } from "../correctionAccess.js";
       })),
     ];
     const seen = new Set();
+    const seenHolidayDateTitles = new Set();
+    const calendarHolidayDateTitles = new Set(
+      holidays
+        .map((holiday) => holidayDateTitleKey(holiday.date, holiday.title || holiday.name))
+        .filter(Boolean),
+    );
     return calendarEvents.filter((event) => {
       const id = String(event.eventId || event.id || `${dateOf(event)}:${event.title || ""}`);
       if (seen.has(id)) return false;
       seen.add(id);
-      return eventCategoryGroups(event).some((category) =>
+      if (!eventCategoryGroups(event).some((category) =>
         selectedCategories.has(category),
+      )) return false;
+
+      const dateTitle = holidayDateTitleKey(
+        dateOf(event),
+        event.title || event.eventName || event.name,
       );
+      if (isHolidayEvent(event) || calendarHolidayDateTitles.has(dateTitle)) {
+        if (dateTitle && seenHolidayDateTitles.has(dateTitle)) return false;
+        if (dateTitle) seenHolidayDateTitles.add(dateTitle);
+      }
+
+      return true;
     });
   }
   function dateOf(event) {
@@ -643,6 +672,7 @@ import { isOsasProfile } from "../correctionAccess.js";
       }
       while (cells.length % 7 !== 0) cells.push(cell("", "muted", ""));
       calendarGrid.innerHTML = cells.join("");
+      window.RecoVibeCalendarShell?.renderAcademicCalendar?.();
       renderUpcoming(events);
       renderHolidayBadges();
       void loadMonthData(year, month);
@@ -678,15 +708,34 @@ import { isOsasProfile } from "../correctionAccess.js";
       Organizational: "organizational",
       Holiday: "holiday",
     };
-    const visibleBars = dayEvents.slice(0, 2).map((event) => {
+    const seenHolidayDateTitles = new Set();
+    const calendarHolidayDateTitles = new Set(
+      holidays
+        .map((holiday) => holidayDateTitleKey(holiday.date, holiday.title || holiday.name))
+        .filter(Boolean),
+    );
+    const uniqueDayEvents = dayEvents.filter((event) => {
+      const dateTitle = holidayDateTitleKey(
+        iso || dateOf(event),
+        event.title || event.eventName || event.name,
+      );
+      if (!dateTitle || (
+        !isHolidayEvent(event) &&
+        !calendarHolidayDateTitles.has(dateTitle)
+      )) return true;
+      if (seenHolidayDateTitles.has(dateTitle)) return false;
+      seenHolidayDateTitles.add(dateTitle);
+      return true;
+    });
+    const visibleBars = uniqueDayEvents.slice(0, 2).map((event) => {
       const categoryClass = categoryClasses[eventCategory(event)] || "";
       const title = esc(event.title || "Untitled event");
       return `<span class="admin-event-bar category-${categoryClass}" title="${title}">${title}</span>`;
     }).join("");
-    const overflow = dayEvents.length > 2
-      ? `<button class="admin-day-more" type="button" aria-label="Show ${dayEvents.length - 2} more events">+${dayEvents.length - 2} more</button>`
+    const overflow = uniqueDayEvents.length > 2
+      ? `<button class="admin-day-more" type="button" aria-label="Show ${uniqueDayEvents.length - 2} more events">+${uniqueDayEvents.length - 2} more</button>`
       : "";
-    return `<div class="admin-day ${klass}" ${iso ? `data-date="${iso}" data-iso="${iso}"` : ""}><button type="button" ${iso ? `aria-label="${iso}, ${dayEvents.length ? `${dayEvents.length} events` : "no events"}"` : "disabled"}>${day}</button>${dayEvents.length ? `<div class="admin-day-event-list">${visibleBars}${overflow}</div>` : ""}</div>`;
+    return `<div class="admin-day ${klass}" ${iso ? `data-date="${iso}" data-iso="${iso}"` : ""}><button type="button" ${iso ? `aria-label="${iso}, ${uniqueDayEvents.length ? `${uniqueDayEvents.length} events` : "no events"}"` : "disabled"}>${day}</button>${uniqueDayEvents.length ? `<div class="admin-day-event-list">${visibleBars}${overflow}</div>` : ""}</div>`;
   }
   function renderUpcoming(events) {
     const [year, month] = today.split("-").map(Number);
@@ -740,6 +789,7 @@ import { isOsasProfile } from "../correctionAccess.js";
       if (sequence !== monthDataSequence) return false;
       firestoreEvents = events;
       holidays = monthHolidays;
+      window.RecoVibeCalendarShell?.setHolidays?.(holidays);
       loadedMonthDataKey = monthKey;
       render();
       renderHolidayBadges();

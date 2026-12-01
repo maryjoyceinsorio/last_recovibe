@@ -15,6 +15,7 @@ import {
   isRtdbConfigured,
   rtdb,
 } from "../UserStudent/firebaseConfig.js";
+import { isRegistrationCounted } from "../UserStudent/eventRegistrationData.js";
 
 (() => {
   "use strict";
@@ -698,9 +699,7 @@ import {
   }
 
   function registrationIsCancelled(data) {
-    const status = valueText(data.status || data.registrationStatus).trim().toLowerCase();
-    return ["cancelled", "canceled", "withdrawn", "unregistered"].includes(status) ||
-      Boolean(data.cancelledAt);
+    return !isRegistrationCounted(data);
   }
 
   function participantAttendanceStatus(participant) {

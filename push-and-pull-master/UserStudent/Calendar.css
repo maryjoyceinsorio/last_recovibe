@@ -904,6 +904,25 @@ ul {
   gap: 8px;
   margin-top: 6px;
 }
+
+#organizerDayOverlay .modal {
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100vh - 40px);
+  max-height: calc(100dvh - 40px);
+}
+
+#organizerDayOverlay .day-modal-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+#organizerDayOverlay .day-modal-list > * {
+  flex-shrink: 0;
+}
+
 .day-modal-row {
   display: flex;
   align-items: center;
@@ -2553,13 +2572,6 @@ body {
   justify-content: center;
 }
 
-#calendarMain .event-dot-overflow {
-  color: var(--ink-500);
-  font-size: 9px;
-  line-height: 1;
-  white-space: nowrap;
-}
-
 #calendarMain .calendar-day-event-list {
   display: flex;
   flex-direction: column;
@@ -2730,6 +2742,11 @@ body {
   overflow-wrap: anywhere;
 }
 
+#calendarMain .upcoming-copy .calendar-event-cancelled {
+  color: #9c2525;
+  font-weight: 700;
+}
+
 #calendarMain .filter-panel .panel-header {
   align-items: center;
   flex-wrap: wrap;
@@ -2786,6 +2803,8 @@ body {
 
   #calendarMain .event-dots {
     display: flex;
+    flex-wrap: wrap;
+    gap: 2px;
   }
 }
 
@@ -2837,20 +2856,13 @@ body {
     align-items: center;
     justify-content: center;
     gap: 2px;
-    flex-wrap: nowrap;
+    flex-wrap: wrap;
   }
 
   #calendarMain .event-dots .dot {
     width: 7px;
     height: 7px;
     flex: 0 0 7px;
-  }
-
-  #calendarMain .event-dot-overflow {
-    color: var(--ink-500);
-    font-size: 8px;
-    line-height: 1;
-    white-space: nowrap;
   }
 
   #calendarMain .day-num {

@@ -7,7 +7,9 @@ import {
   renderStudentSidebar,
 } from "./studentIdentity.js";
 import {
+  getStudentEventCancellationReason,
   isEventVisibleToStudent,
+  isStudentEventCancelled,
   isStudentEventPublished,
   isStudentEventStatus,
   STUDENT_EVENT_QUERY_STATUSES,
@@ -238,7 +240,9 @@ import {
       id: String(id || raw.id || raw.eventId || ""),
       eventId: String(id || raw.eventId || raw.id || ""),
       title: raw.title || raw.eventName || raw.name || "Untitled event",
-      status: raw.status || raw.publicationStatus || "",
+      status: isStudentEventCancelled(raw)
+        ? "cancelled"
+        : raw.status || raw.publicationStatus || "",
       category: raw.category || raw.categories || raw.tag || "",
       targetAudience: raw.targetAudience || raw.target_audience ||
         raw.audienceType || raw.audience_type || raw.audience || "",
@@ -448,13 +452,14 @@ import {
       : [];
     return events.filter((event) => {
       const holiday = isHolidayEvent(event);
-      if (!isCalendarEventActive(event, visibilityOverrides)) {
+      const isCancelled = isStudentEventCancelled(event);
+      if (!isCalendarEventActive(event, visibilityOverrides) && !isCancelled) {
         return false;
       }
       if (!holiday && !isStudentEventStatus(event.status || event.publicationStatus)) {
         return false;
       }
-      if (!holiday && !isStudentEventPublished(event)) {
+      if (!holiday && !isStudentEventPublished(event) && !isCancelled) {
         return false;
       }
       if (!holiday && !isEventVisibleToStudent(event, studentProfile)) {
@@ -539,6 +544,9 @@ import {
         const day = date ? date.getDate() : "";
         const sourceLabel = eventSource(event);
         const categoryClass = `dot-${eventDotClass(event)}`;
+        const cancelledLabel = isStudentEventCancelled(event)
+          ? '<span class="calendar-event-cancelled">Cancelled</span>'
+          : "";
         if (isHolidayEvent(event)) {
           return `
             <div class="upcoming-item upcoming-item--holiday" style="cursor: default;" aria-label="${escape(event.title || "Holiday")} (${escape(sourceLabel)})">
@@ -556,6 +564,7 @@ import {
             <div class="upcoming-date ${categoryClass}"><span>${day}</span><small>${month}</small></div>
             <div class="upcoming-copy">
               <strong title="${escape(event.title || "Untitled event")}">${escape(event.title || "Untitled event")}</strong>
+              ${cancelledLabel}
               <span>${escape(sourceLabel)}</span>
             </div>
           </div>
@@ -566,7 +575,7 @@ import {
   }
 
   function openRemainingUpcoming() {
-    openEventList("More upcoming events", getUpcomingEvents().slice(5), undefined, true);
+    openEventList("All upcoming events", getUpcomingEvents(), undefined, true);
   }
 
   function openEventList(
@@ -595,8 +604,14 @@ import {
       const detail = showStartDate
         ? dateLabel
         : event.time || "Time TBA";
+      const cancelledLabel = isStudentEventCancelled(event)
+        ? `Cancelled${getStudentEventCancellationReason(event)
+            ? `: ${getStudentEventCancellationReason(event)}`
+            : ""}`
+        : "";
+      const rowDetail = [cancelledLabel, detail].filter(Boolean).join(" · ");
       const selectable = isSelectableEvent(event);
-      return `<button class="day-modal-row dot-${eventDotClass(event)}" type="button" ${selectable ? `data-event-id="${escape(event.id || event.eventId || "")}"` : "disabled aria-disabled=\"true\""}><strong>${escape(event.title || "Untitled event")}</strong><small>${escape(detail)}</small></button>`;
+      return `<button class="day-modal-row dot-${eventDotClass(event)}" type="button" ${selectable ? `data-event-id="${escape(event.id || event.eventId || "")}"` : "disabled aria-disabled=\"true\""}><strong>${escape(event.title || "Untitled event")}</strong><small>${escape(rowDetail)}</small></button>`;
       })
       .join("");
     const academicRows = academicEntries.map((entry) => {
@@ -675,7 +690,6 @@ import {
         const eventCount =
           cell.events && cell.events.length ? cell.events.length : 0;
         const eventDots = cell.events
-          .slice(0, 3)
           .map(
             (event) =>
               `<span class="dot dot-${eventDotClass(event)}" title="${escape(event.title || "Untitled event")}"></span>`,
@@ -693,11 +707,10 @@ import {
                 : `<span class="calendar-day-event dot-${eventDotClass(event)}" title="${escape(event.title || "Untitled event")}">${escape(event.title || "Untitled event")}</span>`,
           )
           .join("");
-        const dotOverflowCount = Math.max(0, eventCount - 3);
         return `
         <div class="cal-day-full ${cell.muted ? "is-muted" : ""} ${eventCount ? "has-event" : ""} ${isOnlyHoliday ? "only-holiday" : ""} ${today ? "is-today" : ""}" ${cell.iso ? `data-date="${cell.iso}" data-iso="${cell.iso}" role="button" tabindex="0" aria-disabled="false" aria-label="${cell.iso}: ${eventCount ? `${eventCount} event${eventCount === 1 ? "" : "s"}` : "no events"}"` : ""}>
           <span class="day-num">${cell.day || ""}</span>
-          ${eventCount ? `<span class="event-dots" aria-hidden="true">${eventDots}${dotOverflowCount ? `<span class="event-dot-overflow">+${dotOverflowCount}</span>` : ""}</span>` : ""}
+          ${eventCount ? `<span class="event-dots" aria-hidden="true">${eventDots}</span>` : ""}
           ${eventCount ? `<span class="calendar-day-event-list">${eventTitles}<button class="calendar-day-more" type="button" hidden></button></span>` : ""}
         </div>
       `;

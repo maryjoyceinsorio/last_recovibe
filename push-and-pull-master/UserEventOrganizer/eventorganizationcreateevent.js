@@ -16,6 +16,7 @@ import { normalizeVenueName, VENUE_GROUPS } from "../venueNames.js";
 const FAVORITES_LIMIT = 5;
 const RESERVE_AUTO_APPROVAL_STORAGE_KEY = "recovibe_reserve_auto_approval";
 let reserveAutoApprovalStorageWarningLogged = false;
+
 function readReserveAutoApprovalPreference(fallback = true) {
   let localStorageError = null;
   try {
@@ -693,7 +694,10 @@ loadCachedOrganizations();
 
   // System Settings
   const systemSettings = readJSON("recovibeSystemSettings", {}) || {};
-  const requireApproval = systemSettings.requireApprovalForNewEvents !== false;
+  const isCancelledEventReschedule = isOrganizerPage &&
+    urlParams.get("reschedule") === "1";
+  const requireApproval = isCancelledEventReschedule ||
+    systemSettings.requireApprovalForNewEvents !== false;
   const registrationEnabled = systemSettings.registrationEnabled !== false;
 
   // Manila Date & Timezone Helpers (Never derive local day from toISOString)
@@ -1139,7 +1143,8 @@ loadCachedOrganizations();
     return Number.isInteger(capacity) ? "" : "Capacity must be a whole number.";
   }
 
-  function getCapacityValidationError(value, maxVenueLimit) {
+  function getCapacityValidationError(value, maxVenueLimit, selectedVenues = []) {
+    if (selectedVenues.includes("Others | Outside PUP")) return "";
     const capacityValue = String(value || "").trim();
     const capacity = capacityValue ? Number(capacityValue) : NaN;
     const validationMessage = getCapacityValidationMessage(capacityValue, capacity);
@@ -1151,6 +1156,11 @@ loadCachedOrganizations();
   }
 
   function getSelectedVenues() {
+    const multiVenueSelection = window.createEventMultiVenue?.getSelectedVenues?.();
+    if (Array.isArray(multiVenueSelection) && multiVenueSelection.length) {
+      state.selectedVenues = [...multiVenueSelection];
+      return [...multiVenueSelection];
+    }
     const select = document.getElementById("venue");
     if (!select) return state.selectedVenues ? [...state.selectedVenues] : [];
     const selected = [...select.selectedOptions].map((option) => option.value).filter(Boolean);
@@ -1159,6 +1169,15 @@ loadCachedOrganizations();
       return selected;
     }
     return state.selectedVenues ? [...state.selectedVenues] : [];
+  }
+
+  function getInsideRoomNumbers() {
+    const liveRooms = window.createEventMultiVenue?.getRoomNumbers?.();
+    const rooms = [
+      ...(Array.isArray(liveRooms) ? liveRooms : []),
+      ...(Array.isArray(state.roomNumbers) ? state.roomNumbers : []),
+    ];
+    return [...new Set(rooms.map((room) => String(room).trim()).filter((room) => /^\d{1,3}$/.test(room)))];
   }
 
   const manilaDateInfo = getManilaDateInfo();
@@ -1957,6 +1976,7 @@ loadCachedOrganizations();
       attachReuseLibraryListener(user.uid);
       await loadDraftForEditing(user.uid);
     }
+    if (isOrganizerPage) consumeReschedulePrefill();
     signalCreateEventPageReady();
   })).catch((error) => {
     console.error("Could not restore creator authentication state:", error);
@@ -2878,7 +2898,7 @@ loadCachedOrganizations();
                          min="${escapeHTML(defaultEventDate || manilaInfo.todayStr)}"
                          max="${escapeHTML(manilaInfo.maxDateStr)}"
                          required
-                         aria-describedby="error-eventDateEnd">
+                         aria-describedby="holidayNotice error-eventDateEnd">
                   <p class="ce-error" id="error-eventDateEnd" hidden></p>
                   <small class="ce-hint">Choose the final event day.</small>
                 </div>
@@ -3464,9 +3484,13 @@ loadCachedOrganizations();
                     <h3>Identity &amp; Categories</h3>
                     <button type="button" class="ce-review-edit" data-wizard-edit-step="1">Edit</button>
                   </div>
-                  <dl class="ce-review-list">
-                    <div><dt>Event</dt><dd id="reviewEventName">Not provided</dd></div>
-                    <div><dt>Categories</dt><dd id="reviewCategories">Not selected</dd></div>
+                  <dl class="ce-review-list ce-review-list--two-column">
+                    <div class="ce-review-list__item--wide"><dt>Event title</dt><dd id="reviewEventName">Not provided</dd></div>
+                    <div><dt>Event organizer</dt><dd id="reviewOrganizer">N/A</dd></div>
+                    <div><dt>Organization / event source</dt><dd id="reviewEventSource">N/A</dd></div>
+                    <div><dt>Categories</dt><dd id="reviewCategories">None</dd></div>
+                    <div><dt>Favorite after publish</dt><dd id="reviewFavorite">No</dd></div>
+                    <div class="ce-review-list__item--wide"><dt>Event poster / banner</dt><dd id="reviewPoster">Not provided</dd></div>
                   </dl>
                 </section>
                 <section class="ce-review-group">
@@ -3474,36 +3498,67 @@ loadCachedOrganizations();
                     <h3>Schedule &amp; Venue</h3>
                     <button type="button" class="ce-review-edit" data-wizard-edit-step="2">Edit</button>
                   </div>
-                  <dl class="ce-review-list">
-                    <div><dt>Schedule</dt><dd id="reviewSchedule">Not set</dd></div>
-                    <div><dt>Venue</dt><dd id="reviewVenue">Not selected</dd></div>
-                  </dl>
-                </section>
-                <section class="ce-review-group">
-                  <div class="ce-review-group-header">
-                    <h3>Audience</h3>
-                    <button type="button" class="ce-review-edit" data-wizard-edit-step="3">Edit</button>
-                  </div>
-                  <dl class="ce-review-list">
-                    <div><dt>Audience</dt><dd id="reviewAudience">Not selected</dd></div>
-                  </dl>
-                </section>
-                <section class="ce-review-group">
-                  <div class="ce-review-group-header">
-                    <h3>Registration</h3>
-                    <button type="button" class="ce-review-edit" data-wizard-edit-step="4">Edit</button>
-                  </div>
-                  <dl class="ce-review-list">
-                    <div><dt>Registration</dt><dd id="reviewRegistration">Not set</dd></div>
+                  <dl class="ce-review-list ce-review-list--two-column">
+                    <div class="ce-review-list__item--wide"><dt>Date(s)</dt><dd id="reviewDates">N/A</dd></div>
+                    <div><dt>Daily schedule</dt><dd id="reviewSchedulePattern">N/A</dd></div>
+                    <div><dt>Start &amp; end time</dt><dd id="reviewTimes">N/A</dd></div>
+                    <div class="ce-review-list__item--wide"><dt>Venue(s), campus, building &amp; room(s)</dt><dd id="reviewVenue">Not selected</dd></div>
+                    <div class="ce-review-list__item--wide"><dt>Venue type</dt><dd id="reviewVenueType">N/A</dd></div>
+                    <div><dt>Expected attendees</dt><dd id="reviewExpectedAttendees">N/A</dd></div>
+                    <div><dt>Venue maximum capacity</dt><dd id="reviewVenueMaximum">N/A</dd></div>
                   </dl>
                 </section>
                 <section class="ce-review-group ce-review-group--wide">
                   <div class="ce-review-group-header">
-                    <h3>Description</h3>
+                    <h3>Audience &amp; Approvals</h3>
+                    <button type="button" class="ce-review-edit" data-wizard-edit-step="3">Edit</button>
+                  </div>
+                  <dl class="ce-review-list ce-review-list--three-column">
+                    <div><dt>Audience</dt><dd id="reviewAudience">Not selected</dd></div>
+                    <div><dt>Participation requirement</dt><dd id="reviewParticipationRequirement">N/A</dd></div>
+                    <div><dt>Target organization(s)</dt><dd id="reviewTargetOrganizations">None</dd></div>
+                    <div><dt>Target department(s)</dt><dd id="reviewTargetDepartments">None</dd></div>
+                    <div><dt>Required year level(s)</dt><dd id="reviewTargetYears">All year levels</dd></div>
+                    <div><dt>Course(s)</dt><dd id="reviewTargetCourses">N/A</dd></div>
+                    <div><dt>Section(s)</dt><dd id="reviewTargetSections">All sections</dd></div>
+                    <div><dt>Highly encouraged attendance</dt><dd id="reviewHighlyEncouraged">No</dd></div>
+                    <div><dt>Highly encouraged year level(s)</dt><dd id="reviewHighlyEncouragedYears">N/A</dd></div>
+                    <div><dt>Collaboration</dt><dd id="reviewCollaboration">No</dd></div>
+                    <div><dt>Partner organization(s) &amp; role(s)</dt><dd id="reviewPartners">None</dd></div>
+                    <div><dt>Collaboration notes</dt><dd id="reviewCollaborationNotes">N/A</dd></div>
+                    <div><dt>External guests / speakers</dt><dd id="reviewExternalGuests">None</dd></div>
+                    <div class="ce-review-list__item--wide"><dt>Sequential approval steps</dt><dd id="reviewApprovalStages">N/A</dd></div>
+                  </dl>
+                </section>
+                <section class="ce-review-group ce-review-group--wide">
+                  <div class="ce-review-group-header">
+                    <h3>Registration</h3>
+                    <button type="button" class="ce-review-edit" data-wizard-edit-step="4">Edit</button>
+                  </div>
+                  <dl class="ce-review-list ce-review-list--two-column">
+                    <div><dt>Registration availability</dt><dd id="reviewRegistrationAvailability">N/A</dd></div>
+                    <div><dt>Registration opens</dt><dd id="reviewRegistrationStart">N/A</dd></div>
+                    <div><dt>Registration closes</dt><dd id="reviewRegistrationEnd">N/A</dd></div>
+                    <div><dt>Registration limit / slots</dt><dd id="reviewRegistrationLimit">Uses event capacity</dd></div>
+                  </dl>
+                </section>
+                <section class="ce-review-group ce-review-group--wide">
+                  <div class="ce-review-group-header">
+                    <h3>Event Details &amp; Supporting Documents</h3>
                     <button type="button" class="ce-review-edit" data-wizard-edit-step="5">Edit</button>
                   </div>
-                  <dl class="ce-review-list">
-                    <div><dt>Description</dt><dd id="reviewDescription">Not provided</dd></div>
+                  <dl class="ce-review-list ce-review-list--two-column">
+                    <div class="ce-review-list__item--wide"><dt>Description</dt><dd id="reviewDescription">Not provided</dd></div>
+                    <div class="ce-review-list__item--wide"><dt>Rationale</dt><dd id="reviewRationale">Not provided</dd></div>
+                    <div class="ce-review-list__item--wide"><dt>Objectives</dt><dd id="reviewObjectives">N/A</dd></div>
+                    <div class="ce-review-list__item--wide"><dt>Rules &amp; reminders</dt><dd id="reviewRequirements">N/A</dd></div>
+                    <div><dt>Contact person name</dt><dd id="reviewContactName">N/A</dd></div>
+                    <div><dt>Contact person email</dt><dd id="reviewContactEmail">N/A</dd></div>
+                    <div><dt>Contact number</dt><dd id="reviewContactPhone">N/A</dd></div>
+                    <div class="ce-review-list__item--wide"><dt>Faculty in charge</dt><dd id="reviewFacultyInCharge">N/A</dd></div>
+                    <div class="ce-review-list__item--wide"><dt>Participating faculty members</dt><dd id="reviewParticipatingFaculty">None</dd></div>
+                    <div><dt>Admin review documents</dt><dd id="reviewAdminDocuments">N/A</dd></div>
+                    <div><dt>Participant documents / links</dt><dd id="reviewParticipantDocuments">None</dd></div>
                   </dl>
                 </section>
               </div>
@@ -4074,6 +4129,31 @@ loadCachedOrganizations();
     }
   }
 
+  function consumeReschedulePrefill() {
+    if (urlParams.get("reschedule") !== "1") return;
+    const storageKey = "recovibe_reschedule_draft";
+    const savedPrefill = sessionStorage.getItem(storageKey);
+    if (!savedPrefill) return;
+
+    try {
+      const event = JSON.parse(savedPrefill);
+      if (!event || typeof event !== "object" || Array.isArray(event)) {
+        throw new Error("The reschedule details are not valid.");
+      }
+      prefillFormFromEvent(event, false, true);
+
+      const banner = document.createElement("aside");
+      banner.className = "ce-reschedule-prefill-banner";
+      banner.setAttribute("role", "status");
+      banner.textContent = `Rescheduling ${event.title || event.eventName || "cancelled event"}. Choose a new date, time, and venue; the updated proposal will go through approval again.`;
+      root.prepend(banner);
+      sessionStorage.removeItem(storageKey);
+    } catch (error) {
+      console.error("Could not load the cancelled event reschedule details:", error);
+      sessionStorage.removeItem(storageKey);
+    }
+  }
+
   // 15. Setup Event Listeners & Interactive Handlers
   let saveDraftHandlerBound = false;
   let draftConfirmationOpen = false;
@@ -4124,29 +4204,217 @@ loadCachedOrganizations();
     const valueFor = (id) => String(form.querySelector(`#${id}`)?.value || "").trim();
     const setReviewValue = (id, value, fallback) => {
       const element = document.getElementById(id);
-      if (element) element.textContent = value || fallback;
+      const text = value == null ? "" : String(value).trim();
+      if (element) element.textContent = text || fallback;
+    };
+    const formatDate = (value) => value ? formatDatePreview(value) : "";
+    const formatTime = (value) => {
+      const text = String(value || "").trim();
+      if (!text || /\b(?:AM|PM)\b/i.test(text)) return text;
+      return formatTo12Hr(text);
     };
     const formatDateTime = (value) => {
       const match = /^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})$/.exec(value);
-      return match ? `${formatDatePreview(match[1])} · ${formatTo12Hr(match[2])}` : value;
+      return match ? `${formatDate(match[1])} · ${formatTime(match[2])}` : value;
     };
-    const time = [valueFor("timeStart"), valueFor("timeEnd")].filter(Boolean).join(" – ");
-    const date = [valueFor("eventDate"), valueFor("eventDateEnd")]
+    const startDate = valueFor("eventDate");
+    const endDate = valueFor("eventDateEnd");
+    const scheduleMode = valueFor("dailySchedule");
+    const dailySchedules = scheduleMode === "Different time by day"
+      ? collectDailySchedules()
+      : [];
+    const dates = dailySchedules.length
+      ? dailySchedules.map((schedule) =>
+        schedule.dateFormatted || formatDate(schedule.date),
+      ).filter(Boolean).join("\n")
+      : [startDate, endDate]
+        .filter(Boolean)
+        .map(formatDate)
+        .join(" to ");
+    const times = dailySchedules.length
+      ? dailySchedules.map((schedule) => {
+        const dateLabel = schedule.dateFormatted || formatDate(schedule.date);
+        const timeRange = [schedule.timeStart, schedule.timeEnd]
+          .map(formatTime)
+          .filter(Boolean)
+          .join(" – ");
+        return [dateLabel, timeRange].filter(Boolean).join(": ");
+      }).join("\n")
+      : [valueFor("timeStart"), valueFor("timeEnd")]
+        .map(formatTime)
+        .filter(Boolean)
+        .join(" – ");
+    const venueNames = getSelectedVenues();
+    const venueDisplay = window.createEventMultiVenue?.getVenueDisplay?.() ||
+      venueNames.join(", ");
+    const venueMaximum = Number(window.createEventMultiVenue?.getCapacityLimit?.());
+    const expectedAttendees = valueFor("maxCapacity");
+    const participationRequirement = valueFor("attendanceRequirement");
+    const categories = [...form.querySelectorAll(".ce-cat-checkbox:checked")]
+      .map((input) => input.value);
+    const targetOrganizations = getSelectedTargetOrganizations();
+    const targetDepartments = getSelectedTargetDepartments();
+    const targetYears = getSelectedTargetYearLevels();
+    const targetSections = Array.isArray(state.targetSections)
+      ? state.targetSections.filter(Boolean)
+      : [];
+    const targetSectionsValue = targetSections.length
+      ? targetSections.join(", ")
+      : valueFor("targetSectionsMode") === "others"
+        ? "None specified"
+        : "All sections";
+    const highlyEncouragedYears = state.attendanceHighlyEncouraged
+      ? getSelectedHighlyEncouragedYearLevels()
+      : [];
+    const partners = (Array.isArray(state.partnerOrganizations) ? state.partnerOrganizations : [])
+      .map((organization) => {
+        if (typeof organization === "string") return organization;
+        const name = organization?.name || organization?.id || "";
+        const role = organization?.role || "Co-Organizer";
+        const department = organization?.subtitle || "";
+        return [name, role && `Role: ${role}`, department].filter(Boolean).join(" — ");
+      })
+      .filter(Boolean);
+    const externalGuests = collectExternalGuests()
+      .map((guest, index) => [
+        `Guest ${index + 1}: ${guest.name || "N/A"}`,
+        `Organization: ${guest.organization || "N/A"}`,
+        `Email / contact: ${guest.email || "N/A"}`,
+        `Role / topic: ${guest.role || "N/A"}`,
+        `Access needs: ${guest.accessNeeds || "N/A"}`,
+      ].join("\n"))
+      .join("\n\n");
+    const approvalStages = getSelectedApprovalStages()
+      .map((stage) => stage.name || stage.reviewer || stage.id)
       .filter(Boolean)
-      .map(formatDatePreview)
-      .join(" to ");
-    const schedule = [date, time].filter(Boolean).join(" · ");
-    const registration = [valueFor("registrationStart"), valueFor("registrationEnd")]
-      .filter(Boolean)
-      .map(formatDateTime)
-      .join(" to ");
+      .join("\n");
+    const selectedFaculty = state.facultyInCharge;
+    const facultyRecord = selectedFaculty
+      ? loadFacultyPool().find((faculty) => isSameFaculty(faculty, selectedFaculty))
+      : null;
+    const facultyInCharge = selectedFaculty
+      ? [
+        `Name: ${selectedFaculty.name || "N/A"}`,
+        `Department: ${selectedFaculty.department || facultyRecord?.department || "N/A"}`,
+        `Email: ${selectedFaculty.email || selectedFaculty.emailAddress ||
+          facultyRecord?.email || facultyRecord?.emailAddress || "N/A"}`,
+      ].join("\n")
+      : "";
+    const participatingFaculty = (Array.isArray(state.participatingFaculty)
+      ? state.participatingFaculty
+      : [])
+      .map((faculty) => [
+        `Name: ${faculty?.name || faculty?.fullName || "N/A"}`,
+        `Department: ${faculty?.department || faculty?.departmentName || "N/A"}`,
+        `Email: ${faculty?.email || faculty?.emailAddress || "N/A"}`,
+      ].join("\n"))
+      .join("\n\n");
+    const participantDocuments = (Array.isArray(state.participantDocs)
+      ? state.participantDocs
+      : [])
+      .map((document) => {
+        if (typeof document === "string") return document.trim();
+        if (!document || typeof document !== "object") return "";
+        const name = document.name || document.filename || "";
+        const url = document.url || document.href || document.downloadURL ||
+          document.downloadUrl || document.fileUrl || "";
+        return [name, url].filter(Boolean).join(" — ");
+      })
+      .filter(Boolean);
+    const participantLink = valueFor("participantDocsLinks");
+    if (participantLink && !participantDocuments.includes(participantLink)) {
+      participantDocuments.push(participantLink);
+    }
+    const registrationStart = valueFor("registrationStart");
+    const registrationEnd = valueFor("registrationEnd") ||
+      valueFor("registrationDeadline");
+    const registrationLimit = expectedAttendees
+      ? `Uses event capacity: ${expectedAttendees} attendees`
+      : "Uses event capacity; not set";
+    const phone = valueFor("contactPhone");
+    const posterInput = form.querySelector(
+      "#eventPoster, #eventBanner, [name='eventPoster'], [name='eventBanner']",
+    );
+    const posterFiles = posterInput instanceof HTMLInputElement
+      ? Array.from(posterInput.files || [], (file) => file.name)
+      : [];
+    const posterValue = posterFiles.join(", ") ||
+      (posterInput instanceof HTMLInputElement ? posterInput.value.trim() : "");
+
     setReviewValue("reviewEventName", valueFor("eventName"), "Not provided");
-    setReviewValue("reviewCategories", state.selectedCategories.join(", "), "Not selected");
-    setReviewValue("reviewSchedule", schedule, "Not set");
-    setReviewValue("reviewVenue", valueFor("customVenueName") || valueFor("venue"), "Not selected");
+    setReviewValue("reviewOrganizer", valueFor("eventOrganizer"), "N/A");
+    setReviewValue("reviewEventSource", valueFor("eventSource"), "N/A");
+    setReviewValue("reviewCategories", categories.join(", "), "None selected");
+    setReviewValue("reviewPoster", posterValue, "Not provided");
+    setReviewValue("reviewFavorite", state.addAsFavorite ? "Yes" : "No", "No");
+    setReviewValue("reviewDates", dates, "N/A");
+    setReviewValue("reviewSchedulePattern", scheduleMode, "N/A");
+    setReviewValue("reviewTimes", times, "N/A");
+    setReviewValue("reviewVenue", venueDisplay, "Not selected");
+    setReviewValue("reviewVenueType", valueFor("weatherContingency"), "N/A");
+    setReviewValue(
+      "reviewExpectedAttendees",
+      expectedAttendees ? `${expectedAttendees} attendees` : "",
+      "N/A",
+    );
+    setReviewValue(
+      "reviewVenueMaximum",
+      Number.isFinite(venueMaximum) && venueMaximum > 0
+        ? `${venueMaximum} attendees`
+        : "",
+      "N/A",
+    );
     setReviewValue("reviewAudience", valueFor("targetAudience"), "Not selected");
-    setReviewValue("reviewRegistration", registration, "Not set");
+    setReviewValue(
+      "reviewParticipationRequirement",
+      participationRequirement
+        ? `${participationRequirement[0].toUpperCase()}${participationRequirement.slice(1)}`
+        : "",
+      "N/A",
+    );
+    setReviewValue("reviewTargetOrganizations", targetOrganizations.join(", "), "All organizations");
+    setReviewValue("reviewTargetDepartments", targetDepartments.join(", "), "All departments");
+    setReviewValue("reviewTargetYears", targetYears.join(", "), "All year levels");
+    setReviewValue(
+      "reviewTargetCourses",
+      valueFor("targetCourses") || "N/A (no course filter in this form)",
+      "N/A (no course filter in this form)",
+    );
+    setReviewValue("reviewTargetSections", targetSectionsValue, "All sections");
+    setReviewValue(
+      "reviewHighlyEncouraged",
+      state.attendanceHighlyEncouraged ? "Yes" : "No",
+      "No",
+    );
+    setReviewValue("reviewHighlyEncouragedYears", highlyEncouragedYears.join(", "), "N/A");
+    setReviewValue("reviewCollaboration", state.isCollaboration ? "Yes" : "No", "No");
+    setReviewValue("reviewPartners", partners.join("\n"), "None");
+    setReviewValue("reviewCollaborationNotes", valueFor("collaborationNotes"), "N/A");
+    setReviewValue("reviewExternalGuests", externalGuests, "None");
+    setReviewValue("reviewApprovalStages", approvalStages, "N/A");
+    setReviewValue(
+      "reviewRegistrationAvailability",
+      registrationEnabled ? "Enabled" : "Disabled",
+      "N/A",
+    );
+    setReviewValue("reviewRegistrationStart", formatDateTime(registrationStart), "N/A");
+    setReviewValue("reviewRegistrationEnd", formatDateTime(registrationEnd), "N/A");
+    setReviewValue("reviewRegistrationLimit", registrationLimit, "Uses event capacity");
     setReviewValue("reviewDescription", valueFor("description"), "Not provided");
+    setReviewValue("reviewRationale", valueFor("rationale"), "Not provided");
+    setReviewValue("reviewObjectives", valueFor("keyDetails"), "N/A");
+    setReviewValue("reviewRequirements", valueFor("requirements"), "N/A");
+    setReviewValue("reviewContactName", valueFor("contactName"), "N/A");
+    setReviewValue("reviewContactEmail", valueFor("contactEmail"), "N/A");
+    setReviewValue("reviewContactPhone", phone === "09" ? "" : phone, "N/A");
+    setReviewValue("reviewFacultyInCharge", facultyInCharge, "N/A");
+    setReviewValue("reviewParticipatingFaculty", participatingFaculty, "None");
+    setReviewValue(
+      "reviewAdminDocuments",
+      valueFor("adminDoc-adminReview") || state.adminDocumentLinks?.adminReview,
+      "N/A",
+    );
+    setReviewValue("reviewParticipantDocuments", participantDocuments.join("\n"), "None");
   }
 
   function getFavoriteTemplateSnapshot() {
@@ -4206,7 +4474,7 @@ loadCachedOrganizations();
       updateWizardStepView();
       root.querySelector(`[data-wizard-step="${state.activeWizardStep}"]`)?.focus();
     });
-    continueStepButton?.addEventListener("click", () => {
+    continueStepButton?.addEventListener("click", async () => {
       if (state.activeWizardStep === 6) {
         if (typeof submitEventHandler !== "function") {
           console.error("[CreateEvent] Step 6 submission stopped: submission handler is unavailable.");
@@ -4215,6 +4483,13 @@ loadCachedOrganizations();
         }
         void submitEventHandler();
         return;
+      }
+      if (state.activeWizardStep === 2) {
+        const holidayCheck = await checkCurrentDateHolidayNotice();
+        if (holidayCheck.unavailable || holidayCheck.conflicts.length > 0) {
+          showToast(holidayCheck.message);
+          return;
+        }
       }
       if (!validateForm(state.activeWizardStep)) {
         console.warn("[CreateEvent] Wizard navigation stopped by validation.", {
@@ -4388,6 +4663,11 @@ loadCachedOrganizations();
             showToast("The event form is unavailable. Please refresh and try again.");
             return;
           }
+          const holidayCheck = await checkCurrentDateHolidayNotice();
+          if (holidayCheck.unavailable || holidayCheck.conflicts.length > 0) {
+            showToast(holidayCheck.message);
+            return;
+          }
           if (!validateForm()) {
             console.warn("[CreateEvent] Submission stopped by form validation.");
             const message = "Please resolve all marked errors before submitting.";
@@ -4409,6 +4689,12 @@ loadCachedOrganizations();
                 console.warn("[CreateEvent] Submission stopped: confirmation checkbox is not checked.");
                 alert("Please confirm that the event details are accurate before submitting.");
                 confirmationCheckbox?.focus();
+                return;
+              }
+              const holidayCheck = await checkCurrentDateHolidayNotice();
+              if (holidayCheck.unavailable || holidayCheck.conflicts.length > 0) {
+                closeModal();
+                showToast(holidayCheck.message);
                 return;
               }
               if (state.isActionBusy) {
@@ -4698,7 +4984,6 @@ loadCachedOrganizations();
           if (id === "venue" && event.type === "change") syncVenueAssignedApprover();
           if (id === "eventName") checkDuplicateNameWarning();
           if (id === "eventDate") {
-            checkDateHolidayNotice();
             const dEnd = document.getElementById("eventDateEnd");
             if (dEnd) {
               dEnd.min = el.value;
@@ -4711,15 +4996,18 @@ loadCachedOrganizations();
             if (document.getElementById("dailySchedule")?.value === "Different time by day") {
               renderDailyScheduleRows();
             }
+            void checkDateHolidayNotice();
           }
           if (id === "eventDateEnd") {
             updateDailyScheduleAvailability();
             if (document.getElementById("dailySchedule")?.value === "Different time by day") {
               renderDailyScheduleRows();
             }
+            void checkDateHolidayNotice();
           }
           if (id === "dailySchedule") {
             handleDailyScheduleToggle();
+            void checkDateHolidayNotice();
           }
         };
         el.addEventListener("input", handler);
@@ -4730,6 +5018,11 @@ loadCachedOrganizations();
     const capacityInput = document.getElementById("maxCapacity");
     if (capacityInput) {
       const validateCapacityField = () => {
+        if (!capacityInput.value.trim()) {
+          clearFieldError("maxCapacity");
+          updateAllReadinessChecks();
+          return;
+        }
         const selectedVenueNames = getSelectedVenues();
         const selectedVenueRecords = selectedVenueNames
           .map((name) => VENUES_FLAT_MAP[name])
@@ -4740,7 +5033,11 @@ loadCachedOrganizations();
           selectedVenueRecords,
           VENUES_FLAT_MAP[venueValue]?.maxCapacity,
         );
-        const message = getCapacityValidationError(capacityInput.value, maxVenueLimit);
+        const message = getCapacityValidationError(
+          capacityInput.value,
+          maxVenueLimit,
+          selectedVenueNames,
+        );
         if (message) setFieldError("maxCapacity", message);
         else clearFieldError("maxCapacity");
         updateAllReadinessChecks();
@@ -4752,6 +5049,7 @@ loadCachedOrganizations();
     ["timeStart", "timeEnd"].forEach((id) => {
       document.getElementById(id)?.addEventListener("blur", () => updateAllReadinessChecks());
     });
+    void checkDateHolidayNotice();
 
     // Date Auto-Follow for Registration Start & End
     const dateInput = document.getElementById("eventDate");
@@ -5596,6 +5894,7 @@ loadCachedOrganizations();
           });
           state.dirty = true;
           clearFieldError("dailySchedule");
+          void checkDateHolidayNotice();
           updateAllReadinessChecks();
           updateLivePreview();
         });
@@ -6226,6 +6525,20 @@ loadCachedOrganizations();
     const venueRecords = selectedVenues.map((name) => VENUES_FLAT_MAP[name]).filter(Boolean);
     const venueRecord = venueRecords.length ? venueRecords[0] : null;
     const maxVenueLimit = selectedVenueCapacityLimit(selectedVenues, venueRecords, null);
+    const isOutsideVenueSelected = selectedVenues.includes("Others | Outside PUP");
+    const capacityWrap = document.getElementById("wrap-maxCapacity");
+    if (capacityWrap) capacityWrap.hidden = isOutsideVenueSelected;
+    if (capacityInput) {
+      capacityInput.required = !isOutsideVenueSelected;
+      if (isOutsideVenueSelected) {
+        capacityInput.removeAttribute("min");
+        capacityInput.step = "any";
+        clearFieldError("maxCapacity");
+      } else {
+        capacityInput.min = "1";
+        capacityInput.step = "1";
+      }
+    }
 
     if (venueHint) {
       venueHint.textContent = selectedVenues.length
@@ -6347,39 +6660,121 @@ loadCachedOrganizations();
     }
   }
 
-  // 22. Check Holiday Notice on Selected Date
-  async function checkDateHolidayNotice() {
-    const dateEl = document.getElementById("eventDate");
-    const notice = document.getElementById("holidayNotice");
-    if (!dateEl || !notice) return;
+  // 22. Check active event dates against the Calendar holiday source
+  let holidayNoticeRequestSequence = 0;
+  async function checkCurrentDateHolidayNotice() {
+    let result;
+    do {
+      result = await checkDateHolidayNotice();
+    } while (result.stale);
+    return result;
+  }
 
-    const val = dateEl.value;
-    if (!val) {
+  async function checkDateHolidayNotice() {
+    const requestSequence = ++holidayNoticeRequestSequence;
+    const form = document.getElementById("createEventMainForm");
+    const notice = document.getElementById("holidayNotice");
+    if (!form || !notice) {
+      return { conflicts: [], unavailable: false, message: "" };
+    }
+
+    const startDate = form.eventDate?.value || "";
+    const endDate = form.eventDateEnd?.value || startDate;
+    const getDateRange = () => {
+      const isValidDate = (value) => {
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+        const parsed = new Date(`${value}T00:00:00.000Z`);
+        return !Number.isNaN(parsed.getTime()) &&
+          parsed.toISOString().slice(0, 10) === value;
+      };
+      if (!isValidDate(startDate)) return [];
+      if (!isValidDate(endDate) || endDate < startDate) return [startDate];
+      const dates = [];
+      const cursor = new Date(`${startDate}T00:00:00.000Z`);
+      const end = new Date(`${endDate}T00:00:00.000Z`);
+      while (cursor <= end && dates.length < 800) {
+        dates.push(cursor.toISOString().slice(0, 10));
+        cursor.setUTCDate(cursor.getUTCDate() + 1);
+      }
+      return dates;
+    };
+    const allDates = getDateRange();
+    const dailyRows = [
+      ...form.querySelectorAll("#dailyScheduleList .ce-daily-schedule-row"),
+    ];
+    let activeDates = allDates;
+    if (form.dailySchedule?.value === "Different time by day" && dailyRows.length) {
+      const displayedDates = new Set(dailyRows.map((row) => row.dataset.date));
+      const includedDates = dailyRows
+        .filter((row) => row.querySelector(".ce-daily-participation")?.checked)
+        .map((row) => row.dataset.date);
+      const unlistedDates = allDates.filter((date) => !displayedDates.has(date));
+      activeDates = [...new Set([...includedDates, ...unlistedDates])];
+    }
+    if (activeDates.length === 0) {
       notice.hidden = true;
       notice.textContent = "";
-      return;
+      notice.classList.remove("is-warning");
+      notice.setAttribute("role", "status");
+      notice.setAttribute("aria-live", "polite");
+      return { conflicts: [], unavailable: false, message: "" };
     }
 
     try {
-      let holidayFn = null;
-      try {
-        const mod = await import("../holidayService.js");
-        holidayFn = mod.checkPhilippineHoliday;
-      } catch (err) {
-        // Fallback gracefully if module loading is restricted
+      const { fetchMonthHolidays } = await import("../holidayService.js");
+      const months = [...new Set(activeDates.map((date) => date.slice(0, 7)))];
+      const holidayGroups = await Promise.all(months.map((month) => {
+        const [year, monthNumber] = month.split("-").map(Number);
+        return fetchMonthHolidays(year, monthNumber - 1);
+      }));
+      if (requestSequence !== holidayNoticeRequestSequence) {
+        return { conflicts: [], unavailable: false, message: "", stale: true };
       }
-      if (holidayFn) {
-        const res = await holidayFn(val);
-        if (res && res.isHoliday) {
-          notice.textContent = `Holiday Notice: ${res.holidayName || "Official Holiday"} falls on this date.`;
-          notice.hidden = false;
-          return;
-        }
+
+      const activeDateSet = new Set(activeDates);
+      const holidaysByDate = new Map();
+      holidayGroups.flat().forEach((holiday) => {
+        const date = String(holiday?.date || "").slice(0, 10);
+        if (!activeDateSet.has(date)) return;
+        const names = holidaysByDate.get(date) || new Set();
+        names.add(String(holiday.title || holiday.name || "Holiday"));
+        holidaysByDate.set(date, names);
+      });
+      const conflicts = activeDates.flatMap((date) =>
+        [...(holidaysByDate.get(date) || [])].map((holidayName) => ({
+          date,
+          holidayName,
+        })),
+      );
+      const formatDate = (dateStr) => new Intl.DateTimeFormat("en-US", {
+        month: "long",
+        day: "numeric",
+        year: "numeric",
+        timeZone: "UTC",
+      }).format(new Date(`${dateStr}T00:00:00.000Z`));
+      const message = conflicts.length
+        ? conflicts.map(({ date, holidayName }) =>
+          `Event cannot be scheduled on ${formatDate(date)} (${holidayName} — Calendar holiday). Please choose another date or exclude this date.`,
+        ).join(" ")
+        : "";
+      notice.textContent = message;
+      notice.hidden = !message;
+      notice.classList.toggle("is-warning", Boolean(message));
+      notice.setAttribute("role", message ? "alert" : "status");
+      notice.setAttribute("aria-live", message ? "assertive" : "polite");
+      return { conflicts, unavailable: false, message };
+    } catch (error) {
+      if (requestSequence !== holidayNoticeRequestSequence) {
+        return { conflicts: [], unavailable: false, message: "", stale: true };
       }
-      notice.hidden = true;
-      notice.textContent = "";
-    } catch {
-      notice.hidden = true;
+      console.error("[CreateEvent] Calendar holiday lookup failed:", error);
+      const message = "Could not verify event dates against the system calendar. Please try again.";
+      notice.textContent = message;
+      notice.hidden = false;
+      notice.classList.add("is-warning");
+      notice.setAttribute("role", "alert");
+      notice.setAttribute("aria-live", "assertive");
+      return { conflicts: [], unavailable: true, message };
     }
   }
 
@@ -7039,15 +7434,6 @@ loadCachedOrganizations();
       });
     });
 
-    list.querySelectorAll(".ce-partner-remove-btn").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const id = btn.dataset.partnerId;
-        state.partnerOrganizations = state.partnerOrganizations.filter((o) => o.id !== id);
-        syncPartnerTargetDepartments();
-        state.dirty = true;
-        renderPartnerOrgList();
-      });
-    });
   }
 
   // Helper to render external guests list
@@ -7336,9 +7722,17 @@ loadCachedOrganizations();
       const organizerOrganization = isOrganizerPage
         ? getCanonicalOrganizationCode(organizerOrganizationIdentifier)
         : "";
-      if (organizationMembersOnly && organizerOrganization) {
+      if (organizerOrganization) {
         ensureTargetOrganizationOption(organizerOrganization);
       }
+      (state.partnerOrganizations || []).forEach((organization) => {
+        const code = getCanonicalOrganizationCode(organization);
+        if (!code) return;
+        ensureTargetOrganizationOption(code);
+        const partnerInput = [...document.querySelectorAll(".ce-target-organization")]
+          .find((input) => getCanonicalOrganizationCode(input.value) === code);
+        if (partnerInput) partnerInput.checked = true;
+      });
       const organizationInputs = [...document.querySelectorAll(".ce-target-organization")];
       if (organizationMembersOnly && isOrganizerPage) {
         if (lastAudience !== "Organization Members Only") {
@@ -7368,6 +7762,15 @@ loadCachedOrganizations();
           });
         }
       }
+      organizationInputs.forEach((input) => {
+        const isOrganizerOrganization = Boolean(organizerOrganization) &&
+          getCanonicalOrganizationCode(input.value) === organizerOrganization;
+        if (isOrganizerOrganization) {
+          input.checked = true;
+          input.disabled = true;
+        }
+        input.closest("label")?.classList.toggle("is-disabled", input.disabled);
+      });
 
       if (organizationMembersOnly) {
         if (lastAudience !== "Organization Members Only") {
@@ -7436,7 +7839,9 @@ loadCachedOrganizations();
         .map((input) => getCanonicalOrganizationCode(input.value))
         .filter(Boolean);
       if (state.targetAudience === "Mixed Audience") {
-        syncTargetOrganizationsToPartners(organizations);
+        syncTargetOrganizationsToPartners(organizations.filter(
+          (organization) => organization !== organizerOrganization,
+        ));
       }
       syncPartnerTargetDepartments();
       const departments = departmentInputs
@@ -7482,15 +7887,6 @@ loadCachedOrganizations();
         updateAudienceControls();
       });
     }
-    partnerBody?.addEventListener("click", (event) => {
-      if (
-        state.targetAudience === "Mixed Audience" &&
-        event.target?.closest?.(".ce-partner-remove-btn")
-      ) {
-        setTimeout(updateAudienceControls, 0);
-      }
-    });
-
     document.querySelectorAll(".ce-target-department, .ce-target-year, #targetAllYears")
       .forEach((input) => {
         input.addEventListener("change", () => {
@@ -7538,6 +7934,46 @@ loadCachedOrganizations();
     const btnAddPartner = document.getElementById("btnAddPartner");
     const partnerOrgSelect = document.getElementById("partnerOrgSelect");
     const partnerRoleSelect = document.getElementById("partnerRoleSelect");
+    const partnerList = document.getElementById("partnerOrgList");
+    partnerList?.addEventListener("click", (event) => {
+      const eventTarget = event.target instanceof Element
+        ? event.target
+        : event.target?.parentElement;
+      const removeButton = eventTarget?.closest(".ce-partner-remove-btn");
+      if (!removeButton || !partnerList.contains(removeButton)) return;
+
+      const partnerItem = removeButton.closest(".ce-partner-item");
+      const partnerId = partnerItem?.dataset.partnerId || removeButton.dataset.partnerId;
+      const partnerName = partnerItem?.querySelector(".ce-partner-name")?.textContent || "";
+      const partnerIdentifier = partnerId && partnerId !== "undefined"
+        ? partnerId
+        : partnerName;
+      const targetOrganizationCode = getCanonicalOrganizationCode(partnerIdentifier);
+      if (!targetOrganizationCode) return;
+
+      state.partnerOrganizations = state.partnerOrganizations.filter((organization) =>
+        getCanonicalOrganizationCode(organization) !== targetOrganizationCode,
+      );
+      const organizerOrganization = isOrganizerPage
+        ? getCanonicalOrganizationCode(organizerOrganizationIdentifier)
+        : "";
+      const targetOrganizationInput = [...document.querySelectorAll(".ce-target-organization")]
+        .find((input) =>
+          getCanonicalOrganizationCode(input.value) === targetOrganizationCode,
+        );
+
+      if (targetOrganizationInput) {
+        const isOrganizerOrganization = targetOrganizationCode === organizerOrganization;
+        targetOrganizationInput.checked = isOrganizerOrganization;
+        targetOrganizationInput.dispatchEvent(new Event("change", { bubbles: true }));
+      } else {
+        updateAudienceControls();
+      }
+
+      state.dirty = true;
+      renderPartnerOrgList();
+      renderPartnerOrgSelectOptions();
+    });
     if (btnAddPartner && partnerOrgSelect) {
       btnAddPartner.addEventListener("click", () => {
         const orgInfo = getCanonicalPartnerOrganization(partnerOrgSelect.value);
@@ -7561,6 +7997,18 @@ loadCachedOrganizations();
             subtitle: orgInfo.subtitle,
             role,
           });
+        }
+        const targetOrganizationCode = getCanonicalOrganizationCode(orgInfo);
+        if (targetOrganizationCode) {
+          ensureTargetOrganizationOption(targetOrganizationCode);
+          const targetOrganizationInput = [...document.querySelectorAll(".ce-target-organization")]
+            .find((input) =>
+              getCanonicalOrganizationCode(input.value) === targetOrganizationCode,
+            );
+          if (targetOrganizationInput) {
+            targetOrganizationInput.checked = true;
+            targetOrganizationInput.dispatchEvent(new Event("change", { bubbles: true }));
+          }
         }
         syncPartnerTargetDepartments();
         state.dirty = true;
@@ -8282,9 +8730,9 @@ loadCachedOrganizations();
       const vLower = (v || "").toLowerCase();
       if (vLower.includes("outside pup") && form.customVenueName?.value.trim()) {
         venueEl.textContent = `${v} (${form.customVenueName.value.trim()})`;
-      } else if (vLower.includes("inside pup") && (form.customVenueName?.value.trim() || state.roomNumbers.length)) {
+      } else if (vLower.includes("inside pup") && (form.customVenueName?.value.trim() || getInsideRoomNumbers().length)) {
         const bldg = form.customVenueName?.value.trim() || "";
-        const room = state.roomNumbers.join(", ");
+        const room = getInsideRoomNumbers().join(", ");
         const extra = [bldg, room].filter(Boolean).join(", ");
         venueEl.textContent = extra ? `${v} (${extra})` : v;
       } else if (vLower.includes("online") && form.onlineMeetingLink?.value.trim()) {
@@ -8703,9 +9151,18 @@ loadCachedOrganizations();
       selectedVenueRecords,
       venueRecord?.maxCapacity,
     );
-    capErrMsg = getCapacityValidationError(capValue, maxVenueLimit);
-    capacityPass = !capErrMsg;
-    setCheckStatus("check-capacity", capacityPass, capacityPass ? "Capacity is within venue limit" : capErrMsg);
+    const isOutsideVenueSelected = selectedVenueNames.includes("Others | Outside PUP");
+    capErrMsg = getCapacityValidationError(capValue, maxVenueLimit, selectedVenueNames);
+    capacityPass = isOutsideVenueSelected || !capErrMsg;
+    setCheckStatus(
+      "check-capacity",
+      capacityPass,
+      isOutsideVenueSelected
+        ? "Capacity not required for off-campus venue"
+        : capacityPass
+          ? "Capacity is within venue limit"
+          : capErrMsg,
+    );
     if (capacityPass) {
       readyCount++;
     } else {
@@ -8829,6 +9286,7 @@ loadCachedOrganizations();
 
     let isValid = true;
     let firstErrorElement = null;
+    let insideVenueInvalidControl = null;
     const shouldValidateStep = (stepNumber) => step === null || step === stepNumber;
 
     function markError(id, msg) {
@@ -8860,11 +9318,29 @@ loadCachedOrganizations();
 
     // Clear old errors
     root.querySelectorAll(".ce-error").forEach((el) => {
+      if (el.id === "insidePupVenueError") return;
       el.textContent = "";
       el.hidden = true;
     });
     root.querySelectorAll(".has-error").forEach((el) => el.classList.remove("has-error"));
+    if (shouldValidateStep(2) &&
+        getSelectedVenues().includes("Others | Inside PUP")) {
+      const insideVenueError = form.querySelector("#insidePupVenueError");
+      if (insideVenueError && !insideVenueError.hidden) {
+        isValid = false;
+        insideVenueInvalidControl = form.querySelector(
+          '#insidePupCampus[aria-invalid="true"], #insidePupBuilding[aria-invalid="true"], #insidePupRoomInput[aria-invalid="true"]',
+        );
+        if (!firstErrorElement && insideVenueInvalidControl) {
+          firstErrorElement = insideVenueInvalidControl;
+        }
+      }
+    }
     root.querySelectorAll("[aria-invalid]").forEach((el) => el.removeAttribute("aria-invalid"));
+    if (insideVenueInvalidControl) {
+      insideVenueInvalidControl.setAttribute("aria-invalid", "true");
+      insideVenueInvalidControl.classList.add("has-error");
+    }
     root.querySelectorAll(".ce-hint.ce-error-hint").forEach((hint) => {
       if (hint.dataset.normalHelper) hint.textContent = hint.dataset.normalHelper;
       hint.classList.remove("ce-error-hint");
@@ -8973,23 +9449,18 @@ loadCachedOrganizations();
         (name) => name.trim().toLowerCase() === "others | outside pup",
       );
       if (isOutside) {
-        const customName = form.customVenueName?.value.trim() || "";
-        const customAddr = form.customVenueAddress?.value.trim() || "";
-        if (!customName) {
-          markError("customVenueName", "Please enter the Venue Name for outside venue.");
+        const outsideLocation = form.querySelector("#outsideVenueLocation")?.value.trim() || "";
+        if (!outsideLocation) {
+          markError("outsideVenueLocation", "Please enter the Outside Venue / Location.");
         }
-        if (!customAddr) {
-          markError("customVenueAddress", "Please enter the Exact Address of the outside venue.");
-        }
-      } else if (isInsideOther) {
-        const customName = form.customVenueName?.value.trim() || "";
-        if (!customName) {
-          markError("customVenueName", "Please enter the Building name.");
-        }
-        if (state.roomNumbers.length === 0) {
+      }
+      if (isInsideOther) {
+        const insideVenueError = form.querySelector("#insidePupVenueError");
+        if (getInsideRoomNumbers().length === 0 &&
+            (!insideVenueError || insideVenueError.hidden)) {
           markError("customVenueAddress", "Please enter the Room Number.");
         }
-      } else if (vLower.includes("online") || venueRecord?.type === "online") {
+      } else if (!isOutside && (vLower.includes("online") || venueRecord?.type === "online")) {
         const link = form.onlineMeetingLink?.value.trim() || "";
         if (!link) {
           markError("onlineMeetingLink", "Please enter the Meeting Link for online events.");
@@ -9008,7 +9479,11 @@ loadCachedOrganizations();
       venueRecord?.maxCapacity,
     );
     const capValue = form.maxCapacity?.value.trim() || "";
-    const capacityValidationError = getCapacityValidationError(capValue, maxVenueLimit);
+    const capacityValidationError = getCapacityValidationError(
+      capValue,
+      maxVenueLimit,
+      selectedVenueNames,
+    );
     if (shouldValidateStep(2) && capacityValidationError) {
       markError("maxCapacity", capacityValidationError);
     }
@@ -9402,7 +9877,7 @@ loadCachedOrganizations();
       (name) => name.trim().toLowerCase() === "others | inside pup",
     );
     const customVenueAddress = isInsideOtherVenue
-      ? state.roomNumbers.join(", ")
+      ? getInsideRoomNumbers().join(", ")
       : form?.customVenueAddress?.value.trim() || "";
     const capacityValue = form?.maxCapacity?.value.trim() || "";
     const maxCapacity = capacityValue ? Number(capacityValue) : null;

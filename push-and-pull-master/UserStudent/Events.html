@@ -3177,7 +3177,9 @@
         renderStudentSidebar,
       } from "./studentIdentity.js";
       import {
+        getStudentEventCancellationReason,
         isEventVisibleToStudent,
+        isStudentEventCancelled,
         isStudentEventPublished,
         isStudentEventStatus,
         STUDENT_EVENT_QUERY_STATUSES,
@@ -4088,7 +4090,9 @@
           creatorRole: data.creatorRole || data.createdByRole || "",
           eventSource: data.eventSource || "",
           description: data.description || data.eventDescription || "",
-          status: String(data.status || data.publicationStatus || "").toLowerCase(),
+          status: isStudentEventCancelled(data)
+            ? "cancelled"
+            : String(data.status || data.publicationStatus || "").toLowerCase(),
           adminDocuments: data.adminDocuments || "",
           approvalDocuments: Array.isArray(data.approvalDocuments) ? data.approvalDocuments : [],
           participantDocuments: Array.isArray(data.participantDocuments) ? data.participantDocuments : [],
@@ -4233,14 +4237,13 @@
         const classification = getEventClassification(ev, now);
 
         const evStatus = String(ev.status || "").toLowerCase();
-        const isCancelled = ev.cancelled === true || ev.canceled === true ||
-          evStatus === "cancelled" || evStatus === "canceled";
+        const isCancelled = isStudentEventCancelled(ev);
         const isRescheduled = evStatus === "rescheduled" || Boolean(ev.rescheduledFrom || ev.rescheduledDate);
         const isCompleted = evStatus === "completed" || classification === "ended";
         const isUpcoming = !isCancelled && !isRescheduled && !isCompleted && classification === "upcoming";
 
         const activeStatus = filterState.status || filterState.reg || "all";
-        if (isCompleted && activeStatus !== "completed") return false;
+        if (isCompleted && !isCancelled && activeStatus !== "completed") return false;
 
         // Date range matching
         const hasRange = Boolean(filterState.from && filterState.to);
@@ -5207,7 +5210,8 @@
           documents.forEach((eventDoc) => {
             try {
               const data = eventDoc.data();
-              if (!isStudentEventPublished(data)) {
+              const isCancelled = isStudentEventCancelled(data);
+              if (!isStudentEventPublished(data) && !isCancelled) {
                 logLoadStep("event-excluded", {
                   id: eventDoc.id,
                   title: data.eventName || data.title || data.name || "",
@@ -5405,7 +5409,14 @@
             try {
               logLoadStep("events-query-start", {
                 collection: "events",
-                statusFilter: ["approved", "published", "completed", "rescheduled"],
+                statusFilter: [
+                  "approved",
+                  "published",
+                  "completed",
+                  "rescheduled",
+                  "cancelled",
+                  "canceled",
+                ],
               });
               const publicStatuses = STUDENT_EVENT_QUERY_STATUSES;
               const eventsQuery = query(
@@ -6034,7 +6045,7 @@
               : "—";
 
             const evStatus = String(ev.status || "").toLowerCase();
-            const isCancelled = evStatus === "cancelled" || evStatus === "canceled";
+            const isCancelled = isStudentEventCancelled(ev);
             const isRescheduled = evStatus === "rescheduled" || Boolean(ev.rescheduledFrom || ev.rescheduledDate);
             const normalizedStatus = isCancelled
               ? "cancelled"
@@ -6079,6 +6090,9 @@
               ongoing: "Ongoing",
             };
             const statusLabel = statusLabels[statusKey];
+            const cancellationReason = isCancelled
+              ? getStudentEventCancellationReason(ev)
+              : "";
 
             const capacity = ev.capacity === null || ev.capacity === undefined || ev.capacity === ""
               ? null
@@ -6121,6 +6135,7 @@
                   <span><strong>Venue:</strong> ${escapeHTML(ev.venue || "—")}</span>
                   <span class="student-event-capacity"><strong>Capacity:</strong> ${escapeHTML(capacityLabel)}</span>
                 </div>
+                ${isCancelled ? `<p class="student-event-cancelled-notice"><strong>Cancelled:</strong> This event will not proceed on this schedule.${cancellationReason ? `<br><strong>Reason:</strong> ${escapeHTML(cancellationReason)}` : ""}</p>` : ""}
                 <footer class="student-event-card-footer">
                   <div class="student-event-card-pills">
                     <span class="student-event-category-pill">${escapeHTML(ev.category || "General")}</span>

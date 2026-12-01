@@ -191,6 +191,18 @@
   background: #9c2525;
 }
 
+.student-event-cancelled-notice {
+  margin: 0;
+  padding: 9px 11px;
+  border-left: 3px solid #9c2525;
+  border-radius: 6px;
+  background: #fff3f2;
+  color: #65272b;
+  font-size: 12px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
 .student-event-status-pill.is-registered {
   background: #1e587d;
 }

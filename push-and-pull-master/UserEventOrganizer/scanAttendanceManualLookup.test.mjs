@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   buildManualAttendeeIndex,
+  mergeManualCourseSection,
   normalizeManualWalkInEntry,
   normalizeManualCourseSection,
   searchManualAttendees,
@@ -120,7 +121,51 @@ test("course and section normalize from separate fields or a combined value", ()
     { course: "IBITS", section: "1-2", courseSection: "IBITS 1-2" },
   );
   assert.deepEqual(
+    normalizeManualCourseSection({
+      course: "IBITS",
+      courseSection: "IBITS · Unspecified",
+      department: "Bachelor of Science in Information Technology (BSIT)",
+      year_section: "2-3",
+    }),
+    {
+      course: "Bachelor of Science in Information Technology (BSIT)",
+      section: "2-3",
+      courseSection: "Bachelor of Science in Information Technology (BSIT) 2-3",
+    },
+  );
+  assert.deepEqual(
+    normalizeManualCourseSection({
+      programSection: "Bachelor of Science in Information Technology (BSIT) 2-3",
+    }),
+    {
+      course: "Bachelor of Science in Information Technology (BSIT)",
+      section: "2-3",
+      courseSection: "Bachelor of Science in Information Technology (BSIT) 2-3",
+    },
+  );
+  assert.deepEqual(
+    normalizeManualCourseSection({ yearLevel: "2nd Year", section: "3" }),
+    { course: "Unspecified", section: "2-3", courseSection: "Unspecified 2-3" },
+  );
+  assert.deepEqual(
     normalizeManualCourseSection({}),
     { course: "Unspecified", section: "Unspecified", courseSection: "Unspecified" },
+  );
+});
+
+test("course and section merging prefers detailed profile values over abbreviated attendance values", () => {
+  assert.deepEqual(
+    mergeManualCourseSection(
+      { course: "IBITS", section: "Unspecified", courseSection: "IBITS · Unspecified" },
+      {
+        department: "Bachelor of Science in Information Technology (BSIT)",
+        yearSection: "2-3",
+      },
+    ),
+    {
+      course: "Bachelor of Science in Information Technology (BSIT)",
+      section: "2-3",
+      courseSection: "Bachelor of Science in Information Technology (BSIT) 2-3",
+    },
   );
 });

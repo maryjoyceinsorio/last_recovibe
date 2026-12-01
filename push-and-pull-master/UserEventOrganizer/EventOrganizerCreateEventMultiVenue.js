@@ -168,7 +168,7 @@
   function getRoomNumbers() {
     const stored = document.getElementById("insidePupRoomNumbersState")?.value || "";
     const chips = Array.from(root.querySelectorAll(
-      "#wrap-customVenueAddress .ce-chips-list .ce-chip-name",
+      "#wrap-customVenueAddress .ce-chips-list .ce-chip-name, #roomNumberChips .ce-chip-label",
     ), (chip) => chip.textContent.trim());
     const pending = document.getElementById("insidePupRoomInput")?.value || "";
     return [...new Set(`${stored},${chips.join(",")},${pending}`
@@ -208,6 +208,27 @@
   function removeIndividualKiosksWhenWholeKioskSelected() {
     if (!selectedVenues.some(isWholeKioskVenue)) return;
     selectedVenues = selectedVenues.filter((venue) => !isIndividualKioskVenue(venue));
+  }
+
+  function isWholeMultiMediaRoom(venue) {
+    return /\bmulti[-\s]?media\s+whole\s+room\b/i.test(String(venue || ""));
+  }
+
+  function isIndividualMultiMediaRoom(venue) {
+    return /\bmulti[-\s]?media\s+room\s*[1-3]\b/i.test(String(venue || ""));
+  }
+
+  function removeConflictingMultiMediaRooms() {
+    if (selectedVenues.some(isWholeMultiMediaRoom)) {
+      selectedVenues = selectedVenues.filter((venue) =>
+        !isIndividualMultiMediaRoom(venue),
+      );
+    }
+    if (selectedVenues.some(isIndividualMultiMediaRoom)) {
+      selectedVenues = selectedVenues.filter((venue) =>
+        !isWholeMultiMediaRoom(venue),
+      );
+    }
   }
 
   function combinedType(venues = selectedVenues) {
@@ -291,6 +312,7 @@
         return {
           value: option.value,
           label: limit > 0 ? `${option.value} (Max: ${limit})` : option.value,
+          disabled: option.disabled,
           group: option.parentElement instanceof HTMLOptGroupElement
             ? option.parentElement.label
             : "Venues",
@@ -515,6 +537,7 @@
         checkbox.type = "checkbox";
         checkbox.value = option.value;
         checkbox.checked = selectedVenues.includes(option.value);
+        checkbox.disabled = option.disabled;
         checkbox.dataset.multiVenue = "true";
         const text = document.createElement("span");
         text.textContent = option.label;
@@ -553,9 +576,16 @@
   function syncPickerState() {
     if (!picker) return;
     const wholeKioskSelected = selectedVenues.some(isWholeKioskVenue);
+    const wholeMultiMediaSelected = selectedVenues.some(isWholeMultiMediaRoom);
+    const individualMultiMediaSelected = selectedVenues.some(isIndividualMultiMediaRoom);
     picker.querySelectorAll("input[data-multi-venue]").forEach((checkbox) => {
       checkbox.checked = selectedVenues.includes(checkbox.value);
-      const isDisabled = wholeKioskSelected && isIndividualKioskVenue(checkbox.value);
+      const sourceOption = Array.from(currentSelect?.options || [])
+        .find((option) => option.value === checkbox.value);
+      const isDisabled = Boolean(sourceOption?.disabled) ||
+        (wholeKioskSelected && isIndividualKioskVenue(checkbox.value)) ||
+        (wholeMultiMediaSelected && isIndividualMultiMediaRoom(checkbox.value)) ||
+        (individualMultiMediaSelected && isWholeMultiMediaRoom(checkbox.value));
       checkbox.disabled = isDisabled;
       const option = checkbox.closest(".ce-multi-venue-option");
       option?.classList.toggle("is-selected", checkbox.checked);
@@ -580,6 +610,7 @@
     isApplyingSelection = true;
     try {
       removeIndividualKiosksWhenWholeKioskSelected();
+      removeConflictingMultiMediaRooms();
       const selected = [...new Set(selectedVenues)];
       selectedVenues = selected;
       let nextValue = selected[0] || "";
@@ -666,9 +697,27 @@
       updateOutsideLocationControl();
       const limit = capacityLimit();
       const capacity = currentForm.querySelector("#maxCapacity");
+      const capacityWrap = currentForm.querySelector("#wrap-maxCapacity");
       const hint = currentForm.querySelector("#venueCapacityHint");
       const currentValue = capacity?.value || "";
       const isOutsideVenueSelected = selectedVenues.includes("Others | Outside PUP");
+      if (capacityWrap) capacityWrap.hidden = isOutsideVenueSelected;
+      if (capacity) {
+        capacity.required = !isOutsideVenueSelected;
+        if (isOutsideVenueSelected) {
+          capacity.removeAttribute("min");
+          capacity.step = "any";
+          const error = currentForm.querySelector("#error-maxCapacity");
+          if (error) {
+            error.textContent = "";
+            error.hidden = true;
+          }
+          capacity.setAttribute("aria-invalid", "false");
+        } else {
+          capacity.min = "1";
+          capacity.step = "1";
+        }
+      }
       if (capacity && (limit > 0 || isOutsideVenueSelected)) {
         capacity.disabled = false;
         if (isOutsideVenueSelected) {
@@ -913,8 +962,9 @@
     const enteredValue = capacity?.value.trim() || "";
     const entered = enteredValue ? Number(enteredValue) : NaN;
     const isOutsideVenueSelected = selectedVenues.includes("Others | Outside PUP");
-    const hasMinimumError = !enteredValue || (Number.isFinite(entered) && entered < 1);
-    const hasWholeNumberError = !Number.isInteger(entered);
+    const hasMinimumError = !isOutsideVenueSelected &&
+      (!enteredValue || (Number.isFinite(entered) && entered < 1));
+    const hasWholeNumberError = !isOutsideVenueSelected && !Number.isInteger(entered);
     const exceedsLimit = !isOutsideVenueSelected && limit > 0 && entered > limit;
     const conflict = findConflict();
     if (conflict) {
@@ -996,7 +1046,19 @@
     const target = event.target;
     if (!(target instanceof HTMLInputElement) || !target.matches("[data-multi-venue]") ||
         !picker?.contains(target)) return;
-    if (target.checked && isWholeKioskVenue(target.value)) {
+    if (target.checked && isWholeMultiMediaRoom(target.value)) {
+      selectedVenues = [
+        ...selectedVenues.filter((venue) =>
+          venue !== target.value && !isIndividualMultiMediaRoom(venue),
+        ),
+        target.value,
+      ];
+    } else if (target.checked && isIndividualMultiMediaRoom(target.value)) {
+      selectedVenues = [
+        ...selectedVenues.filter((venue) => !isWholeMultiMediaRoom(venue)),
+        target.value,
+      ];
+    } else if (target.checked && isWholeKioskVenue(target.value)) {
       selectedVenues = [
         ...selectedVenues.filter((venue) =>
           venue !== target.value && !isIndividualKioskVenue(venue),

@@ -33,6 +33,7 @@ const rescheduleEndTime = document.getElementById("rescheduleEventEndTime");
 const deleteDraftFeedback = document.getElementById("deleteDraftFeedback");
 const cancelDeleteDraftButton = document.getElementById("cancelDeleteDraft");
 const confirmDeleteDraftButton = document.getElementById("confirmDeleteDraft");
+const CANCELLED_RESCHEDULE_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 
 const publishedTrackerActionIds = [
   "btnTrackerEdit",
@@ -40,6 +41,7 @@ const publishedTrackerActionIds = [
   "btnTrackerRemind",
   "btnTrackerResubmit",
   "btnTrackerPublish",
+  "btnTrackerReschedule",
 ];
 
 let selectedEventId = "";
@@ -198,9 +200,8 @@ function keepOnlyPublishedTableActions(row) {
   if (!actions) return;
 
   let scanButton = actions.querySelector('[data-action="scan"]');
-  let cancelButton = actions.querySelector("[data-my-events-action='cancel']");
   for (const control of actions.querySelectorAll("button, a")) {
-    if (control !== scanButton && control !== cancelButton) control.remove();
+    if (control !== scanButton) control.remove();
   }
   if (!scanButton) {
     scanButton = document.createElement("a");
@@ -217,16 +218,6 @@ function keepOnlyPublishedTableActions(row) {
     scanButton.textContent = "Scan Attendance";
     scanButton.dataset.publishedScanLabel = "true";
   }
-
-  if (!cancelButton) {
-    cancelButton = document.createElement("button");
-    cancelButton.type = "button";
-    cancelButton.className = "event-action event-action-danger";
-    cancelButton.dataset.myEventsAction = "cancel";
-    cancelButton.textContent = "Cancel Event";
-    actions.prepend(cancelButton);
-  }
-  cancelButton.dataset.eventId = row.dataset.eventId || "";
 }
 
 function syncPublishedActions() {
@@ -276,6 +267,7 @@ function syncPublishedActions() {
       "btnTrackerPublish",
       "btnTrackerEdit",
       "btnTrackerScan",
+      "btnTrackerReschedule",
     ]) {
       setHidden(document.getElementById(id), true);
     }
@@ -293,6 +285,7 @@ function syncPublishedActions() {
       "btnTrackerPublish",
       "btnTrackerEdit",
       "btnTrackerScan",
+      "btnTrackerReschedule",
     ]) {
       setHidden(document.getElementById(id), true);
     }
@@ -648,6 +641,34 @@ function eventIsPublished(event) {
   return publishedStatus || publishedFlag || Boolean(event.publishedAt || event.publishedOn);
 }
 
+function timestampMillis(value) {
+  if (value instanceof Date) {
+    return Number.isNaN(value.getTime()) ? null : value.getTime();
+  }
+  if (value && typeof value.toDate === "function") {
+    const date = value.toDate();
+    return date instanceof Date && !Number.isNaN(date.getTime())
+      ? date.getTime()
+      : null;
+  }
+  if (value && typeof value === "object") {
+    const seconds = Number(value.seconds ?? value._seconds);
+    if (!Number.isFinite(seconds)) return null;
+    const nanoseconds = Number(value.nanoseconds ?? value._nanoseconds ?? 0);
+    return seconds * 1000 + (Number.isFinite(nanoseconds) ? nanoseconds / 1e6 : 0);
+  }
+  if (typeof value === "number" ||
+      (typeof value === "string" && /^\d{10,13}$/.test(value.trim()))) {
+    const numericValue = Number(value);
+    return Math.abs(numericValue) < 1e12 ? numericValue * 1000 : numericValue;
+  }
+  if (typeof value === "string" && value.trim()) {
+    const parsed = Date.parse(value.trim());
+    return Number.isNaN(parsed) ? null : parsed;
+  }
+  return null;
+}
+
 async function getOwnedPublishedEvent(eventId) {
   await authReady;
   const user = auth?.currentUser;
@@ -668,6 +689,77 @@ async function getOwnedPublishedEvent(eventId) {
     throw new Error("Only currently published events can be canceled or rescheduled.");
   }
   return { event, eventRef, user };
+}
+
+async function getOwnedCancelledEvent(eventId) {
+  await authReady;
+  const user = auth?.currentUser;
+  if (!user || !db) throw new Error("Sign in with the event organizer account to continue.");
+
+  const eventRef = doc(db, "events", String(eventId));
+  const snapshot = await getDoc(eventRef);
+  if (!snapshot.exists()) throw new Error("This event is no longer available in Firestore.");
+  const event = snapshot.data() || {};
+  const ownerUid = String(
+    event.organizerUid || event.organizerUID || event.createdByUid ||
+    event.ownerUid || event.organizerId || event.createdBy || "",
+  );
+  if (!ownerUid || ownerUid !== user.uid) {
+    throw new Error("Your signed-in account does not own this event.");
+  }
+  const statuses = [event.status, event.publicationStatus, event.approvalStatus]
+    .map(normalized);
+  if (!statuses.includes("cancelled") && !statuses.includes("canceled")) {
+    throw new Error("Only cancelled events can be rescheduled.");
+  }
+  const cancelledAt = timestampMillis(event.cancelledAt) ??
+    timestampMillis(event.updatedAt);
+  if (
+    cancelledAt !== null &&
+    Date.now() - cancelledAt >= CANCELLED_RESCHEDULE_WINDOW_MS
+  ) {
+    throw new Error("The 7-day reschedule window for this cancelled event has closed.");
+  }
+  return { event, user };
+}
+
+function buildCancelledEventPrefill(event) {
+  const fields = [
+    "title", "eventName", "name", "description", "rationale", "category",
+    "categories", "eventSource", "source", "targetAudience", "targetYear",
+    "targetYearLevels", "targetSections", "targetDepartments",
+    "targetOrganizations", "targetOrgs", "attendanceRequirement",
+    "attendanceHighlyEncouraged", "attendanceTargetYearLevels",
+    "highlyEncouragedYearLevels", "isCollaboration", "partnerOrganizations",
+    "collaborationNotes", "externalGuests", "outsideGuests",
+    "participatingFaculty", "facultyInCharge", "participantDocuments",
+    "attachments", "keyDetails", "requirements", "contactPerson",
+    "contactName", "contactEmail", "contactPhone", "maxCapacity",
+  ];
+  return Object.fromEntries(
+    fields
+      .filter((key) => Object.prototype.hasOwnProperty.call(event, key))
+      .map((key) => [key, sanitizeDraftValue(event[key])]),
+  );
+}
+
+async function rescheduleCancelledEvent(eventId, button) {
+  if (button) button.disabled = true;
+  try {
+    const { event } = await getOwnedCancelledEvent(eventId);
+    const prefill = buildCancelledEventPrefill(event);
+    if (!prefill.title && !prefill.eventName && !prefill.name) {
+      throw new Error("This event is missing its title and cannot be reused.");
+    }
+    sessionStorage.setItem("recovibe_reschedule_draft", JSON.stringify(prefill));
+    window.location.assign("EventOrganizerCreateEvent.html?reschedule=1");
+  } catch (error) {
+    logMyEventsActionError("Could not prepare the cancelled event for rescheduling", error, {
+      eventId,
+    });
+    showActionStatus(errorDescription(error, "Preparing the cancelled event"));
+    if (button) button.disabled = false;
+  }
 }
 
 function openRescheduleDialog() {
@@ -1064,6 +1156,17 @@ async function submitReschedule(event) {
 
 tableBody?.addEventListener("click", (event) => {
   const target = event.target instanceof Element ? event.target : null;
+  const rescheduleButton = target?.closest("[data-action='reschedule']");
+  if (rescheduleButton) {
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    void rescheduleCancelledEvent(
+      rescheduleButton.dataset.eventId || "",
+      rescheduleButton,
+    );
+    return;
+  }
+
   const cancelButton = target?.closest("[data-my-events-action='cancel']");
   if (cancelButton) {
     event.preventDefault();
@@ -1088,6 +1191,12 @@ document.addEventListener("click", (event) => {
   event.stopImmediatePropagation();
   openCancelConfirmation(selectedEventId, trackerCancel);
 }, true);
+
+document.getElementById("btnTrackerReschedule")?.addEventListener("click", (event) => {
+  event.preventDefault();
+  if (!selectedEventId) return;
+  void rescheduleCancelledEvent(selectedEventId, event.currentTarget);
+});
 
 document.getElementById("backCancelEvent")?.addEventListener("click", () => closeDialogs());
 document.getElementById("confirmCancelEvent")?.addEventListener("click", () => {

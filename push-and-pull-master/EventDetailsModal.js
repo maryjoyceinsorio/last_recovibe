@@ -86,6 +86,61 @@
     return "";
   };
 
+  function isCancelledEvent(event) {
+    const records = [event, event?.raw].filter(
+      (record) => record && typeof record === "object",
+    );
+    return records.some((record) =>
+      [
+        record.status,
+        record.eventStatus,
+        record.event_status,
+        record.publicationStatus,
+        record.publication_status,
+        record.approvalStatus,
+        record.approval_status,
+      ].some((status) =>
+        ["cancelled", "canceled"].includes(String(status || "").trim().toLowerCase()),
+      ) ||
+      [record.cancelled, record.canceled, record.isCancelled, record.isCanceled]
+        .some((value) => value === true || String(value).toLowerCase() === "true"),
+    );
+  }
+
+  function getCancellationReason(event) {
+    const records = [event, event?.raw].filter(
+      (record) => record && typeof record === "object",
+    );
+    for (const record of records) {
+      const cancellation = record.cancellation &&
+          typeof record.cancellation === "object"
+        ? record.cancellation
+        : {};
+      const reason = [
+        cancellation.reason,
+        cancellation.cancellationReason,
+        record.cancellationReason,
+        record.cancellation_reason,
+        record.cancelReason,
+        record.cancel_reason,
+        record.cancelledReason,
+        record.canceledReason,
+      ].map(eventText).find((candidate) =>
+        candidate &&
+        !/automatic(?:ally)?(?:\s+no[-\s]?conflict)?\s+(?:bypass(?:ed)?|waiv(?:ed|er|al))/i.test(candidate) &&
+        !/no\s+venue\s+conflict\s+(?:was\s+)?detected/i.test(candidate),
+      );
+      if (reason) return reason;
+    }
+    return "";
+  }
+
+  function studentCancellationNotice(event) {
+    if (!isCancelledEvent(event)) return "";
+    const reason = getCancellationReason(event);
+    return `<aside class="student-event-cancelled-notice" role="status"><strong>Cancelled</strong><p>This event will not proceed on this schedule.</p>${reason ? `<p><strong>Cancellation reason:</strong> ${escapeHTML(reason)}</p>` : ""}</aside>`;
+  }
+
   const attendanceRequirementText = (event) => {
     const requirement = String(event?.attendanceRequirement || "")
       .trim()
@@ -190,6 +245,13 @@
           "reviewerName", "reviewedByName", "decidedByName", "actorName",
           "byName", "reviewer", "reviewedBy", "decidedBy", "actor",
         ]));
+        const automaticWaiverContext = `${text} ${stage} ${reviewer}`
+          .toLowerCase()
+          .replace(/[_-]+/g, " ");
+        const isAutomaticNoConflictWaiver =
+          /\bauto(?:matic(?:ally)?)?\b/.test(automaticWaiverContext) &&
+          /\b(?:bypass(?:ed)?|waiv(?:e|ed|er))\b/.test(automaticWaiverContext) &&
+          /\bno\s+(?:venue\s+)?conflict\b/.test(automaticWaiverContext);
         const dateValue = firstValue(current, [
           "timestamp", "decidedAt", "reviewedAt", "updatedAt", "createdAt", "at",
         ]);
@@ -199,15 +261,17 @@
         else if (dateValue instanceof Date) timestamp = dateValue.getTime();
         else if (typeof dateValue === "number") timestamp = dateValue;
         else if (dateValue) timestamp = Date.parse(String(dateValue)) || 0;
-        candidates.push({
-          text,
-          rejectedRecord,
-          specific: Boolean(reason),
-          isRoot: current === event,
-          stage,
-          reviewer,
-          timestamp,
-        });
+        if (!isAutomaticNoConflictWaiver) {
+          candidates.push({
+            text,
+            rejectedRecord,
+            specific: Boolean(reason),
+            isRoot: current === event,
+            stage,
+            reviewer,
+            timestamp,
+          });
+        }
       }
       Object.entries(current).forEach(([key, value]) => {
         if (!/approval|review|decision|moderation|stage|history/i.test(key)) return;
@@ -243,7 +307,8 @@
           .filter(Boolean)
           .join(" · ")
         : "",
-      show: rejected || Boolean(reasonCandidate),
+      show: Boolean(reasonCandidate) &&
+        (rejected || reasonCandidate.specific),
     };
   };
 
@@ -868,6 +933,9 @@
     const slotsKey = "recovibeEventSlots";
     let selectedEvent = null;
     let selectedEventIsRegistered = false;
+    let auditParticipantCount = null;
+    let auditCountEventId = "";
+    let auditCountRequestId = 0;
     let selectedAction = "join";
     let pending = false;
     let dashboardRegistrationConfirmation = false;
@@ -913,12 +981,152 @@
       );
       return value === undefined ? null : Math.floor(Number(value));
     };
-    const registeredParticipantCount = (event) =>
-      Math.max(
+    const eventIdOf = (event) => String(event?.id || event?.eventId || "");
+    const registeredParticipantCount = (event) => {
+      if (
+        auditCountEventId === eventIdOf(event) &&
+        Number.isInteger(auditParticipantCount)
+      ) {
+        return auditParticipantCount;
+      }
+      return Math.max(
         0,
         Math.floor(Number(event.registeredCount) || 0),
         selectedEventIsRegistered ? 1 : 0,
       );
+    };
+    function withAuditReadTimeout(promise, timeoutMs = 20000) {
+      let timeoutId;
+      return Promise.race([
+        promise,
+        new Promise((_, reject) => {
+          timeoutId = window.setTimeout(
+            () => reject(new Error("Participant data request timed out.")),
+            timeoutMs,
+          );
+        }),
+      ]).finally(() => window.clearTimeout(timeoutId));
+    }
+    async function fetchAuditParticipantCount(eventId) {
+      const [
+        { db, rtdb, isRtdbConfigured },
+        firestore,
+        realtimeDatabase,
+        registrationData,
+      ] = await Promise.all([
+        import("./UserStudent/firebaseConfig.js"),
+        import("https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js"),
+        import("https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js"),
+        import("./UserStudent/eventRegistrationData.js"),
+      ]);
+      const sources = [];
+      if (db) {
+        sources.push({
+          name: "Firestore registrations",
+          load: () => withAuditReadTimeout(
+            firestore.getDocs(
+              firestore.collection(db, "events", eventId, "registrations"),
+            ),
+          ),
+        });
+      }
+      if (isRtdbConfigured && rtdb) {
+        [
+          ["Realtime Database registrations", `registrations/${eventId}`],
+          ["Realtime Database event registrations", `eventRegistrations/${eventId}`],
+          ["Event attendance", `events/${eventId}/attendance`],
+          ["Current event attendance", `eventAttendance/${eventId}`],
+          ["Legacy attendance", `attendance/${eventId}`],
+        ].forEach(([name, path]) => {
+          sources.push({
+            name,
+            load: () => withAuditReadTimeout(
+              realtimeDatabase.get(realtimeDatabase.ref(rtdb, path)),
+            ),
+          });
+        });
+      }
+      if (!sources.length) {
+        throw new Error("Participant records are unavailable.");
+      }
+
+      const results = await Promise.allSettled(
+        sources.map((source) => source.load()),
+      );
+      const sourceMaps = [];
+      const failedSources = [];
+      let successfulSources = 0;
+      results.forEach((result, index) => {
+        if (result.status === "rejected") {
+          failedSources.push(sources[index].name);
+          return;
+        }
+        successfulSources += 1;
+        const source = sources[index];
+        const rows = {};
+        if (source.name === "Firestore registrations") {
+          result.value.docs.forEach((registration) => {
+            const data = registration.data() || {};
+            rows[registration.id] = {
+              ...data,
+              uid: data.uid || data.studentUid || data.userId || registration.id,
+            };
+          });
+        } else {
+          const value = result.value.val() || {};
+          if (typeof value !== "object" || Array.isArray(value)) return;
+          Object.entries(value).forEach(([uid, row]) => {
+            if (row === false || row == null) return;
+            rows[uid] = row === true
+              ? { uid, status: "registered" }
+              : {
+                  ...row,
+                  uid: row.uid || row.studentUid || row.userId || uid,
+                };
+          });
+        }
+        sourceMaps.push(rows);
+      });
+      if (!successfulSources) {
+        throw new Error("Could not read registration or attendance records.");
+      }
+      if (failedSources.length) {
+        console.warn(
+          "[StudentEventDetails] Some Audit Log participant sources could not be read; using the available sources.",
+          failedSources,
+        );
+      }
+
+      const participants = registrationData.mergeRegistrationMapsByUid(
+        ...sourceMaps,
+      );
+      return Object.values(participants).filter(
+        registrationData.isRegistrationCounted,
+      ).length;
+    }
+    async function refreshAuditParticipantCount(event) {
+      const eventId = eventIdOf(event);
+      if (!eventId) return;
+      auditCountEventId = eventId;
+      const requestId = ++auditCountRequestId;
+      try {
+        const count = await fetchAuditParticipantCount(eventId);
+        if (
+          requestId !== auditCountRequestId ||
+          !selectedEvent ||
+          eventIdOf(selectedEvent) !== eventId
+        ) return;
+        auditParticipantCount = count;
+        renderEvent(selectedEvent);
+        updateAction();
+      } catch (error) {
+        if (requestId !== auditCountRequestId) return;
+        console.warn(
+          "[StudentEventDetails] Could not load Audit Log participant count; using registeredCount fallback.",
+          error,
+        );
+      }
+    }
     const openSlots = (event) => {
       if (event.capacityMode === "N/A" || capacity(event) === null) return Infinity;
       const eventCapacity = capacity(event);
@@ -1229,10 +1437,9 @@
         event.registrationEnabled === false ||
         String(event.status || event.publicationStatus || "").trim().toLowerCase() === "closed" ||
         String(event.registrationStatus || "").trim().toLowerCase() === "closed";
-      if (
-        action === "join" &&
-        readIds().has(String(event.id || event.eventId))
-      ) return "You are already registered for this event.";
+      if (action === "join" && selectedEventIsRegistered) {
+        return "You are already registered for this event.";
+      }
       const status = String(event.status || event.publicationStatus || "").toLowerCase();
       if (
         ["cancelled", "canceled", "completed"].includes(status) ||
@@ -1278,29 +1485,11 @@
       const total = capacity(event);
       const capacityKnown = total != null;
       const noCapacityLimit = total == null && event.capacityMode === "N/A";
-      const available = openSlots(event);
-      let availabilityValue = available;
-      if (typeof availabilityValue === "function") {
-        try {
-          availabilityValue = availabilityValue(event);
-        } catch (error) {
-          availabilityValue = null;
-        }
-      }
-      const availableNumber = typeof availabilityValue === "number"
-        ? availabilityValue
-        : typeof availabilityValue === "string" && availabilityValue.trim()
-          ? Number(availabilityValue)
-          : NaN;
       const totalNumber = Number(total);
-      const displayedSlots = Number.isFinite(availableNumber)
-        ? Math.max(0, Math.floor(availableNumber))
-        : null;
       const participants = registeredParticipantCount(event);
       const registrationStartText =
         registrationOpeningText(event) ||
         dateTimeText(event.registrationStart || event.registration_start);
-      const slotsLeft = displayedSlots;
       const dateStart = event.dateStart || event.dateISO || event.date;
       const dateEnd =
         event.dateEnd || event.endDate || event.eventEndDate || dateStart;
@@ -1432,6 +1621,7 @@
       ];
       const infoCard = (label, value, className = "") =>
         `<div class="student-event-info-card${className ? ` ${className}` : ""}"><strong>${escapeHTML(label)}</strong><span>${escapeHTML(displayText(value, "N/A", event))}</span></div>`;
+      const cancellationNotice = studentCancellationNotice(event);
       const scheduleRows = dailySchedules
         .map((schedule, index) => {
           const scheduleDate = schedule.date || schedule.dateISO || "";
@@ -1459,6 +1649,7 @@
           ${highlyEncouragedYearLevels ? `<p><strong>Highly Encouraged for:</strong> ${escapeHTML(highlyEncouragedYearLevels)}</p>` : ""}
         </div>`;
       detailContent.innerHTML = `
+        ${cancellationNotice}
         <section class="student-event-info" aria-label="Event schedule and capacity">
           ${infoCard("Date Start", dateText(dateStart))}
           ${infoCard("Date End", dateText(dateEnd))}
@@ -1468,7 +1659,7 @@
           ${infoCard("Venue Type", venueType)}
           ${infoCard("Max Capacity", noCapacityLimit ? "No limit" : capacityKnown && Number.isFinite(totalNumber) ? `${Math.max(0, Math.floor(totalNumber))} People` : "Not specified")}
           ${infoCard("Expected Participants", participants)}
-          ${infoCard("Slots Left", noCapacityLimit ? "Unlimited" : capacityKnown && slotsLeft !== null && Number.isFinite(totalNumber) ? `${slotsLeft} of ${Math.max(0, Math.floor(totalNumber))}` : "Not specified")}
+          ${infoCard("Slots", noCapacityLimit ? "Unlimited" : capacityKnown && Number.isFinite(totalNumber) ? `${participants} of ${Math.max(0, Math.floor(totalNumber))}` : "Not specified")}
         </section>
         <section class="student-event-section student-event-registration">
           <h3>Registration Information</h3>
@@ -1602,6 +1793,9 @@
       if (previousFocus && typeof previousFocus.focus === "function")
         previousFocus.focus();
       selectedEvent = null;
+      auditParticipantCount = null;
+      auditCountEventId = "";
+      auditCountRequestId += 1;
       dashboardRegistrationConfirmation = false;
     }
 
@@ -1657,7 +1851,7 @@
         const available = openSlots(selectedEvent);
         const limit = capacity(selectedEvent);
         if (action === "join") {
-          if (selectedEventIsRegistered || registrations.has(id))
+          if (selectedEventIsRegistered)
             throw new Error("You are already registered for this event.");
           const blocked = blockReason(selectedEvent, "join");
           if (blocked) throw new Error(blocked);
@@ -1680,7 +1874,7 @@
           if (limit !== null) savedSlots[id] = available - 1;
           else delete savedSlots[id];
         } else {
-          if (!selectedEventIsRegistered && !registrations.has(id))
+          if (!selectedEventIsRegistered)
             throw new Error("You are not registered for this event.");
           if (typeof window.recovibeCancelRegistration === "function") {
             const cancellationResult = await window.recovibeCancelRegistration(id);
@@ -1716,6 +1910,16 @@
           Number(selectedEvent.registeredCount || 0) +
             (action === "join" ? 1 : -1),
         );
+        if (
+          auditCountEventId === id &&
+          Number.isInteger(auditParticipantCount)
+        ) {
+          auditParticipantCount = Math.max(
+            0,
+            auditParticipantCount + (action === "join" ? 1 : -1),
+          );
+          selectedEvent.registeredCount = auditParticipantCount;
+        }
         if (selectedEvent.capacityMode !== "N/A") {
           selectedEvent.slotsLeft = savedSlots[id];
           selectedEvent.availableSlots = savedSlots[id];
@@ -1723,6 +1927,7 @@
         closeConfirmation(false);
         renderEvent(selectedEvent);
         updateAction();
+        void refreshAuditParticipantCount(selectedEvent);
         const eventTitle = selectedEvent.title || selectedEvent.eventName ||
           selectedEvent.name || "event";
         const successMessage = action === "cancel"
@@ -1836,13 +2041,7 @@
       }
     });
     window.addEventListener("storage", (event) => {
-      if (!selectedEvent || ![participationKey, slotsKey].includes(event.key))
-        return;
-      if (event.key === participationKey) {
-        selectedEventIsRegistered = readIds().has(
-          String(selectedEvent.id || selectedEvent.eventId),
-        );
-      }
+      if (!selectedEvent || event.key !== slotsKey) return;
       selectedEvent.slotsOpen = openSlots(selectedEvent);
       renderEvent(selectedEvent);
       updateAction();
@@ -1852,10 +2051,9 @@
       open(event, options = {}) {
         if (!event || isHoliday(event)) return;
         selectedEvent = event;
-        selectedEventIsRegistered =
-          typeof options.currentUserRegistered === "boolean"
-            ? options.currentUserRegistered
-            : readIds().has(String(event.id || event.eventId));
+        selectedEventIsRegistered = options.currentUserRegistered === true;
+        auditParticipantCount = null;
+        auditCountEventId = eventIdOf(event);
         dashboardRegistrationConfirmation =
           options.dashboardRegistrationConfirmation === true;
         if (!detailOverlay.classList.contains("is-open")) {
@@ -1867,22 +2065,23 @@
         detailOverlay.setAttribute("aria-hidden", "false");
         detailOverlay.classList.add("is-open");
         detailDialog.focus();
+        void refreshAuditParticipantCount(event);
         if (dashboardRegistrationConfirmation) openConfirmation();
       },
       openRegistrationConfirmation(event, options = {}) {
         if (!event || isHoliday(event)) return false;
         if (detailOverlay.classList.contains("is-open")) closeDetails();
         selectedEvent = event;
-        selectedEventIsRegistered =
-          typeof options.currentUserRegistered === "boolean"
-            ? options.currentUserRegistered
-            : readIds().has(String(event.id || event.eventId));
+        selectedEventIsRegistered = options.currentUserRegistered === true;
+        auditParticipantCount = null;
+        auditCountEventId = eventIdOf(event);
         dashboardRegistrationConfirmation = false;
         renderEvent(event);
         updateAction();
         if (actionButton.disabled) return false;
         previousFocus = document.activeElement;
         lockPageScroll();
+        void refreshAuditParticipantCount(event);
         return openConfirmation();
       },
       close: closeDetails,

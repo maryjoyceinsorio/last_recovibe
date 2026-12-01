@@ -117,11 +117,18 @@
   }
 
   function renderRoomTags(state) {
+    const syncRoomNumbersState = () => {
+      const nextValue = state.rooms.join(",");
+      if (state.roomNumbersState.value !== nextValue) {
+        state.roomNumbersState.value = nextValue;
+        state.roomNumbersState.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+    };
     const renderedRooms = [...state.roomList.children]
       .map((chip) => chip.querySelector(".ce-chip-name")?.textContent || "");
     if (renderedRooms.length === state.rooms.length &&
         renderedRooms.every((room, index) => room === state.rooms[index])) {
-      state.roomNumbersState.value = state.rooms.join(",");
+      syncRoomNumbersState();
       return;
     }
     state.roomList.replaceChildren();
@@ -135,7 +142,7 @@
       chip.append(remove);
       state.roomList.append(chip);
     });
-    state.roomNumbersState.value = state.rooms.join(",");
+    syncRoomNumbersState();
   }
 
   function readVenueDetails(state) {
@@ -229,6 +236,8 @@
     }
     let message = "";
     let validationTarget = state.roomWrap;
+    const hasPendingRoom = /^\d{1,3}$/.test(state.roomInput.value.trim());
+    const hasRoom = state.rooms.length > 0 || hasPendingRoom;
     const missingBuilding = state.campus.value === "PUP Biñan" &&
       !state.building.value && !state.legacyBuildingName;
     if (!state.campus.value) message = "Choose PUP Biñan or Canlalay.";
@@ -237,7 +246,7 @@
       validationTarget = state.buildingWrap;
     } else if (state.roomInputError) {
       message = state.roomInputError;
-    } else if (!state.rooms.length) {
+    } else if (!hasRoom) {
       message = "Add at least one room number.";
     }
     if (!state.campus.value) validationTarget = state.campusWrap;
@@ -256,9 +265,19 @@
     state.roomInput.setAttribute(
       "aria-invalid",
       String(Boolean(state.roomInputError || (
-        state.campus.value && !missingBuilding && !state.rooms.length
+        state.campus.value && !missingBuilding && !hasRoom
       ))),
     );
+    if (hasRoom) {
+      const legacyError = state.form.querySelector("#error-customVenueAddress");
+      if (legacyError) {
+        legacyError.textContent = "";
+        legacyError.hidden = true;
+      }
+      state.addressWrap.classList.remove("has-error");
+      state.legacyAddress.removeAttribute("aria-invalid");
+      state.legacyAddress.classList.remove("has-error");
+    }
     return !message;
   }
 

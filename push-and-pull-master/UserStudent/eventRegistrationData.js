@@ -3,13 +3,15 @@ function normalizeRecord(uid, value) {
   if (!value || typeof value !== "object") return null;
   return {
     ...value,
-    uid: String(value.uid || value.userId || uid || ""),
+    uid: String(value.uid || value.studentUid || value.userId || uid || ""),
   };
 }
 
 function recordTime(record) {
   return [
     "updatedAt",
+    "timestamp",
+    "createdAt",
     "scannedAt",
     "checkedInAt",
     "checkInAt",
@@ -17,12 +19,20 @@ function recordTime(record) {
     "cancelledAt",
     "registeredAt",
   ]
-    .map((key) => record?.[key])
+    .map((key) => {
+      const value = record?.[key];
+      if (typeof value?.toMillis === "function") return value.toMillis();
+      if (typeof value?.toDate === "function") return value.toDate().getTime();
+      if (value instanceof Date) return value.getTime();
+      if (typeof value === "number") return value;
+      if (typeof value === "string" && value.trim()) {
+        const numeric = Number(value);
+        return Number.isFinite(numeric) ? numeric : Date.parse(value);
+      }
+      return NaN;
+    })
     .reduce((latest, value) => {
-      const timestamp = typeof value?.toMillis === "function"
-        ? value.toMillis()
-        : Number(value);
-      return Number.isFinite(timestamp) && timestamp > latest ? timestamp : latest;
+      return Number.isFinite(value) && value > latest ? value : latest;
     }, 0);
 }
 
@@ -81,6 +91,20 @@ export function mergeUserRegistrationMaps(firestoreMap, rtdbMap) {
     if (record) merged.set(eventId, record);
   });
   return merged;
+}
+
+export function isRegistrationCounted(record) {
+  const status = String(record?.status || record?.registrationStatus || "")
+    .trim()
+    .toLowerCase();
+  return !["cancelled", "canceled", "withdrawn", "unregistered"].includes(status) &&
+    !Boolean(record?.cancelledAt);
+}
+
+export function registrationCountDelta(previous, next) {
+  const previousActive = previous != null && isRegistrationCounted(previous);
+  const nextActive = next != null && isRegistrationCounted(next);
+  return Number(nextActive) - Number(previousActive);
 }
 
 export function isRegistrationActive(record) {

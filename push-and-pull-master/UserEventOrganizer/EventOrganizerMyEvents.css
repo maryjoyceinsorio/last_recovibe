@@ -383,6 +383,21 @@
   color: #8c2830;
 }
 
+.organizer-status.expired {
+  background: #ece7df;
+  color: #62594d;
+}
+
+.event-cancellation-window-note {
+  display: block;
+  max-width: 220px;
+  margin-top: 5px;
+  color: #76591f;
+  font-size: 11px;
+  line-height: 1.4;
+  white-space: normal;
+}
+
 .event-table-empty {
   display: flex;
   align-items: center;
@@ -1096,6 +1111,43 @@ body.modal-open {
 .tracker-subtitle {
   font-size: 13px;
   color: var(--muted);
+}
+
+.tracker-cancelled-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin: 14px 28px 0;
+  padding: 12px 14px;
+  border: 1px solid #e8c995;
+  border-radius: 9px;
+  background: #fff8e9;
+  color: #684715;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.tracker-cancelled-status {
+  flex: 0 0 auto;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #f3dfdf;
+  color: #8c2830;
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.tracker-cancelled-status:empty {
+  display: none;
+}
+
+.tracker-cancelled-status[data-status="expired"] {
+  background: #ece7df;
+  color: #62594d;
+}
+
+.tracker-cancelled-banner[hidden] {
+  display: none;
 }
 
 .tracker-close-btn {

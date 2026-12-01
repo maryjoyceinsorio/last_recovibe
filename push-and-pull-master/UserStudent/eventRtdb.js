@@ -6,8 +6,10 @@ import {
 } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
 import {
   doc,
+  runTransaction as runFirestoreTransaction,
   setDoc,
 } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+import { registrationCountDelta } from "./eventRegistrationData.js";
 
 function validatePathSegment(value, name) {
   const segment = String(value || "").trim();
@@ -39,26 +41,55 @@ function normalizeRegistration(eventId, uid, value = {}) {
   return { eventId, uid, record };
 }
 
-function startFirestoreSync(db, collectionName, eventId, uid, record) {
+async function syncFirestoreRegistration(db, eventId, uid, record) {
   if (!db) return;
+  const registrationRef = doc(db, "events", eventId, "registrations", uid);
+  const eventRef = doc(db, "events", eventId);
+  const registrationRecord = {
+    uid: record.uid,
+    status: record.status,
+    registeredAt: record.registeredAt,
+    cancelledAt: record.cancelledAt,
+    at: record.at,
+  };
   try {
-    void setDoc(
-      doc(db, "events", eventId, collectionName, uid),
-      record,
-      { merge: true },
-    ).catch((error) => {
-      console.warn(`[Event ${collectionName}] Firestore mirror was not synced:`, {
-        eventId,
-        uid,
-        code: error?.code || "unknown",
+    await runFirestoreTransaction(db, async (transaction) => {
+      const [eventSnapshot, registrationSnapshot] = await Promise.all([
+        transaction.get(eventRef),
+        transaction.get(registrationRef),
+      ]);
+      const previousRegistration = registrationSnapshot.exists()
+        ? registrationSnapshot.data()
+        : null;
+      const countDelta = registrationCountDelta(previousRegistration, registrationRecord);
+      transaction.set(registrationRef, registrationRecord, { merge: true });
+
+      if (!eventSnapshot.exists() || countDelta === 0) return;
+      const storedCount = eventSnapshot.data().registeredCount;
+      const currentCount = storedCount === undefined ? 0 : storedCount;
+      if (typeof currentCount !== "number" || !Number.isFinite(currentCount) || currentCount < 0) {
+        return;
+      }
+      transaction.update(eventRef, {
+        registeredCount: Math.max(0, currentCount + countDelta),
+        updatedAt: record.at,
       });
     });
   } catch (error) {
-    console.warn(`[Event ${collectionName}] Could not start Firestore mirror:`, {
+    console.warn("[Event registrations] Could not sync Firestore registration count:", {
       eventId,
       uid,
       code: error?.code || "unknown",
     });
+    try {
+      await setDoc(registrationRef, registrationRecord, { merge: true });
+    } catch (mirrorError) {
+      console.warn("[Event registrations] Firestore mirror was not synced:", {
+        eventId,
+        uid,
+        code: mirrorError?.code || "unknown",
+      });
+    }
   }
 }
 
@@ -88,13 +119,7 @@ export async function writeEventRegistration({
     [`eventRegistrations/${eventId}/${uid}`]: record,
     [`userRegistrations/${uid}/${eventId}`]: record,
   });
-  startFirestoreSync(db, "registrations", eventId, uid, {
-    uid: record.uid,
-    status: record.status,
-    registeredAt: record.registeredAt,
-    cancelledAt: record.cancelledAt,
-    at: record.at,
-  });
+  await syncFirestoreRegistration(db, eventId, uid, record);
   return record;
 }
 

@@ -180,6 +180,9 @@ import { recordCalendarEventOverride } from "../calendarEventVisibility.mjs";
   const trackerHistoryList = document.getElementById("trackerHistoryList");
   const trackerNextLine = document.getElementById("trackerNextLine");
   const trackerDocsList = document.getElementById("trackerDocsList");
+  const trackerCancelledNotice = document.getElementById("trackerCancelledNotice");
+  const trackerCancelledStatus = document.getElementById("trackerCancelledStatus");
+  const trackerCancelledNoticeText = document.getElementById("trackerCancelledNoticeText");
   const trackerReplaceForm = document.getElementById("trackerReplaceForm");
   const trackerReplaceDriveLink = document.getElementById("trackerReplaceDriveLink");
   const trackerReplaceDriveError = document.getElementById("trackerReplaceDriveError");
@@ -189,6 +192,7 @@ import { recordCalendarEventOverride } from "../calendarEventVisibility.mjs";
   const btnTrackerCancel = document.getElementById("btnTrackerCancel");
   const btnTrackerResubmit = document.getElementById("btnTrackerResubmit");
   const btnTrackerPublish = document.getElementById("btnTrackerPublish");
+  const btnTrackerReschedule = document.getElementById("btnTrackerReschedule");
   const btnTrackerEdit = document.getElementById("btnTrackerEdit");
   const btnTrackerDelete = document.getElementById("btnTrackerDelete");
   const btnTrackerScan = document.getElementById("btnTrackerScan");
@@ -202,6 +206,7 @@ import { recordCalendarEventOverride } from "../calendarEventVisibility.mjs";
 
   let activeTrackingEventId = null;
   let activeReplacingFileId = null;
+  let cancelledEventExpiryTimer = null;
   let approvalReceiptReturnFocus = null;
   let approvalReceiptPreviousOverflow = "";
 
@@ -477,6 +482,9 @@ import { recordCalendarEventOverride } from "../calendarEventVisibility.mjs";
     try {
       const statuses = getEventStatusValues(event);
       if (statuses.includes("expired")) return true;
+      if (statuses.includes("cancelled")) {
+        return getCancelledRescheduleWindow(event).isExpired;
+      }
 
       const hasPendingReviewStatus = statuses.some(isPendingReviewStatus);
       const isFullyApprovedEvent = isFullyApproved(event);
@@ -872,6 +880,38 @@ import { recordCalendarEventOverride } from "../calendarEventVisibility.mjs";
       return Number.isNaN(date.getTime()) ? null : date;
     }
     return null;
+  }
+
+  const CANCELLED_RESCHEDULE_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
+  const DAY_IN_MILLISECONDS = 24 * 60 * 60 * 1000;
+
+  function getCancelledRescheduleWindow(event, now = Date.now()) {
+    const cancelledAt = toApprovalDate(event?.cancelledAt) ||
+      toApprovalDate(event?.updatedAt);
+    if (!cancelledAt) {
+      return {
+        expiresAt: null,
+        remainingDays: null,
+        isExpired: false,
+      };
+    }
+
+    const expiresAt = cancelledAt.getTime() + CANCELLED_RESCHEDULE_WINDOW_MS;
+    const remainingMs = expiresAt - now;
+    return {
+      expiresAt,
+      remainingDays: remainingMs > 0
+        ? Math.ceil(remainingMs / DAY_IN_MILLISECONDS)
+        : 0,
+      isExpired: remainingMs <= 0,
+    };
+  }
+
+  function cancelledRescheduleWindowMessage(window) {
+    if (window.remainingDays === null) {
+      return "Must be rescheduled within 7 days of cancellation.";
+    }
+    return `Must be rescheduled within 7 days of cancellation · ${window.remainingDays} day${window.remainingDays === 1 ? "" : "s"} remaining.`;
   }
 
   function resolveApprovalSubmittedAt(event, approval = {}) {
@@ -1466,10 +1506,18 @@ import { recordCalendarEventOverride } from "../calendarEventVisibility.mjs";
 
   function getAvailableActions(event) {
     const status = normalizeStatus(getEffectiveStatus(event));
+    if (status === "draft") {
+      return [
+        { type: "edit-draft", label: "Continue editing" },
+        { type: "delete-draft", label: "Delete" },
+      ];
+    }
     if (status === "expired") {
       return [{ type: "resubmit", label: "Resubmit" }];
     }
-    const actions = [{ type: "view", label: "View tracker" }];
+    const actions = status === "completed"
+      ? []
+      : [{ type: "view", label: "View tracker" }];
 
     if (status === "approved" || isFullyApproved(event)) {
       actions.push({ type: "approval-receipt", label: "View Approval Receipt" });
@@ -1483,6 +1531,8 @@ import { recordCalendarEventOverride } from "../calendarEventVisibility.mjs";
         label: "Scan attendance",
         href: getScanAttendanceHref(event),
       });
+    } else if (status === "cancelled") {
+      actions.push({ type: "reschedule", label: "Reschedule" });
     } else if (["rejected", "revision"].includes(status)) {
       actions.push({ type: "resubmit", label: "Resubmit" });
     }
@@ -1586,6 +1636,7 @@ import { recordCalendarEventOverride } from "../calendarEventVisibility.mjs";
   }
 
   function renderEvents() {
+    scheduleCancelledEventExpiryRefresh();
     const allEvents = organizerEvents;
     const filtered = getFilteredEvents();
     const rows = [];
@@ -1597,6 +1648,12 @@ import { recordCalendarEventOverride } from "../calendarEventVisibility.mjs";
         const effStatus = getEffectiveStatus(event);
         const statusDisplay = formatDisplayStatus(effStatus);
         const statusClass = getStatusClass(effStatus);
+        const cancellationStatuses = getEventStatusValues(event);
+        const cancellationWindow = cancellationStatuses.includes("cancelled")
+          ? getCancelledRescheduleWindow(event)
+          : null;
+        const cancellationExpired = effStatus === "expired" &&
+          cancellationWindow?.isExpired;
         const eventDate = getEventDate(event);
         const schedule = getScheduleDisplay(event);
         const category = event.category || "Academic & Learning";
@@ -1621,6 +1678,11 @@ import { recordCalendarEventOverride } from "../calendarEventVisibility.mjs";
                 <span class="organizer-status ${statusClass}" aria-label="Status: ${escapeHtml(statusDisplay)}">
                   ${escapeHtml(statusDisplay)}
                 </span>
+                ${effStatus === "cancelled"
+                  ? `<small class="event-cancellation-window-note">${escapeHtml(cancelledRescheduleWindowMessage(cancellationWindow))}</small>`
+                  : cancellationExpired
+                    ? '<small class="event-cancellation-window-note">The 7-day reschedule window has closed.</small>'
+                    : ""}
               </td>
               <td data-label="Actions">${getActionMarkup(event, actions)}</td>
             </tr>`);
@@ -1640,6 +1702,31 @@ import { recordCalendarEventOverride } from "../calendarEventVisibility.mjs";
       return;
     }
     if (eventTableBody) eventTableBody.innerHTML = rows.join("");
+  }
+
+  function scheduleCancelledEventExpiryRefresh() {
+    window.clearTimeout(cancelledEventExpiryTimer);
+    cancelledEventExpiryTimer = null;
+    const now = Date.now();
+    const nextExpiry = organizerEvents.reduce((earliest, event) => {
+      if (!getEventStatusValues(event).includes("cancelled")) return earliest;
+      const expiry = getCancelledRescheduleWindow(event).expiresAt;
+      return expiry !== null && expiry > now
+        ? Math.min(earliest, expiry)
+        : earliest;
+    }, Number.POSITIVE_INFINITY);
+    if (!Number.isFinite(nextExpiry)) return;
+
+    cancelledEventExpiryTimer = window.setTimeout(() => {
+      cancelledEventExpiryTimer = null;
+      renderEvents();
+      const activeEvent = activeTrackingEventId
+        ? findOrganizerEvent(activeTrackingEventId)
+        : null;
+      if (activeEvent && trackerModalOverlay && !trackerModalOverlay.hidden) {
+        renderTrackerContent(activeEvent, getHistoryBasedApproval(activeEvent));
+      }
+    }, Math.max(0, nextExpiry - now + 1));
   }
 
   /* --------------------------------------------------------------------------
@@ -1903,6 +1990,16 @@ import { recordCalendarEventOverride } from "../calendarEventVisibility.mjs";
     const files = approval.files || {};
     const history = Array.isArray(approval.history) ? approval.history : Object.values(approval.history || {});
     const effStatus = normalizeStatus(getEffectiveStatus(event));
+    const isCancelled = effStatus === "cancelled";
+    const isDraft = effStatus === "draft";
+    const isExpired = effStatus === "expired";
+    const isPublished = effStatus === "published";
+    const cancellationStatuses = getEventStatusValues(event);
+    const cancellationWindow = cancellationStatuses.includes("cancelled")
+      ? getCancelledRescheduleWindow(event)
+      : null;
+    const isExpiredCancellation = isExpired &&
+      cancellationWindow?.isExpired;
     const submittedAt = resolveApprovalSubmittedAt(event, approval);
     const reviewFeedback = getReviewFeedback(event, approval, membersList, effStatus);
     if (reviewFeedback) {
@@ -2122,7 +2219,11 @@ import { recordCalendarEventOverride } from "../calendarEventVisibility.mjs";
       } else if (allFinished) {
         trackerNextLine.classList.remove("tracker-rejection-callout");
         trackerNextLine.hidden = false;
-        trackerNextLine.textContent = "All approvers have signed off. The event is ready to publish!";
+       trackerNextLine.textContent = isCancelled
+         ? "All approvers have signed off. Reschedule within 7 days to submit the updated event for review."
+         : isExpiredCancellation
+           ? "The 7-day reschedule window for this cancelled event has expired."
+           : "All approvers have signed off. The event is ready to publish!";
       } else {
         trackerNextLine.classList.remove("tracker-rejection-callout");
         trackerNextLine.hidden = true;
@@ -2187,6 +2288,7 @@ import { recordCalendarEventOverride } from "../calendarEventVisibility.mjs";
       const isRevisionState = ["revision", "rejected", "expired"].includes(effStatus) ||
         anyChangesRequested || Boolean(reviewFeedback);
       btnTrackerResubmit.disabled = !isRevisionState || hasUnreplacedFiles;
+      btnTrackerResubmit.hidden = isDraft || isCancelled;
       if (hasUnreplacedFiles) {
         btnTrackerResubmit.title = "Please replace every requested document before resubmitting.";
       } else {
@@ -2204,28 +2306,43 @@ import { recordCalendarEventOverride } from "../calendarEventVisibility.mjs";
       }
     }
 
-    const isDraft = normalizeStatus(event.status) === "draft";
-    const isExpired = effStatus === "expired";
-    const isPublished = effStatus === "published";
-    const isCancelled = effStatus === "cancelled";
     const isReviewOutcome = Boolean(reviewFeedback);
-    const canDelete = isExpired || isReviewOutcome || (!getEventStatusValues(event).some((value) =>
+    if (trackerCancelledNotice) {
+      trackerCancelledNotice.hidden = !isCancelled && !isExpiredCancellation;
+      if (trackerCancelledStatus) {
+        trackerCancelledStatus.textContent = isExpiredCancellation ? "Expired" : "Cancelled";
+        trackerCancelledStatus.dataset.status = isExpiredCancellation ? "expired" : "cancelled";
+      }
+      if (trackerCancelledNoticeText) {
+        trackerCancelledNoticeText.textContent = isExpiredCancellation
+          ? "The 7-day reschedule window for this cancelled event has closed."
+          : isCancelled
+            ? cancelledRescheduleWindowMessage(cancellationWindow)
+            : "";
+      }
+    }
+    const canDelete = isDraft || isExpired || isReviewOutcome || (!getEventStatusValues(event).some((value) =>
       ["pending", "published"].includes(value),
     ) && !["pending", "published"].includes(effStatus));
     if (btnTrackerEdit) {
-      btnTrackerEdit.hidden = !isDraft || isExpired || isReviewOutcome;
+      btnTrackerEdit.hidden = !isDraft;
       btnTrackerEdit.textContent = "Continue editing";
     }
     if (btnTrackerDelete) btnTrackerDelete.hidden = !canDelete;
     if (btnTrackerScan) {
-      btnTrackerScan.hidden = !isPublished || isReviewOutcome;
+      btnTrackerScan.hidden = isDraft || !isPublished || isReviewOutcome;
       btnTrackerScan.href = getScanAttendanceHref(event);
       btnTrackerScan.textContent = "Scan attendance";
     }
-    if (btnTrackerRemind) btnTrackerRemind.hidden = isExpired || isReviewOutcome;
-    if (btnTrackerPublish) btnTrackerPublish.hidden = isExpired || isReviewOutcome;
+    if (btnTrackerRemind) btnTrackerRemind.hidden = isDraft || isExpired || isReviewOutcome || isCancelled;
+    if (btnTrackerPublish) {
+      btnTrackerPublish.hidden = isDraft || isExpired || isReviewOutcome || isCancelled;
+    }
+    if (btnTrackerReschedule) {
+      btnTrackerReschedule.hidden = isDraft || !isCancelled;
+    }
     if (btnTrackerCancel) {
-      btnTrackerCancel.hidden = isPublished || isCancelled || isExpired || isReviewOutcome;
+      btnTrackerCancel.hidden = isDraft || isPublished || isCancelled || isExpired || isReviewOutcome;
     }
   }
 
@@ -2240,6 +2357,10 @@ import { recordCalendarEventOverride } from "../calendarEventVisibility.mjs";
       return;
     }
     const effStatus = normalizeStatus(getEffectiveStatus(event));
+    if (getEventStatusValues(event).includes("cancelled")) {
+      window.alert("Cancelled events must be rescheduled and submitted for approval again.");
+      return;
+    }
     if (effStatus === "published" || normalizeStatus(event?.status) === "published") {
       window.alert("This event has already been published.");
       return;
@@ -2271,6 +2392,9 @@ import { recordCalendarEventOverride } from "../calendarEventVisibility.mjs";
         id: activeEventId,
         eventId: activeEventId,
       };
+      if (getEventStatusValues(latestEvent).includes("cancelled")) {
+        throw new Error("Cancelled events must be rescheduled and submitted for approval again.");
+      }
       if (!isFullyApproved(latestEvent)) {
         throw new Error("Publish unlocks after every approver signs off.");
       }
@@ -2780,6 +2904,8 @@ import { recordCalendarEventOverride } from "../calendarEventVisibility.mjs";
       event.approvalStatus = "cancelled";
       event.published = false;
       event.isPublished = false;
+      event.cancelledAt = now;
+      event.updatedAt = now;
       const overrideRecorded = recordCalendarEventChange(activeEventId, "cancelled");
       const firestoreSyncError = await ensureFirestoreCancellationState(
         activeEventId,
@@ -2982,9 +3108,19 @@ import { recordCalendarEventOverride } from "../calendarEventVisibility.mjs";
       const eventId = btn.dataset.eventId;
       if (!eventId) return;
 
-      if (action === "delete-draft") {
-        if (!window.confirm("Delete this draft? This cannot be undone.")) return;
-        void deleteRealtimeDraft(eventId);
+      if (action === "edit-draft") {
+        window.location.assign(`EventOrganizerCreateEvent.html?draft=${encodeURIComponent(eventId)}`);
+      } else if (action === "delete-draft") {
+        const draft = findOrganizerEvent(eventId);
+        const isDraft = [draft?.status, draft?.approvalStatus]
+          .some((status) => normalizeStatus(status) === "draft");
+        if (!isDraft) return;
+        if (draft.firestoreSubmission) {
+          handleDeleteEvent(eventId);
+        } else {
+          if (!window.confirm("Delete this draft? This cannot be undone.")) return;
+          void deleteRealtimeDraft(eventId);
+        }
       } else if (action === "delete-event") {
         handleDeleteEvent(eventId);
       } else if (action === "view") {
@@ -3065,7 +3201,9 @@ import { recordCalendarEventOverride } from "../calendarEventVisibility.mjs";
     btnTrackerDelete?.addEventListener("click", () => {
       if (!activeTrackingEventId) return;
       const event = findOrganizerEvent(activeTrackingEventId);
-      if (event && normalizeStatus(event.status) === "draft") {
+      const isDraft = [event?.status, event?.approvalStatus]
+        .some((status) => normalizeStatus(status) === "draft");
+      if (isDraft && !event.firestoreSubmission) {
         if (!window.confirm("Delete this draft? This cannot be undone.")) return;
         void deleteRealtimeDraft(activeTrackingEventId);
       } else {

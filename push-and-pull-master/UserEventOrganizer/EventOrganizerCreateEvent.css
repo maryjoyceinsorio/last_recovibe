@@ -736,6 +736,20 @@ body.repository-open {
     400 10.5px/1.45 "Poppins",
     sans-serif;
 }
+.ce-holiday-notice {
+  margin: 6px 0 0;
+  padding: 9px 11px;
+  border: 1px solid #e8b4a9;
+  border-radius: 8px;
+  background: #fff3f0;
+  color: #8f251a;
+  font:
+    500 11px/1.45 "Poppins",
+    sans-serif;
+}
+.ce-holiday-notice[hidden] {
+  display: none !important;
+}
 .ce-muted {
   font-weight: 400;
 }
@@ -1022,6 +1036,16 @@ body.repository-open {
   background: #f8eded;
   color: #6b1220;
   font-size: 12px;
+}
+.ce-reschedule-prefill-banner {
+  margin: 0 0 18px;
+  padding: 12px 16px;
+  border: 1px solid #e8c995;
+  border-radius: 10px;
+  background: #fff8e9;
+  color: #684715;
+  font-size: 0.92rem;
+  line-height: 1.5;
 }
 .ce-form-error[hidden] {
   display: none;
@@ -1531,13 +1555,14 @@ body.repository-open {
 .ce-review-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
   gap: 12px;
   margin: 18px 0 0;
 }
 
 .ce-review-group {
   min-width: 0;
-  padding: 16px;
+  padding: 14px;
   border: 1px solid #e6e0d3;
   border-radius: 12px;
   background: #fffdfa;
@@ -1552,7 +1577,7 @@ body.repository-open {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  margin-bottom: 12px;
+  margin-bottom: 8px;
 }
 
 .ce-review-group-header h3 {
@@ -1588,12 +1613,29 @@ body.repository-open {
   border-top: 1px solid #e6e0d3;
 }
 
+.ce-review-list--two-column {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  column-gap: 16px;
+  align-items: start;
+}
+
+.ce-review-list--three-column {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  column-gap: 16px;
+  align-items: start;
+}
+
 .ce-review-list > div {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 12px;
-  padding: 12px 0;
+  gap: 4px;
+  padding: 8px 0;
   border-bottom: 1px solid #e6e0d3;
+}
+
+.ce-review-list--two-column > .ce-review-list__item--wide,
+.ce-review-list--three-column > .ce-review-list__item--wide {
+  grid-column: 1 / -1;
 }
 
 .ce-review-list dt {
@@ -1606,6 +1648,7 @@ body.repository-open {
   min-width: 0;
   margin: 0;
   overflow-wrap: anywhere;
+  white-space: pre-wrap;
   font-size: 12px;
   line-height: 1.5;
 }
@@ -1615,8 +1658,19 @@ body.repository-open {
     grid-template-columns: 1fr;
   }
 
+  .ce-review-list--two-column,
+  .ce-review-list--three-column {
+    grid-template-columns: 1fr;
+  }
+
   .ce-review-group--wide {
     grid-column: auto;
+  }
+}
+
+@media (min-width: 641px) and (max-width: 900px) {
+  .ce-review-list--three-column {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 
@@ -3373,6 +3427,17 @@ input[readonly].ce-input--readonly {
 
 .ce-audience-options input {
   accent-color: var(--maroon);
+}
+
+.ce-audience-options label.is-disabled {
+  color: #8a8585;
+  cursor: not-allowed;
+  opacity: 0.65;
+}
+
+.ce-audience-options input:disabled {
+  accent-color: #9ca3af;
+  cursor: not-allowed;
 }
 
 .ce-cat-item {

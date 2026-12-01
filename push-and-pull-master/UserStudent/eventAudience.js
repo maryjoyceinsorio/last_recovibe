@@ -15,6 +15,8 @@ export const STUDENT_EVENT_QUERY_STATUSES = Object.freeze([
   "published",
   "completed",
   "rescheduled",
+  "cancelled",
+  "canceled",
 ]);
 
 export function isStudentEventStatus(status) {
@@ -23,6 +25,52 @@ export function isStudentEventStatus(status) {
     .toLowerCase()
     .replace(/[ _-]+/g, " ");
   return STUDENT_EVENT_STATUSES.includes(normalized);
+}
+
+export function isStudentEventCancelled(eventData) {
+  const event = eventData?.raw || eventData || {};
+  const statuses = [
+    event.status,
+    event.eventStatus,
+    event.event_status,
+    event.publicationStatus,
+    event.publication_status,
+    event.approvalStatus,
+    event.approval_status,
+  ].map((status) => String(status || "").trim().toLowerCase());
+  return statuses.some((status) => ["cancelled", "canceled"].includes(status)) ||
+    [event.cancelled, event.canceled, event.isCancelled, event.isCanceled]
+      .some((value) => value === true || String(value).toLowerCase() === "true");
+}
+
+export function getStudentEventCancellationReason(eventData) {
+  const event = eventData?.raw || eventData || {};
+  const cancellation = event.cancellation && typeof event.cancellation === "object"
+    ? event.cancellation
+    : {};
+  const reason = [
+    cancellation.reason,
+    cancellation.cancellationReason,
+    event.cancellationReason,
+    event.cancellation_reason,
+    event.cancelReason,
+    event.cancel_reason,
+    event.cancelledReason,
+    event.canceledReason,
+  ].map((value) => {
+    if (typeof value === "string" || typeof value === "number") {
+      return String(value).trim();
+    }
+    if (value && typeof value === "object") {
+      return String(value.reason || value.message || value.note || "").trim();
+    }
+    return "";
+  }).find((candidate) =>
+    candidate &&
+    !/automatic(?:ally)?(?:\s+no[-\s]?conflict)?\s+(?:bypass(?:ed)?|waiv(?:ed|er|al))/i.test(candidate) &&
+    !/no\s+venue\s+conflict\s+(?:was\s+)?detected/i.test(candidate),
+  );
+  return reason || "";
 }
 
 const PUBLISHED_EVENT_STATUSES = new Set([

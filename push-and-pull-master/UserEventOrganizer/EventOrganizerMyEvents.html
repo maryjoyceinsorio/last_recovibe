@@ -423,6 +423,11 @@
           </button>
         </header>
 
+        <p class="tracker-cancelled-banner" id="trackerCancelledNotice" role="status" hidden>
+          <strong class="tracker-cancelled-status" id="trackerCancelledStatus"></strong>
+          <span id="trackerCancelledNoticeText"></span>
+        </p>
+
         <div class="tracker-content-scroll">
           <!-- Horizontal Track -->
           <div class="tracker-timeline-wrap" id="trackerTimelineWrap">
@@ -483,6 +488,9 @@
             </button>
           </div>
           <div class="tracker-footer-right">
+            <button type="button" class="tracker-btn tracker-btn-outline" id="btnTrackerReschedule" hidden>
+              Reschedule
+            </button>
             <button type="button" class="tracker-btn tracker-btn-warning" id="btnTrackerResubmit" disabled>
               Resubmit
             </button>
