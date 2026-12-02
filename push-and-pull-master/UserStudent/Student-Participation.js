@@ -2358,8 +2358,6 @@ function renderMyQr(canvas, options = {}) {
 
 const qrModalOverlay = document.getElementById("qrModalOverlay");
 const qrModalCloseBtn = document.getElementById("qrModalCloseBtn");
-const qrModalCloseActionBtn = document.getElementById("qrModalCloseActionBtn");
-const qrModalBackdrop = document.getElementById("qrModalBackdrop");
 const qrModalCanvas = document.getElementById("qrModalCanvas");
 const qrModalSkeleton = document.getElementById("qrModalSkeleton");
 const qrModalCanvasBox = document.getElementById("qrModalCanvasBox");
@@ -2404,7 +2402,6 @@ function openQrModal(eventName = "", eventId = "") {
 
 function closeQrModal() {
   if (!qrModalOverlay || (qrModalOverlay.hidden && qrModalOverlay.style.display === "none")) return;
-  setQrModalZoom(false);
   qrModalOverlay.hidden = true;
   qrModalOverlay.style.display = "none";
   qrModalOverlay.setAttribute("aria-hidden", "true");
@@ -2505,23 +2502,17 @@ function showQrModalError(message) {
 }
 
 function setupModalEventListeners() {
-  if (qrModalCloseBtn) {
-    qrModalCloseBtn.addEventListener("click", (e) => {
-      e.preventDefault();
-      closeQrModal();
-    });
-  }
-  if (qrModalCloseActionBtn) {
-    qrModalCloseActionBtn.addEventListener("click", (e) => {
-      e.preventDefault();
-      closeQrModal();
-    });
-  }
-  if (qrModalBackdrop) {
-    qrModalBackdrop.addEventListener("click", (e) => {
-      e.preventDefault();
-      closeQrModal();
-    });
+  if (qrModalOverlay) {
+    qrModalOverlay.addEventListener("click", (event) => {
+      const target = event.target;
+      const clickedCloseControl =
+        target instanceof Element &&
+        target.closest("#qrModalCloseBtn, #qrModalBackdrop");
+      if (target === qrModalOverlay || clickedCloseControl) {
+        event.preventDefault();
+        closeQrModal();
+      }
+    }, true);
   }
   if (qrModalRetryBtn) {
     qrModalRetryBtn.addEventListener("click", (e) => {

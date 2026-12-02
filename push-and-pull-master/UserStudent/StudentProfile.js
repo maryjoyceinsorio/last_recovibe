@@ -2480,8 +2480,6 @@ function renderMyQr(canvas, options = {}) {
   // Full-screen Modal Elements
   const modalOverlay = document.getElementById("qrModalOverlay");
   const modalCloseBtn = document.getElementById("qrModalCloseBtn");
-  const modalCloseActionBtn = document.getElementById("qrModalCloseActionBtn");
-  const modalBackdrop = document.getElementById("qrModalBackdrop");
   const modalCanvas = document.getElementById("qrModalCanvas");
   const modalSkeleton = document.getElementById("qrModalSkeleton");
   const modalCanvasBox = document.getElementById("qrModalCanvasBox");
@@ -3044,7 +3042,6 @@ function renderMyQr(canvas, options = {}) {
 
   function closeModal() {
     if (!modalOverlay || (modalOverlay.hidden && modalOverlay.style.display === "none")) return;
-    setModalQrZoom(false);
     modalOverlay.hidden = true;
     modalOverlay.style.display = "none";
     modalOverlay.setAttribute("aria-hidden", "true");
@@ -3089,34 +3086,17 @@ function renderMyQr(canvas, options = {}) {
       openModal();
     });
   }
-  if (modalCloseBtn) {
-    modalCloseBtn.addEventListener("click", (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      closeModal();
-    });
-  }
-  if (modalCloseActionBtn) {
-    modalCloseActionBtn.addEventListener("click", (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      closeModal();
-    });
-  }
-  if (modalBackdrop) {
-    modalBackdrop.addEventListener("click", (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      closeModal();
-    });
-  }
   if (modalOverlay) {
-    modalOverlay.addEventListener("click", (e) => {
-      if (e.target === modalOverlay) {
-        e.preventDefault();
+    modalOverlay.addEventListener("click", (event) => {
+      const target = event.target;
+      const clickedCloseControl =
+        target instanceof Element &&
+        target.closest("#qrModalCloseBtn, #qrModalBackdrop");
+      if (target === modalOverlay || clickedCloseControl) {
+        event.preventDefault();
         closeModal();
       }
-    });
+    }, true);
   }
   if (modalRetryBtn) {
     modalRetryBtn.addEventListener("click", (e) => {
