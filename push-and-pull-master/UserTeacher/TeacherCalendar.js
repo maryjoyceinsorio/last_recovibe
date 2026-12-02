@@ -260,7 +260,7 @@ import { teacherEventReadFilters, teacherEventsQuery } from "./TeacherEventQuery
       return "pup";
     }
 
-    return null;
+    return "org";
   }
 
   function getCategoryFilterKeys(event) {
@@ -1139,7 +1139,15 @@ import { teacherEventReadFilters, teacherEventsQuery } from "./TeacherEventQuery
           Object.entries(val).forEach(([id, data]) => {
             if (!data) return;
             const status = String(data.status || "").trim().toLowerCase();
-            if (status !== "published" && status !== "completed") return;
+            if (
+              status !== "published" &&
+              status !== "completed" &&
+              status !== "approved" &&
+              status !== "rescheduled" &&
+              data.publicationStatus !== "published" &&
+              data.published !== true &&
+              data.isPublished !== true
+            ) return;
 
             const ev = normalizeEvent(id, data);
             if (ev.startDay <= monthEndDay && ev.endDay >= monthStartDay) {
@@ -1147,10 +1155,14 @@ import { teacherEventReadFilters, teacherEventsQuery } from "./TeacherEventQuery
             }
           });
 
-          state.publicEvents = records;
-
           fetchApprovedEvents().then((evs) => {
             state.upcomingEvents = evs;
+            const mergedById = new Map();
+            records.forEach((ev) => mergedById.set(ev.id, ev));
+            evs
+              .filter((ev) => ev.startDay <= monthEndDay && ev.endDay >= monthStartDay)
+              .forEach((ev) => mergedById.set(ev.id, ev));
+            state.publicEvents = [...mergedById.values()];
             renderUpcomingList();
             renderCalendar();
             initialCalendarEventsReady = true;
@@ -1302,7 +1314,7 @@ import { teacherEventReadFilters, teacherEventsQuery } from "./TeacherEventQuery
     todayButton?.addEventListener("click", () => {
       const now = new Date();
       state.date = new Date(now.getFullYear(), now.getMonth(), 1);
-      subscribeMonthData();
+      void subscribeMonthData();
     });
 
     filterCheckboxes.forEach((cb) => {

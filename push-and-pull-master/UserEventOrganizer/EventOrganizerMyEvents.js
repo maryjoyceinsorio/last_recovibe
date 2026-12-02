@@ -1210,7 +1210,7 @@ import { recordCalendarEventOverride } from "../calendarEventVisibility.mjs";
             <strong>${escapeHtml(entry.label)}</strong>
             <span class="approval-receipt-trail-status">${entry.notRequired ? "Not required for CSC" : "Approved"}</span>
           </div>
-          ${entry.notRequired ? "" : `<p>Approved by ${escapeHtml(entry.approver)}</p>`}
+          ${entry.notRequired ? "" : `<p>Reviewed by ${escapeHtml(entry.approver)}</p>`}
           ${timestamp}
         </li>`;
     }).join("");
@@ -1808,6 +1808,60 @@ import { recordCalendarEventOverride } from "../calendarEventVisibility.mjs";
     cancellationReasonReturnFocus = null;
   }
 
+  function showPublishEventModal({
+    title = "Publish Event?",
+    message = "Publish this event now? It will become publicly available for students to register.",
+    confirmText = "Publish",
+    cancelText = "Cancel",
+  } = {}) {
+    const overlay = document.getElementById("publishEventConfirmOverlay");
+    const titleElement = document.getElementById("publishEventConfirmTitle");
+    const messageElement = document.getElementById("publishEventConfirmDescription");
+    const publishButton = document.getElementById("publishEventConfirmPublish");
+    const cancelButton = document.getElementById("publishEventConfirmCancel");
+    const closeButton = document.getElementById("publishEventConfirmClose");
+    if (!overlay || !titleElement || !messageElement || !publishButton || !cancelButton || !closeButton) {
+      return Promise.resolve(false);
+    }
+
+    return new Promise((resolve) => {
+      titleElement.textContent = title;
+      messageElement.textContent = message;
+      publishButton.textContent = confirmText;
+      cancelButton.textContent = cancelText;
+      cancelButton.hidden = !cancelText;
+      closeButton.hidden = !cancelText;
+      overlay.hidden = false;
+      document.body.classList.add("my-events-dialog-open");
+
+      const finish = (confirmed) => {
+        overlay.hidden = true;
+        document.body.classList.remove("my-events-dialog-open");
+        publishButton.removeEventListener("click", handlePublish);
+        cancelButton.removeEventListener("click", handleCancel);
+        closeButton.removeEventListener("click", handleCancel);
+        overlay.removeEventListener("click", handleBackdrop);
+        document.removeEventListener("keydown", handleKeydown);
+        resolve(confirmed);
+      };
+      const handlePublish = () => finish(true);
+      const handleCancel = () => finish(false);
+      const handleBackdrop = (event) => {
+        if (event.target === overlay && cancelText) finish(false);
+      };
+      const handleKeydown = (event) => {
+        if (event.key === "Escape" && cancelText) finish(false);
+      };
+
+      publishButton.addEventListener("click", handlePublish);
+      cancelButton.addEventListener("click", handleCancel);
+      closeButton.addEventListener("click", handleCancel);
+      overlay.addEventListener("click", handleBackdrop);
+      document.addEventListener("keydown", handleKeydown);
+      publishButton.focus();
+    });
+  }
+
   async function submitTrackerCancellationReason() {
     const cancellationReason = String(trackerCancelReasonInput?.value || "").trim();
     if (!cancellationReason) {
@@ -2199,7 +2253,7 @@ import { recordCalendarEventOverride } from "../calendarEventVisibility.mjs";
           ? formatDateTime(member.updatedAt)
           : status === "wait" ? "Not started" : "";
         let detail = status === "ok" && member.approvedByName
-          ? `Approved by ${member.approvedByName}.`
+          ? `Reviewed by ${member.approvedByName}.`
           : member.note || statusDetails.label;
         if (status === "rev" && !detail.toLowerCase().includes("change")) {
           detail = `Changes requested: ${detail}`;
@@ -2390,24 +2444,44 @@ import { recordCalendarEventOverride } from "../calendarEventVisibility.mjs";
   async function handlePublishEvent(eventId) {
     const event = findOrganizerEvent(eventId);
     if (!event) {
-      window.alert("This event is no longer available. Refresh your submissions and try again.");
+      await showPublishEventModal({
+        title: "Unable to Publish",
+        message: "This event is no longer available. Refresh your submissions and try again.",
+        confirmText: "OK",
+        cancelText: "",
+      });
       return;
     }
     const effStatus = normalizeStatus(getEffectiveStatus(event));
     if (getEventStatusValues(event).includes("cancelled")) {
-      window.alert("Cancelled events must be rescheduled and submitted for approval again.");
+      await showPublishEventModal({
+        title: "Cannot Publish",
+        message: "Cancelled events must be rescheduled and submitted for approval again.",
+        confirmText: "OK",
+        cancelText: "",
+      });
       return;
     }
     if (effStatus === "published" || normalizeStatus(event?.status) === "published") {
-      window.alert("This event has already been published.");
+      await showPublishEventModal({
+        title: "Already Published",
+        message: "This event has already been published.",
+        confirmText: "OK",
+        cancelText: "",
+      });
       return;
     }
     if (!isFullyApproved(event)) {
-      window.alert("Publish unlocks after every approver signs off.");
+      await showPublishEventModal({
+        title: "Approval Incomplete",
+        message: "Publish unlocks after every approver signs off.",
+        confirmText: "OK",
+        cancelText: "",
+      });
       return;
     }
 
-    const confirmed = window.confirm("Publish this event now? It will become publicly available for students to register.");
+    const confirmed = await showPublishEventModal();
     if (!confirmed) return;
 
     try {
@@ -2506,14 +2580,24 @@ import { recordCalendarEventOverride } from "../calendarEventVisibility.mjs";
       if (activeTrackingEventId === activeEventId) {
         renderTrackerContent(event, getHistoryBasedApproval(event));
       }
-      window.alert("Event published successfully!");
+      await showPublishEventModal({
+        title: "Event Published!",
+        message: "The event is now publicly available for students to register.",
+        confirmText: "OK",
+        cancelText: "",
+      });
     } catch (err) {
       console.error("Publish error:", err);
       const message =
         err?.code === "permission-denied"
           ? "You don't have permission to publish this event. Refresh the page and sign in again."
           : err.message || "Could not publish event. Please ensure all approvers have signed off.";
-      window.alert(message);
+      await showPublishEventModal({
+        title: "Could Not Publish",
+        message,
+        confirmText: "OK",
+        cancelText: "",
+      });
     }
   }
 

@@ -691,9 +691,7 @@
     }
     setRead(item, true);
     renderNotifications();
-    if (item.eventId) {
-      window.location.href = `TeacherMyEvent.html?event=${encodeURIComponent(item.eventId)}`;
-    }
+    window.location.assign("TeacherAllEvent.html");
   });
   notificationList.addEventListener("keydown", (event) => {
     if (
@@ -710,9 +708,7 @@
     if (item) {
       setRead(item, true);
       renderNotifications();
-      if (item.eventId) {
-        window.location.href = `TeacherMyEvent.html?event=${encodeURIComponent(item.eventId)}`;
-      }
+      window.location.assign("TeacherAllEvent.html");
     }
   });
   deletedList.addEventListener("click", (event) => {
@@ -783,10 +779,7 @@
   document
     .getElementById("notificationViewEvent")
     .addEventListener("click", (event) => {
-      const eventId = event.currentTarget.dataset.eventId;
-      if (eventId) {
-        window.location.href = `TeacherMyEvent.html?event=${encodeURIComponent(eventId)}`;
-      }
+      window.location.assign("TeacherAllEvent.html");
     });
   document
     .getElementById("confirmDeleteNotification")

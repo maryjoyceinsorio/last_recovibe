@@ -1415,6 +1415,34 @@ body.my-events-dialog-open {
   color: #fff;
 }
 
+.publish-event-confirm-dialog {
+  position: relative;
+  width: min(100%, 460px);
+  border: 1px solid #d8cdb7;
+  background: #fffdf8;
+  border-radius: 16px;
+  box-shadow: 0 22px 60px rgb(91 19 24 / 22%);
+}
+
+.publish-event-confirm-dialog h2 {
+  color: #5b1318;
+}
+
+.publish-event-confirm-close {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  width: 34px;
+  height: 34px;
+  border: 0;
+  border-radius: 50%;
+  background: #f3eddf;
+  color: #6e161c;
+  cursor: pointer;
+  font-size: 24px;
+  line-height: 1;
+}
+
 .my-events-dialog-actions button:disabled {
   cursor: wait;
   opacity: 0.6;

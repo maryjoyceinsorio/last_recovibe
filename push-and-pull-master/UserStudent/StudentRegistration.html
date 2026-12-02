@@ -505,6 +505,33 @@
       </div>
     </div>
 
+    <div class="account-modal" id="account-modal" hidden>
+      <div class="account-modal-backdrop" data-modal-dismiss></div>
+      <section
+        class="account-modal-card"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="account-modal-title"
+        aria-describedby="account-modal-message"
+      >
+        <button
+          class="account-modal-close"
+          type="button"
+          data-modal-dismiss
+          aria-label="Close"
+        >&times;</button>
+        <div class="account-modal-badge" id="account-modal-badge" aria-hidden="true">✓</div>
+        <h2 id="account-modal-title">Account Created Successfully!</h2>
+        <p id="account-modal-message">
+          Your student portal account is ready. Sign in to continue.
+        </p>
+        <div class="account-modal-actions">
+          <button class="account-modal-secondary" id="account-modal-cancel" type="button" hidden>Cancel</button>
+          <button class="account-modal-primary" id="account-modal-primary" type="button">Continue</button>
+        </div>
+      </section>
+    </div>
+
     <script src="events-data.js"></script>
     <script type="module" src="StudentRegistration.js"></script>
     <script>

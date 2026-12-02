@@ -335,5 +335,33 @@
      }, { once: true });
    })();
    </script>
+    <div class="review-confirm-overlay" id="reviewDecisionConfirmOverlay" hidden>
+      <section
+        class="review-confirm-dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="reviewDecisionConfirmTitle"
+        aria-describedby="reviewDecisionConfirmMessage"
+      >
+        <button
+          type="button"
+          class="review-confirm-close"
+          id="reviewDecisionConfirmClose"
+          aria-label="Close"
+        >&times;</button>
+        <h2 id="reviewDecisionConfirmTitle">Approve Proposal?</h2>
+        <p id="reviewDecisionConfirmMessage">
+          Approve this proposal and advance to the next step?
+        </p>
+        <div class="review-confirm-actions">
+          <button type="button" class="review-confirm-secondary" id="reviewDecisionConfirmCancel">
+            Cancel
+          </button>
+          <button type="button" class="review-confirm-primary" id="reviewDecisionConfirmPrimary">
+            Approve
+          </button>
+        </div>
+      </section>
+    </div>
   </body>
 </html>

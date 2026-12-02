@@ -412,6 +412,108 @@ button {
   margin-bottom: 18px;
 }
 
+.account-modal[hidden] {
+  display: none;
+}
+
+.account-modal {
+  position: fixed;
+  z-index: 1000;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+}
+
+.account-modal-backdrop {
+  position: absolute;
+  inset: 0;
+  background: rgba(27, 31, 42, 0.58);
+  backdrop-filter: blur(3px);
+}
+
+.account-modal-card {
+  position: relative;
+  z-index: 1;
+  width: min(420px, 100%);
+  padding: 34px 32px 28px;
+  border: 1px solid rgba(224, 169, 59, 0.55);
+  border-radius: 18px;
+  background: #fffdf8;
+  box-shadow: 0 22px 60px rgba(27, 31, 42, 0.28);
+  text-align: center;
+  color: var(--ink);
+}
+
+.account-modal-close {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  width: 34px;
+  height: 34px;
+  border: 0;
+  border-radius: 50%;
+  background: #f3eddf;
+  color: #6e161c;
+  cursor: pointer;
+  font-size: 24px;
+  line-height: 1;
+}
+
+.account-modal-badge {
+  width: 58px;
+  height: 58px;
+  margin: 0 auto 18px;
+  border-radius: 50%;
+  background: #e0a93b;
+  color: #5b1318;
+  display: grid;
+  place-items: center;
+  border: 3px solid #f1d590;
+  font-size: 28px;
+  font-weight: 700;
+}
+
+.account-modal-card h2 {
+  color: #5b1318;
+  font-size: 24px;
+  line-height: 1.25;
+}
+
+.account-modal-card p {
+  margin: 12px 0 24px;
+  color: #6b7280;
+  line-height: 1.55;
+  font-size: 14px;
+}
+
+.account-modal-actions {
+  display: flex;
+  justify-content: center;
+  gap: 10px;
+}
+
+.account-modal-primary,
+.account-modal-secondary {
+  min-height: 44px;
+  border-radius: 10px;
+  padding: 0 20px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.account-modal-primary {
+  border: 1px solid #d39a2e;
+  background: #e0a93b;
+  color: #5b1318;
+}
+
+.account-modal-secondary {
+  border: 1px solid #d9d1bf;
+  background: #fffdf8;
+  color: #5b1318;
+}
+
 .foot-note {
   text-align: center;
   font-size: 13px;

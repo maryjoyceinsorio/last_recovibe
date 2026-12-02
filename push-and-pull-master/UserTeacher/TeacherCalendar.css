@@ -9,10 +9,11 @@
 }
 
 #organizerCalendarMain .cal-nav {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
+  display: flex;
+  justify-content: space-between;
   align-items: center;
-  gap: 12px;
+  gap: 16px;
+  flex-wrap: wrap;
 }
 
 #organizerCalendarMain .cal-left-controls,
@@ -24,7 +25,9 @@
 }
 
 #organizerCalendarMain .cal-center-controls {
-  justify-content: center;
+  justify-content: flex-end;
+  flex: 0 1 auto;
+  margin-left: auto;
 }
 
 #organizerCalendarMain .cal-right-controls {
@@ -1829,5 +1832,246 @@
   font-weight: 500;
   margin: 0 0 14px;
   color: #554b46;
+}
+
+@media (max-width: 768px) {
+  #organizerCalendarMain {
+    width: 100%;
+    max-width: 100%;
+    padding: 12px 10px 24px;
+    box-sizing: border-box;
+  }
+
+  #organizerCalendarMain .calendar-layout {
+    grid-template-columns: minmax(0, 1fr);
+    align-items: start;
+    gap: 14px;
+    width: 100%;
+    max-width: 100%;
+    height: auto;
+    box-sizing: border-box;
+  }
+
+  #organizerCalendarMain .calendar-page,
+  #organizerCalendarMain .calendar-side,
+  #organizerCalendarMain .calendar-side-panel {
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    box-sizing: border-box;
+  }
+
+  #organizerCalendarMain .calendar-page {
+    height: auto;
+    min-height: 0;
+    padding: 14px 12px;
+    grid-template-rows: auto auto auto;
+  }
+
+  #organizerCalendarMain .calendar-side {
+    position: static;
+    height: auto;
+    max-height: none;
+    min-height: 0;
+    overflow: visible;
+    padding: 0;
+    gap: 14px;
+  }
+
+  #organizerCalendarMain .upcoming-list {
+    max-height: none;
+    overflow: visible;
+  }
+
+  #organizerCalendarMain .cal-grid--dow,
+  #organizerCalendarMain .cal-grid--full {
+    width: 100%;
+    max-width: 100%;
+    grid-template-columns: repeat(7, minmax(0, 1fr));
+    box-sizing: border-box;
+  }
+
+  #organizerCalendarMain .cal-grid--dow > span,
+  #organizerCalendarMain .cal-day-full {
+    min-width: 0;
+    box-sizing: border-box;
+  }
+
+  #organizerCalendarMain .cal-grid--full {
+    grid-auto-rows: minmax(112px, auto);
+    min-height: 0;
+  }
+
+  #organizerCalendarMain .cal-day-full {
+    min-height: 112px;
+    gap: 3px;
+    padding: 4px 3px;
+  }
+
+  #organizerCalendarMain .day-num {
+    font-size: 11px;
+    line-height: 1.15;
+  }
+
+  #organizerCalendarMain .cal-day-events {
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    gap: 2px;
+    margin-top: 1px;
+  }
+
+  #organizerCalendarMain .cal-day-bar {
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    height: 18px;
+    min-height: 18px;
+    padding: 0 3px;
+    font-size: clamp(8px, 2.4vw, 10px);
+    line-height: 1.1;
+    touch-action: manipulation;
+  }
+
+  #organizerCalendarMain .cal-day-bar .bar-title {
+    display: block;
+    width: 100%;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  #organizerCalendarMain .cal-more-chip {
+    max-width: 100%;
+    padding: 1px 2px;
+    overflow: hidden;
+    font-size: 9px;
+    line-height: 1.2;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  #organizerCalendarMain .legend-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px 12px;
+  }
+
+  #organizerCalendarMain .legend-item {
+    min-width: 0;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+}
+
+@media (max-width: 520px) {
+  #organizerCalendarMain {
+    padding: 10px 8px 20px;
+  }
+
+  #organizerCalendarMain .calendar-page {
+    padding: 10px 8px;
+  }
+
+  #organizerCalendarMain .cal-nav {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+    width: 100%;
+    min-width: 0;
+    margin-bottom: 12px;
+  }
+
+  #organizerCalendarMain .cal-left-controls {
+    grid-column: 1;
+    width: 100%;
+    min-width: 0;
+    gap: 6px;
+  }
+
+  #organizerCalendarMain .cal-select {
+    width: 0;
+    min-width: 0;
+    flex: 1 1 auto;
+  }
+
+  #organizerCalendarMain .cal-year-select {
+    width: 82px;
+    min-width: 82px;
+    flex: 0 0 82px;
+  }
+
+  #organizerCalendarMain .cal-center-controls {
+    display: grid;
+    grid-template-columns: auto 36px minmax(0, 1fr) 36px;
+    grid-column: 1;
+    width: 100%;
+    min-width: 0;
+    gap: 4px;
+    justify-content: stretch;
+    margin: 0;
+  }
+
+  #organizerCalendarMain .cal-toggle {
+    min-width: 0;
+    padding: 0 8px;
+    font-size: 12px;
+    white-space: nowrap;
+  }
+
+  #organizerCalendarMain .cal-arrow {
+    width: 36px;
+    min-width: 36px;
+    padding: 0;
+  }
+
+  #organizerCalendarMain .cal-current-heading {
+    min-width: 0;
+    margin: 0;
+    overflow: hidden;
+    font-size: clamp(14px, 4vw, 17px);
+    text-align: center;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  #organizerCalendarMain .cal-grid--dow {
+    padding-bottom: 5px;
+    font-size: 10px;
+  }
+
+  #organizerCalendarMain .cal-grid--dow > span {
+    padding: 4px 0;
+  }
+
+  #organizerCalendarMain .cal-grid--full {
+    grid-auto-rows: minmax(112px, auto);
+  }
+
+  #organizerCalendarMain .cal-day-full {
+    min-height: 112px;
+    padding: 4px 2px;
+  }
+
+  #organizerCalendarMain .cal-day-full.is-today .day-num {
+    width: 19px;
+    height: 19px;
+    font-size: 10px;
+  }
+
+  #organizerCalendarMain .cal-day-bar {
+    height: 18px;
+    min-height: 18px;
+    padding: 0 2px;
+    font-size: 9px;
+  }
+
+  #organizerCalendarMain .legend-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  #organizerCalendarMain .filter-option {
+    min-height: 40px;
+  }
 }
 

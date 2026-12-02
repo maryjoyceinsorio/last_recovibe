@@ -546,8 +546,7 @@ body[data-dashboard-ui-patch="adviser-osas"] .admin-table th {
   font: inherit;
   font-weight: 600;
   text-align: left;
-  text-decoration: underline;
-  text-underline-offset: 2px;
+  text-decoration: none;
   cursor: pointer;
 }
 .dashboard-event-details-button:focus-visible {

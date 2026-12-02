@@ -672,6 +672,17 @@ import { eventBelongsToCurrentAccount } from "./eventOrganizerOwnership.js";
 
   function matches(event) {
     try {
+      const normalizedStatus = String(
+        event.status ||
+        event.approvalStatus ||
+        event.publicationStatus ||
+        "",
+      ).trim().toLowerCase();
+      if (
+        normalizedStatus === "draft" ||
+        event.draft === true ||
+        event.isDraft === true
+      ) return false;
       const query = String(search?.value || "").trim().toLowerCase();
       const eventStart = eventDateObject(event) || eventDateObject(event, true);
       const eventEnd = eventDateObject(event, true) || eventStart;
@@ -730,10 +741,21 @@ import { eventBelongsToCurrentAccount } from "./eventOrganizerOwnership.js";
     const organizerIdentity = state.scope === "mine" && authUserResolved
       ? currentOrganizerIdentity
       : null;
+    const nonDraftEvents = totalLoaded.filter((event) => {
+      const normalizedStatus = String(
+        event.status ||
+        event.approvalStatus ||
+        event.publicationStatus ||
+        "",
+      ).trim().toLowerCase();
+      return normalizedStatus !== "draft" &&
+        event.draft !== true &&
+        event.isDraft !== true;
+    });
     const afterScope = state.scope === "all"
-      ? totalLoaded.slice()
+      ? nonDraftEvents.slice()
       : authUserResolved
-        ? totalLoaded.filter((event) =>
+        ? nonDraftEvents.filter((event) =>
           eventBelongsToOrganizerAccount(event, organizerIdentity),
         )
         : [];
@@ -1816,9 +1838,6 @@ import { eventBelongsToCurrentAccount } from "./eventOrganizerOwnership.js";
             event,
           ]),
         );
-        realtimeDraftsById.forEach((draft, id) => {
-          if (!eventsById.has(String(id))) eventsById.set(String(id), draft);
-        });
         allLoadedEvents = [...eventsById.values()];
         events = allLoadedEvents;
         isLoading = eventSourcesSettled.size < eventQueries.length ||

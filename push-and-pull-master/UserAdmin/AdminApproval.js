@@ -24,6 +24,58 @@ import { eventBoundaryMillis } from "../UserEventOrganizer/eventOrganizerDashboa
 
 (() => {
   "use strict";
+  function showReviewDecisionConfirm({
+    title,
+    message,
+    confirmText,
+    cancelText = "Cancel",
+  }) {
+    const overlay = document.getElementById("reviewDecisionConfirmOverlay");
+    const titleElement = document.getElementById("reviewDecisionConfirmTitle");
+    const messageElement = document.getElementById("reviewDecisionConfirmMessage");
+    const primaryButton = document.getElementById("reviewDecisionConfirmPrimary");
+    const cancelButton = document.getElementById("reviewDecisionConfirmCancel");
+    const closeButton = document.getElementById("reviewDecisionConfirmClose");
+    if (!overlay || !titleElement || !messageElement || !primaryButton || !cancelButton || !closeButton) {
+      return Promise.resolve(false);
+    }
+
+    return new Promise((resolve) => {
+      titleElement.textContent = title;
+      messageElement.textContent = message;
+      primaryButton.textContent = confirmText;
+      cancelButton.textContent = cancelText;
+      cancelButton.hidden = !cancelText;
+      closeButton.hidden = !cancelText;
+      overlay.hidden = false;
+
+      const finish = (confirmed) => {
+        overlay.hidden = true;
+        primaryButton.removeEventListener("click", handlePrimary);
+        cancelButton.removeEventListener("click", handleCancel);
+        closeButton.removeEventListener("click", handleCancel);
+        overlay.removeEventListener("click", handleBackdrop);
+        document.removeEventListener("keydown", handleKeydown);
+        resolve(confirmed);
+      };
+      const handlePrimary = () => finish(true);
+      const handleCancel = () => finish(false);
+      const handleBackdrop = (event) => {
+        if (event.target === overlay && cancelText) finish(false);
+      };
+      const handleKeydown = (event) => {
+        if (event.key === "Escape" && cancelText) finish(false);
+      };
+
+      primaryButton.addEventListener("click", handlePrimary);
+      cancelButton.addEventListener("click", handleCancel);
+      closeButton.addEventListener("click", handleCancel);
+      overlay.addEventListener("click", handleBackdrop);
+      document.addEventListener("keydown", handleKeydown);
+      primaryButton.focus();
+    });
+  }
+
   const approvalNoteForDisplay = (note) =>
     note === "Automatically bypassed because no venue conflict was found."
       ? "Automatically waived because no venue conflict was detected."
@@ -1190,7 +1242,31 @@ import { eventBoundaryMillis } from "../UserEventOrganizer/eventOrganizerDashboa
     const decision = normalizeHistoryDecision(latestEntry.decision || latestEntry.action);
     const status = String(event.approvalStatus || event.status || "")
       .trim().toLowerCase().replace(/[\s_-]+/g, " ");
-    if (decision === "rejected" || status === "rejected") return "Rejected";
+    if (decision === "rejected" || ["rejected", "disapproved"].includes(status)) {
+      const allHistory = getReviewHistoryEntries(event);
+      const latestRejected = [...allHistory].reverse().find((entry) =>
+        ["rejected", "disapproved"].includes(
+          normalizeHistoryDecision(entry.decision || entry.action),
+        ) ||
+        ["rejected", "disapproved"].includes(
+          String(entry.status || "").trim().toLowerCase(),
+        ),
+      );
+      const rejectedStage = latestRejected
+        ? getHistoryStageKey(latestRejected)
+        : null;
+      const isCurrentReviewerRejection = Boolean(
+        latestRejected &&
+        getCurrentAdminReviewHistoryEntries(event).some((entry) =>
+          entry === latestRejected ||
+          entry === entries[entries.length - 1]
+        ),
+      );
+      if (rejectedStage === "osas") return "Disapproved by HSAS";
+      if (isCurrentReviewerRejection) return "Disapproved by You";
+      if (rejectedStage) return `Disapproved by ${getStageLabel(rejectedStage, event)}`;
+      return "Disapproved";
+    }
     if (decision === "revision" || status.includes("revision")) return "Needs revision";
     const workflow = getNormalizedProposalWorkflow(event);
     if (status === "approved" || workflow.isFullyApproved) return "Approved";
@@ -2539,11 +2615,13 @@ import { eventBoundaryMillis } from "../UserEventOrganizer/eventOrganizerDashboa
         try {
             const eventId = String(event.id || event.eventId);
             const eventName = event.eventName || event.title || event.name || "Untitled Event";
-            const currentStage = event.currentApprovalStage
-              ? getStageLabel(event.currentApprovalStage, event)
-              : event.pipelineBadge === "Approved"
-                ? "Approval complete"
-                : "Approval status unavailable";
+            const currentStage = event.pipelineBadge === "Approved"
+              ? "Approval Complete"
+              : /^Disapproved by /i.test(String(event.pipelineBadge || ""))
+                ? event.pipelineBadge
+                : event.currentApprovalStage
+                  ? getStageLabel(event.currentApprovalStage, event)
+                  : "Approval status unavailable";
             const adviserSkipMarker = hasSkippedAdviserStage(event)
               ? "<small>Adviser step skipped by organizer</small>"
               : "";
@@ -2925,6 +3003,8 @@ import { eventBoundaryMillis } from "../UserEventOrganizer/eventOrganizerDashboa
       ? getNormalizedProposalWorkflow(event)
       : getEventStage(event);
     const configuredStages = getConfiguredFirestoreStages(event);
+    const rejectionEntries = normalizeProposalHistory(event)
+      .filter((entry) => normalizeHistoryDecision(entry.decision) === "rejected");
     const members = {};
     workflow.stages.forEach((stageState) => {
       const stage = configuredStages.find((candidate) => candidate.key === stageState.key);
@@ -2947,21 +3027,32 @@ import { eventBoundaryMillis } from "../UserEventOrganizer/eventOrganizerDashboa
         getAccountStage()?.key === (stageRoleKey || stage.key);
       const hasApprover = Boolean(assignment.uid || assignment.email || profileOwnsStage);
       const historyEntry = stageState.approvedEntry;
+      const rejectionEntry = rejectionEntries.find((entry) =>
+        getHistoryStageKey(entry) === stageState.key ||
+        entry.stage === stageState.key ||
+        entry.stageKey === stageState.key,
+      );
       members[stage.key] = {
         key: stage.key,
         label: stage.label,
         step: stageState.step,
         stage: stage.step,
-        status: stageState.state === "approved"
+        status: rejectionEntry
+          ? "rej"
+          : stageState.state === "approved"
           ? "ok"
           : stageState.state === "current" && hasApprover
             ? "review"
             : "wait",
-        note: stageState.state === "current" && !hasApprover
+        note: rejectionEntry
+          ? approvalNoteForDisplay(rejectionEntry.note || rejectionEntry.message || "")
+          : stageState.state === "current" && !hasApprover
           ? "No approver assigned"
           : approvalNoteForDisplay(historyEntry?.note || ""),
-        updatedAt: historyEntry?.timestamp || historyEntry?.at || historyEntry?.createdAt || null,
-        approvedByName: historyEntry?.decidedByName || historyEntry?.by || "",
+        updatedAt: rejectionEntry?.timestamp || rejectionEntry?.at || rejectionEntry?.createdAt ||
+          historyEntry?.timestamp || historyEntry?.at || historyEntry?.createdAt || null,
+        approvedByName: rejectionEntry?.decidedByName || rejectionEntry?.by ||
+          historyEntry?.decidedByName || historyEntry?.by || "",
       };
     });
 
@@ -3278,12 +3369,24 @@ import { eventBoundaryMillis } from "../UserEventOrganizer/eventOrganizerDashboa
     `;
 
     // 2. Intermediate Steps
+    const anyDisapproval = sortedMembers.some((m) => m.status === "rej") ||
+      ["rejected", "disapproved"].includes(
+        String(activeApproval.status || activeEvent.status || activeEvent.approvalStatus || "")
+          .trim()
+          .toLowerCase(),
+      );
     sortedMembers.forEach((m, idx) => {
       const isLast = idx === sortedMembers.length - 1;
       const isOwnStep = m.key === (activeFirestoreReview ? activeStageKey : currentAdminKey);
       const isCompleted = isCompletedTrackerStep(m.status);
       const stepDate = formatTrackerDate(m.updatedAt);
       const trackerTitle = getApprovalTrackerStageTitle(m);
+      const disapprovalLabel = m.status === "rej"
+        ? getReviewHistoryBadge(
+            activeEvent,
+            getReviewHistoryEntries(activeEvent),
+          )
+        : "";
       let dotClass = "dot-wait";
       let dotIcon = "–";
       let statusText = "Waiting";
@@ -3294,10 +3397,14 @@ import { eventBoundaryMillis } from "../UserEventOrganizer/eventOrganizerDashboa
         dotIcon = "✓";
         statusText = stepDate ? `Approved ${stepDate}` : "Approved";
         connectorGreen = true;
-      } else if (m.status === "review") {
+      } else if (m.status === "review" && !anyDisapproval) {
         dotClass = "dot-review";
         dotIcon = "⏱";
         statusText = "In review";
+      } else if (m.status === "review" && anyDisapproval) {
+        dotClass = "dot-rej";
+        dotIcon = "✕";
+        statusText = disapprovalLabel || "Disapproved";
       } else if (m.status === "rev") {
         dotClass = "dot-rev";
         dotIcon = "✎";
@@ -3305,12 +3412,14 @@ import { eventBoundaryMillis } from "../UserEventOrganizer/eventOrganizerDashboa
       } else if (m.status === "rej") {
         dotClass = "dot-rej";
         dotIcon = "✕";
-        statusText = "Rejected";
+        statusText = disapprovalLabel;
       }
-      const stepDescription = m.status === "review"
+      const stepDescription = m.status === "review" && !anyDisapproval
         ? "Currently Reviewing the Proposal"
         : isCompleted
           ? "Reviewed the Proposal"
+          : m.status === "rej"
+          ? disapprovalLabel
           : "";
 
       trackItemsHtml += `
@@ -3326,12 +3435,18 @@ import { eventBoundaryMillis } from "../UserEventOrganizer/eventOrganizerDashboa
 
     // 3. Finish Step
     const isAllApproved = sortedMembers.length > 0 && sortedMembers.every((m) => m.status === "ok");
+    const isDisapproved = sortedMembers.some((m) => m.status === "rej") ||
+      ["rejected", "disapproved"].includes(
+        String(activeApproval.status || activeEvent.status || activeEvent.approvalStatus || "")
+          .trim()
+          .toLowerCase(),
+      );
     trackItemsHtml += `
       <div class="admin-tracker-step">
-        <div class="admin-step-dot ${isAllApproved ? "dot-ok" : "dot-wait"}">${isAllApproved ? "✓" : "★"}</div>
+        <div class="admin-step-dot ${isAllApproved ? "dot-ok" : isDisapproved ? "dot-rej" : "dot-wait"}">${isAllApproved ? "✓" : isDisapproved ? "✕" : "★"}</div>
         <span class="admin-step-num">End</span>
         <span class="admin-step-label">Finish<span class="admin-step-description">Event Organizer Publishes the Event</span></span>
-        <span class="admin-step-status">${isAllApproved ? "Approved" : "Waiting"}</span>
+        <span class="admin-step-status">${isAllApproved ? "Approved" : isDisapproved ? "Disapproved" : "Waiting"}</span>
       </div>
     `;
 
@@ -3343,14 +3458,33 @@ import { eventBoundaryMillis } from "../UserEventOrganizer/eventOrganizerDashboa
     } else {
       notesListHtml = actedMembers
         .map((m) => {
-          const statusText = m.status === "ok" ? "Approved" : m.status === "review" ? "Reviewing now" : m.status === "rev" ? "Changes requested" : m.status === "rej" ? "Rejected" : "Waiting";
-          const statusClass = m.status === "ok" ? "approved" : m.status === "review" ? "reviewing" : m.status === "rev" ? "revision" : m.status === "rej" ? "rejected" : "waiting";
-          const statusIcon = m.status === "ok" ? "✓" : m.status === "review" ? "◷" : m.status === "rev" ? "!" : m.status === "rej" ? "×" : "–";
+          const disapprovalLabel = (m.status === "rej" || (m.status === "review" && anyDisapproval))
+            ? getReviewHistoryBadge(activeEvent, getReviewHistoryEntries(activeEvent))
+            : "";
+          const statusText = m.status === "ok"
+            ? "Approved"
+            : m.status === "review"
+              ? (anyDisapproval ? disapprovalLabel : "Reviewing now")
+              : m.status === "rev"
+                ? "Changes requested"
+                : m.status === "rej"
+                  ? disapprovalLabel
+                  : "Waiting";
+          const statusClass = m.status === "ok"
+            ? "approved"
+            : m.status === "review"
+              ? (anyDisapproval ? "rejected" : "reviewing")
+              : m.status === "rev"
+                ? "revision"
+                : m.status === "rej"
+                  ? "rejected"
+                  : "waiting";
+          const statusIcon = m.status === "ok" ? "✓" : m.status === "review" ? (anyDisapproval ? "×" : "◷") : m.status === "rev" ? "!" : m.status === "rej" ? "×" : "–";
           const updatedAt = m.updatedAt
             ? new Date(Number(m.updatedAt)).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })
             : "";
           const noteText = m.status === "ok" && m.approvedByName
-            ? `Approved by ${m.approvedByName}.`
+            ? `Reviewed by ${m.approvedByName}.`
             : m.note || statusText;
           return `
             <article class="admin-note-row is-${statusClass}">
@@ -3367,10 +3501,12 @@ import { eventBoundaryMillis } from "../UserEventOrganizer/eventOrganizerDashboa
     }
 
     // Next approver line
-    const nextWaiting = sortedMembers.find((m) => m.status === "wait" || m.status === "review");
+    const nextWaiting = isDisapproved
+      ? null
+      : sortedMembers.find((m) => m.status === "wait" || m.status === "review");
     const nextLineHtml = nextWaiting
       ? `<div class="next-approver-line">Next: ${esc(nextWaiting.label)} (Step ${nextWaiting.step} of ${totalSteps})</div>`
-      : `<div class="next-approver-line">Next: None (Final approval reached)</div>`;
+      : `<div class="next-approver-line">Next: ${isDisapproved ? "None (Proposal disapproved)" : "None (Final approval reached)"}</div>`;
 
     // Documents List
     const files = activeApproval.files || {};
@@ -3418,7 +3554,7 @@ import { eventBoundaryMillis } from "../UserEventOrganizer/eventOrganizerDashboa
               : "Approve this step to complete the approval process."}</p>`
             : ""}
           <div class="decision-field-group">
-            <label for="decisionNote">${activeFirestoreReview ? "Note to organizer, required when rejecting" : "Note to organizer, needed for Request changes or Reject"}</label>
+            <label for="decisionNote">${activeFirestoreReview ? "Note to organizer, required when disapproving" : "Note to organizer, needed for Request changes or Disapprove"}</label>
             <textarea id="decisionNote" class="decision-textarea" placeholder="Provide feedback or specify required revisions..."></textarea>
           </div>
 
@@ -3439,7 +3575,7 @@ import { eventBoundaryMillis } from "../UserEventOrganizer/eventOrganizerDashboa
             ${activeFirestoreReview ? "" : `
               <button type="button" class="btn-decision-revise" id="btnRevise">Request changes</button>
             `}
-            <button type="button" class="btn-decision-reject" id="btnReject">Reject</button>
+            <button type="button" class="btn-decision-reject" id="btnReject">Disapprove</button>
           </div>
         </section>
       `;
@@ -3575,13 +3711,26 @@ import { eventBoundaryMillis } from "../UserEventOrganizer/eventOrganizerDashboa
           return;
         }
 
-        const confirmMsg =
+        const confirmation =
           decision === "approve"
-            ? "Are you sure you want to approve this event proposal? This will advance it to the next step."
+            ? {
+                title: "Approve Proposal?",
+                message: "Approve this proposal and advance to the next step?",
+                confirmText: "Approve",
+              }
             : decision === "revise"
-            ? "Request changes from the organizer for this proposal?"
-            : "Are you sure you want to disapprove this event proposal?";
-        if (!window.confirm(confirmMsg)) return;
+            ? {
+                title: "Request Changes?",
+                message: "Request changes from the organizer for this proposal?",
+                confirmText: "Request changes",
+              }
+            : {
+                title: "Disapprove Proposal?",
+                message: "Disapprove this proposal and return it for revision?",
+                confirmText: "Disapprove",
+              };
+        const confirmed = await showReviewDecisionConfirm(confirmation);
+        if (!confirmed) return;
 
         // Disable buttons
         [btnApprove, btnRevise, btnReject].forEach((b) => {
@@ -3672,7 +3821,12 @@ import { eventBoundaryMillis } from "../UserEventOrganizer/eventOrganizerDashboa
           });
           const errorCode = err?.code ? ` (${err.code})` : "";
           const errorMessage = err?.details?.message || err?.message || String(err);
-          alert(`Could not process decision${errorCode}: ${errorMessage}`);
+          await showReviewDecisionConfirm({
+            title: "Could Not Process Decision",
+            message: `Could not process decision${errorCode}: ${errorMessage}`,
+            confirmText: "OK",
+            cancelText: "",
+          });
           [btnApprove, btnRevise, btnReject].forEach((b) => {
             if (b) b.disabled = false;
           });

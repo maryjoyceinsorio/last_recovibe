@@ -398,6 +398,7 @@ loadCachedOrganizations();
     : teacherName;
   let organizerAccountProfileUid = "";
   let organizerAccountProfilePromise = null;
+  let verifiedOrganizerAccountProfile = null;
   let refreshAudienceControls = null;
 
   const readOnlyOrganizerValue = isOrganizerPage ? organizerOrgName : teacherName;
@@ -516,6 +517,31 @@ loadCachedOrganizations();
     ).trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
   }
 
+  function getOrganizationMatchKeys(value) {
+    const normalized = String(
+      value && typeof value === "object"
+        ? value.organizationCode ||
+          value.orgCode ||
+          value.organizationId ||
+          value.orgId ||
+          value.code ||
+          value.id ||
+          value.acronym ||
+          value.name ||
+          value.organizationName ||
+          value.orgName ||
+          ""
+        : value || "",
+    ).trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
+    const keys = new Set([
+      getCanonicalOrganizationCode(value),
+      normalized,
+    ].filter(Boolean));
+    const eoCodeSuffix = normalized.match(/^EO\d+([A-Z][A-Z0-9]*)$/);
+    if (eoCodeSuffix) keys.add(eoCodeSuffix[1]);
+    return keys;
+  }
+
   function getTargetOrganizationOptions() {
     const configuredValues = [
       ...configuredOrganizationRecords,
@@ -585,6 +611,7 @@ loadCachedOrganizations();
     if (organizerAccountProfileUid !== organizerUid) {
       organizerAccountProfileUid = organizerUid;
       organizerAccountProfilePromise = null;
+      verifiedOrganizerAccountProfile = null;
       organizerOrganizationIdentifier = "";
     }
     if (!organizerAccountProfilePromise) {
@@ -598,6 +625,7 @@ loadCachedOrganizations();
             throw new Error("Your organizer account profile could not be verified. Contact an administrator.");
           }
           const profile = profileSnapshot.data() || {};
+          verifiedOrganizerAccountProfile = profile;
           const role = String(profile.role || profile.userRole || "")
             .trim()
             .toLowerCase()
@@ -613,6 +641,7 @@ loadCachedOrganizations();
         .catch((error) => {
           if (organizerAccountProfileUid === organizerUid) {
             organizerOrganizationIdentifier = "";
+            verifiedOrganizerAccountProfile = null;
             organizerAccountProfilePromise = null;
             renderApprovers();
           }
@@ -1552,9 +1581,31 @@ loadCachedOrganizations();
 
   // 7. Load Past Events for Current User
   function loadCurrentUserEvents() {
+    const accountProfile = verifiedOrganizerAccountProfile || {};
+    const authUser = auth?.currentUser || {};
     const ownerIdentifiers = new Set(
       (isOrganizerPage
-        ? [currentAuthUid]
+        ? [
+            currentAuthUid,
+            authUser.email,
+            authUser.displayName,
+            organizerId,
+            organizerProfile.uid,
+            organizerProfile.id,
+            organizerProfile.userId,
+            organizerProfile.organizerId,
+            organizerProfile.email,
+            organizerProfile.name,
+            organizerProfile.fullName,
+            accountProfile.uid,
+            accountProfile.id,
+            accountProfile.userId,
+            accountProfile.organizerId,
+            accountProfile.email,
+            accountProfile.name,
+            accountProfile.fullName,
+            accountProfile.displayName,
+          ]
         : [
             userIdentifier,
             currentAuthUid,
@@ -1573,10 +1624,13 @@ loadCachedOrganizations();
         ? organizerOrganizationIdentifier
         : organizerOrganizationIdentifier || organizerOrgName,
     );
+    const currentOrganizationKeys = getOrganizationMatchKeys(
+      isOrganizerPage ? organizerOrganizationIdentifier : organizerOrganizationIdentifier || organizerOrgName,
+    );
     return sharedEventRecords.filter((ev) => {
       if (!ev) return false;
       if (isOrganizerPage) {
-        const eventOrganizationCodes = [
+        const eventOrganizationKeys = [
           ev.organizer,
           ev.organizerName,
           ev.organizationCode,
@@ -1587,11 +1641,11 @@ loadCachedOrganizations();
           ev.organizationName,
           ev.organizerOrg,
         ]
-          .map(getCanonicalOrganizationCode)
-          .filter(Boolean);
+          .flatMap((value) => [...getOrganizationMatchKeys(value)]);
         const orgCodeMatch = Boolean(
           currentOrganizationCode &&
-          eventOrganizationCodes.includes(currentOrganizationCode),
+          (eventOrganizationKeys.includes(currentOrganizationCode) ||
+            [...currentOrganizationKeys].some((key) => eventOrganizationKeys.includes(key))),
         );
         const idMatch = [
           ev.organizerUid,
@@ -1600,6 +1654,12 @@ loadCachedOrganizations();
           ev.createdByUid,
           ev.authorId,
           ev.uid,
+          ev.createdByEmail,
+          ev.creatorEmail,
+          ev.organizerEmail,
+          ev.createdByName,
+          ev.creatorName,
+          ev.organizerName,
         ].some((owner) =>
           owner !== null &&
           owner !== undefined &&
@@ -2049,7 +2109,10 @@ loadCachedOrganizations();
     return toTimestamp(ev.createdAt) ||
       toTimestamp(ev.created_at) ||
       toTimestamp(ev.updatedAt) ||
-      toTimestamp(ev.updated_at);
+      toTimestamp(ev.updated_at) ||
+      toTimestamp(ev.date) ||
+      toTimestamp(ev.dateISO) ||
+      toTimestamp(ev.eventDate);
   }
 
   function compareEventsByCreationTime(a, b) {

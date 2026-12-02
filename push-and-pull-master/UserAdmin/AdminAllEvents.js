@@ -657,7 +657,17 @@ import { normalizeVenueName } from "../venueNames.js";
     return "Upcoming";
   }
   function allEvents() {
-    return firestoreEvents;
+    return firestoreEvents.filter((event) => {
+      const status = String(
+        event.status ||
+        event.approvalStatus ||
+        event.publicationStatus ||
+        "",
+      ).trim().toLowerCase();
+      return status !== "draft" &&
+        event.draft !== true &&
+        event.isDraft !== true;
+    });
   }
   function normalizedStatus(value) {
     const normalized = String(value || "")
@@ -833,6 +843,15 @@ import { normalizeVenueName } from "../venueNames.js";
     return 0;
   }
   function matches(event) {
+    const rawStatus = String(
+      event.status ||
+      event.approvalStatus ||
+      event.publicationStatus ||
+      "",
+    ).trim().toLowerCase();
+    if (rawStatus === "draft" || event.draft === true || event.isDraft === true) {
+      return false;
+    }
     if (isPendingEvent(event)) return false;
     const date = eventScheduleDate(event),
       workflowStatuses = eventWorkflowStatuses(event),

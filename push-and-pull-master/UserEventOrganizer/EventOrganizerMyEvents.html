@@ -536,6 +536,35 @@
       </section>
     </div>
 
+    <div class="my-events-dialog-overlay" id="publishEventConfirmOverlay" hidden>
+      <section
+        class="my-events-dialog publish-event-confirm-dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="publishEventConfirmTitle"
+        aria-describedby="publishEventConfirmDescription"
+      >
+        <button
+          type="button"
+          class="publish-event-confirm-close"
+          id="publishEventConfirmClose"
+          aria-label="Close"
+        >&times;</button>
+        <h2 id="publishEventConfirmTitle">Publish Event?</h2>
+        <p id="publishEventConfirmDescription">
+          Publish this event now? It will become publicly available for students to register.
+        </p>
+        <div class="my-events-dialog-actions">
+          <button type="button" class="my-events-dialog-secondary" id="publishEventConfirmCancel">
+            Cancel
+          </button>
+          <button type="button" class="my-events-dialog-primary" id="publishEventConfirmPublish">
+            Publish
+          </button>
+        </div>
+      </section>
+    </div>
+
     <div
       class="event-details-modal event-detail-overlay"
       id="eventDetailsModal"

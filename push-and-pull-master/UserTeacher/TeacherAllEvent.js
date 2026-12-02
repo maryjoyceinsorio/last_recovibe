@@ -387,7 +387,7 @@ import { teacherEventReadFilters, teacherEventsQuery } from "./TeacherEventQuery
       .sort((a, b) => a.localeCompare(b));
     const categories = [...new Set(events.flatMap((event) => event.categories))]
       .sort((a, b) => a.localeCompare(b));
-    refreshOptions(elements.source, sources, "All Sources");
+    refreshOptions(elements.source, sources, "All Org");
     refreshOptions(elements.category, categories, "Category");
     let invalidFilter = false;
     if (state.source === "CSC") state.source = "Organizational";
@@ -446,6 +446,11 @@ import { teacherEventReadFilters, teacherEventsQuery } from "./TeacherEventQuery
     const nowKey = todayKey();
     const query = state.query.trim().toLocaleLowerCase();
     const steps = [
+      ["draft", (event) =>
+        normalizeStatus(event) !== "draft" &&
+        event.draft !== true &&
+        event.isDraft !== true
+      ],
       ["search", (event) => !query || `${event.title} ${event.venue} ${event.organization} ${event.source}`.toLocaleLowerCase().includes(query)],
       ["scope", (event) => state.scope === "all" || (state.scope === "upcoming" ? event.start >= now : event.start < now)],
       ["source", (event) => state.source === "all" || sourceGroups(event).includes(state.source)],
@@ -471,32 +476,42 @@ import { teacherEventReadFilters, teacherEventsQuery } from "./TeacherEventQuery
 
   function renderCard(event, section) {
     const status = eventStatus(event);
-    const registrationText = event.capacity === null || event.registeredCount === null
-      ? ""
-      : `<p class="teacher-event-slots">${event.registeredCount} of ${event.capacity} registered</p>`;
+    const dateISO = [
+      formatDate(event.start, { year: "numeric" }),
+      formatDate(event.start, { month: "2-digit" }).padStart(2, "0"),
+      formatDate(event.start, { day: "2-digit" }).padStart(2, "0"),
+    ].join("-");
+    const monthName = formatDate(event.start, { month: "short" });
+    const dayNum = formatDate(event.start, { day: "numeric" });
+    const venue = event.venue || "—";
+    const organizer = event.organization || "Event Organizer";
+    const statusClass = status.toLowerCase().replace(/[^a-z0-9]+/g, "-");
     const classes = [
-      "teacher-event-card",
+      "admin-event-card",
       event.status === "cancelled" || event.status === "canceled" ? "is-cancelled" : "",
     ].filter(Boolean).join(" ");
     return `<article class="${classes}" data-event-id="${escapeHTML(event.id)}" data-section="${section}">
-      <div class="teacher-date" aria-label="${escapeHTML(formatDate(event.start, { month: "long", day: "numeric" }))}">
-        <span>${escapeHTML(formatDate(event.start, { month: "short" }))}</span>
-        <strong>${escapeHTML(formatDate(event.start, { day: "numeric" }))}</strong>
-        <small>${escapeHTML(formatDate(event.start, { year: "numeric" }))}</small>
-      </div>
-      <div class="teacher-event-content">
-        <h3 class="teacher-event-title">${escapeHTML(event.title)}</h3>
-        <div class="teacher-event-categories">${event.categories.map((category) => `<span class="teacher-tag">${escapeHTML(category)}</span>`).join("")}</div>
-        <p class="teacher-event-source">${escapeHTML(event.organization)}</p>
-        <div class="teacher-event-meta">
-          <span>${escapeHTML(timeRange(event))}</span>
-          <span>${escapeHTML(event.venue)}</span>
+      <div class="event-card-header">
+        <div class="event-card-titles">
+          <h3 class="event-card-title">${escapeHTML(event.title)}</h3>
+          <p class="event-organizer-text"><strong>Event Organizer:</strong> ${escapeHTML(organizer)}</p>
         </div>
-        ${registrationText}
-        <span class="teacher-status-chip status-${status.toLowerCase().replace(/\s+/g, "-")}">${escapeHTML(status)}</span>
+        <div class="event-date-tile" aria-label="${escapeHTML(formatDate(event.start, { month: "long", day: "numeric", year: "numeric" }))}">
+          <small>${escapeHTML(monthName)}</small>
+          <strong>${escapeHTML(dayNum)}</strong>
+        </div>
       </div>
-      <div class="teacher-event-actions">
-        <button type="button" class="teacher-details-button" data-event-details="${escapeHTML(event.id)}" aria-controls="teacherEventOverlay">Details</button>
+      <div class="event-card-meta">
+        <span><strong>Date:</strong> ${escapeHTML(dateISO)}</span>
+        <span><strong>Start:</strong> ${escapeHTML(formatDate(event.start, { hour: "numeric", minute: "2-digit" }))}</span>
+        <span><strong>End:</strong> ${escapeHTML(event.end ? formatDate(event.end, { hour: "numeric", minute: "2-digit" }) : "—")}</span>
+        <span><strong>Venue:</strong> ${escapeHTML(venue)}</span>
+      </div>
+      <div class="event-card-bottom">
+        <div class="admin-pills">
+          <span class="admin-status-pill status-${statusClass}">${escapeHTML(status)}</span>
+        </div>
+        <button type="button" class="admin-row-action" data-event-details="${escapeHTML(event.id)}" aria-controls="teacherEventOverlay">View Details</button>
       </div>
     </article>`;
   }
@@ -533,37 +548,17 @@ import { teacherEventReadFilters, teacherEventsQuery } from "./TeacherEventQuery
 
     elements.loadState.hidden = true;
     const filtered = filterEvents();
-    const live = filtered.filter((event) =>
-      isLive(event) && eventStatus(event).toLowerCase() !== "cancelled",
-    );
     const displayed = state.status === "all"
       ? filtered.filter((event) => {
           const status = eventStatus(event).toLowerCase();
-          return !["completed", "cancelled", "live now"].includes(status);
+          return !["completed", "cancelled"].includes(status);
         })
       : filtered;
-    const headingLabels = {
-      all: "Upcoming",
-      upcoming: "Upcoming",
-      completed: "Completed",
-      cancelled: "Cancelled",
-      rescheduled: "Rescheduled",
-      live: "Happening Now",
-    };
-    document.getElementById("teacherAllEventsHeadingText").textContent =
-      headingLabels[state.status] || "Upcoming";
-    const count = state.status === "all"
-      ? filtered.filter((event) => !["completed", "cancelled"].includes(eventStatus(event).toLowerCase())).length
-      : displayed.length;
+    document.getElementById("teacherAllEventsHeadingText").textContent = "All Events";
+    const allEvents = displayed;
+    const count = allEvents.length;
     elements.count.textContent = `${count} ${count === 1 ? "event" : "events"}`;
-    if (live.length) {
-      elements.current.innerHTML = live.map((event) => renderCard(event, "current")).join("");
-    } else {
-      elements.current.innerHTML = '<div class="teacher-empty">No events happening right now.</div>';
-    }
-    const allEvents = state.status === "all"
-      ? displayed.filter((event) => !isLive(event))
-      : displayed;
+    elements.current.replaceChildren();
     if (allEvents.length) {
       elements.all.innerHTML = allEvents.map((event) => renderCard(event, "all")).join("");
     } else if (!events.length) {

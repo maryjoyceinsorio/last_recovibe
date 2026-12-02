@@ -301,16 +301,16 @@
             ><input
               id="teacherEventSearch"
               type="search"
-              placeholder="Search events"
+              placeholder="Search events, organizer or venue"
               autocomplete="off"
           /></label>
-          <select id="teacherScopeFilter" aria-label="Event scope">
+          <select id="teacherScopeFilter" aria-label="Event scope" hidden>
             <option value="all">All Events</option>
             <option value="upcoming">Upcoming</option>
             <option value="past">Past</option>
           </select>
           <select id="teacherSourceFilter" aria-label="Filter by event source">
-            <option value="all">All Sources</option>
+            <option value="all">All Org</option>
           </select>
           <select id="teacherCategoryFilter" aria-label="Filter by category">
             <option value="all">Category</option>
@@ -337,6 +337,7 @@
           <select
             id="teacherAvailabilityFilter"
             aria-label="Filter by availability"
+            hidden
           >
             <option value="all">Availability</option>
             <option value="open">Open</option>
@@ -354,6 +355,7 @@
         <section
           class="teacher-events-section"
           aria-labelledby="teacherCurrentHeadingText"
+          hidden
         >
           <div class="teacher-results-bar" id="teacherCurrentHeading">
             <h2 id="teacherCurrentHeadingText">Happening Now</h2>
@@ -370,7 +372,7 @@
           aria-labelledby="teacherAllEventsHeadingText"
         >
           <div class="teacher-results-bar">
-            <h2 id="teacherAllEventsHeadingText">Upcoming</h2>
+            <h2 id="teacherAllEventsHeadingText">All Events</h2>
             <span id="teacherResultCount"></span>
           </div>
           <section

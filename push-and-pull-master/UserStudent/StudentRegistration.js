@@ -58,6 +58,59 @@ const departmentOrganizationMap = Object.freeze({
 const touchedFields = new Set();
 let submitted = false;
 let studentNumberPasteError = "";
+
+const accountModal = document.getElementById("account-modal");
+const accountModalTitle = document.getElementById("account-modal-title");
+const accountModalMessage = document.getElementById("account-modal-message");
+const accountModalBadge = document.getElementById("account-modal-badge");
+const accountModalPrimary = document.getElementById("account-modal-primary");
+const accountModalCancel = document.getElementById("account-modal-cancel");
+
+function openAccountModal({
+  title,
+  message,
+  badge = "✓",
+  primaryText = "Continue",
+  cancelText = "",
+  dismissible = true,
+}) {
+  return new Promise((resolve) => {
+    accountModalTitle.textContent = title;
+    accountModalMessage.textContent = message;
+    accountModalBadge.textContent = badge;
+    accountModalPrimary.textContent = primaryText;
+    accountModalCancel.textContent = cancelText;
+    accountModalCancel.hidden = !cancelText;
+    accountModal.hidden = false;
+
+    const finish = (confirmed) => {
+      accountModal.hidden = true;
+      accountModalPrimary.removeEventListener("click", handlePrimary);
+      accountModalCancel.removeEventListener("click", handleCancel);
+      accountModal.querySelectorAll("[data-modal-dismiss]").forEach((element) => {
+        element.removeEventListener("click", handleDismiss);
+      });
+      document.removeEventListener("keydown", handleKeydown);
+      resolve(confirmed);
+    };
+    const handlePrimary = () => finish(true);
+    const handleCancel = () => finish(false);
+    const handleDismiss = () => {
+      if (dismissible) finish(false);
+    };
+    const handleKeydown = (event) => {
+      if (event.key === "Escape" && dismissible) finish(false);
+    };
+
+    accountModalPrimary.addEventListener("click", handlePrimary);
+    accountModalCancel.addEventListener("click", handleCancel);
+    accountModal.querySelectorAll("[data-modal-dismiss]").forEach((element) => {
+      element.addEventListener("click", handleDismiss);
+    });
+    document.addEventListener("keydown", handleKeydown);
+    accountModalPrimary.focus();
+  });
+}
 const defaultPreferences = {
   categories: ["Academic & Learning", "Tech & Innovation"],
   sources: [
@@ -694,9 +747,14 @@ form.addEventListener("submit", async (event) => {
       "Student registration is not configured yet. Please contact support.";
     return;
   }
-  if (!window.confirm(
-    "Are you sure you want to create this student account with the entered details?",
-  )) return;
+  const confirmed = await openAccountModal({
+    title: "Create Student Account?",
+    message: "Are you sure you want to create this student account with the entered details?",
+    badge: "?",
+    primaryText: "Create account",
+    cancelText: "Cancel",
+  });
+  if (!confirmed) return;
 
   const lastName = valueOf(fields.lastName);
   const firstName = valueOf(fields.firstName);
@@ -782,7 +840,11 @@ form.addEventListener("submit", async (event) => {
     profile.uid = user.uid;
     await setDoc(doc(db, "users", user.uid), profile);
 
-    alert("Your student account has been created! Redirecting...");
+    await openAccountModal({
+      title: "Account Created Successfully!",
+      message: "Your student portal account is ready. Continue to sign in.",
+      primaryText: "Proceed to Portal",
+    });
     window.location.assign("StudentLogin.html");
   } catch (error) {
     console.error("[StudentRegistration] Account/profile write failed:", {

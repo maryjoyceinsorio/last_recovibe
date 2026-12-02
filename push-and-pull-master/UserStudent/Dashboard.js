@@ -1906,7 +1906,6 @@ function renderUpcoming() {
               <span>${eventMetaIconPin()} ${highlightMatch(ev.venue, state.query)}</span>
             </div>
             <div class="event-foot">
-              <span class="slots">${ev.capacity > 0 ? `${Math.max(0, Math.min(ev.capacity, ev.capacity - ev.registeredCount))} slots left` : "Open registration"}</span>
               <div class="event-actions">
                 <button type="button" class="btn-outline btn-open-event-details" data-event-id="${ev.id}">View Details</button>
               </div>

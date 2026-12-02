@@ -381,6 +381,78 @@ body {
 .admin-modal-backdrop[hidden] {
   display: none;
 }
+.review-confirm-overlay[hidden] {
+  display: none;
+}
+.review-confirm-overlay {
+  position: fixed;
+  z-index: 2147483647;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 18px;
+  background: rgba(22, 16, 16, 0.58);
+  backdrop-filter: blur(4px);
+}
+.review-confirm-dialog {
+  position: relative;
+  width: min(440px, 100%);
+  padding: 30px 28px 24px;
+  border: 1px solid #d8cdb7;
+  border-radius: 16px;
+  background: #fffdf8;
+  color: #1b1f2a;
+  box-shadow: 0 22px 60px rgba(91, 19, 24, 0.28);
+  text-align: center;
+}
+.review-confirm-dialog h2 {
+  margin: 0;
+  color: #5b1318;
+  font-size: 22px;
+  line-height: 1.25;
+}
+.review-confirm-dialog p {
+  margin: 12px 0 24px;
+  color: #6b7280;
+  line-height: 1.55;
+  font-size: 14px;
+}
+.review-confirm-close {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  width: 34px;
+  height: 34px;
+  border: 0;
+  border-radius: 50%;
+  background: #f3eddf;
+  color: #6e161c;
+  cursor: pointer;
+  font-size: 24px;
+  line-height: 1;
+}
+.review-confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+}
+.review-confirm-actions button {
+  min-height: 42px;
+  padding: 8px 18px;
+  border-radius: 8px;
+  font: 700 14px Inter, sans-serif;
+  cursor: pointer;
+}
+.review-confirm-secondary {
+  border: 1px solid #d8cdb7;
+  background: #fffdf8;
+  color: #5b1318;
+}
+.review-confirm-primary {
+  border: 1px solid #6e161c;
+  background: #6e161c;
+  color: #fff;
+}
 .admin-dialog {
   position: relative;
   width: min(740px, 100%);

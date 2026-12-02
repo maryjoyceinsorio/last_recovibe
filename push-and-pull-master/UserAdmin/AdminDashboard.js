@@ -41,6 +41,7 @@ import { eventBoundaryMillis } from "../UserEventOrganizer/eventOrganizerDashboa
   let dashboardLoadTimer;
   let dashboardLoadExpired = false;
   let pageLoadSignaled = false;
+  let assignedOrganizationCodes = new Set();
   function signalDashboardPageReady() {
     if (pageLoadSignaled) return;
     pageLoadSignaled = true;
@@ -85,7 +86,28 @@ import { eventBoundaryMillis } from "../UserEventOrganizer/eventOrganizerDashboa
     );
   }
   function records() {
-    return firestoreEvents;
+    if (getCurrentAdminStage(profile) !== "org_adv") return firestoreEvents;
+    if (!assignedOrganizationCodes.size) return [];
+    return firestoreEvents.filter((event) => {
+      const eventOrganizations = [
+        event.organizationName,
+        event.orgName,
+        event.organization,
+        event.organizerOrganization,
+        event.organizerOrg,
+        event.organizationCode,
+        event.orgCode,
+        event.organizationId,
+        event.orgId,
+        ...(Array.isArray(event.organizations) ? event.organizations : []),
+        ...(Array.isArray(event.organizationCodes) ? event.organizationCodes : []),
+        ...(Array.isArray(event.targetOrganizations) ? event.targetOrganizations : []),
+        ...(Array.isArray(event.organizerOrganizations) ? event.organizerOrganizations : []),
+      ];
+      return eventOrganizations.some((value) =>
+        assignedOrganizationCodes.has(normalizeOrganizationScope(value)),
+      );
+    });
   }
   function waitForAuthState() {
     return new Promise((resolve, reject) => {
@@ -545,25 +567,31 @@ import { eventBoundaryMillis } from "../UserEventOrganizer/eventOrganizerDashboa
       waitingOnYouCount = events.filter(isActionRequiredForCurrentAdmin).length;
       const all = openItems(events);
       const published = events.filter(isDashboardPublishedEvent);
+      const incomingProposals = events.filter((event) =>
+        !isExpiredPendingEvent(event, Date.now()) &&
+        statusOf(event) === "pending_approval"
+      );
+      const approvedPublished = events.filter(isApprovedPublishedEvent);
+      const todayKey = today;
       const metrics = [
         [
-          "Waiting on you",
+          "Action Required",
           waitingOnYouCount,
         ],
         [
-          "Finalization Pending",
-          events.filter((e) => statusOf(e) === "final_documents_submitted")
-            .length,
+          "Incoming Proposals",
+          incomingProposals.length,
         ],
         [
-          "Upcoming Events",
-          published.filter((event) => dashboardEventStatus(event) === "Upcoming").length,
+          "Upcoming Active Events",
+          approvedPublished.filter((event) =>
+            dashboardEventDateKey(event) > todayKey
+          ).length,
         ],
         [
           "Events Today",
-          published.filter(
-            (e) =>
-              dashboardEventDateKey(e) === today,
+          approvedPublished.filter((event) =>
+            dashboardEventDateKey(event) === todayKey
           ).length,
         ],
       ];
@@ -577,7 +605,9 @@ import { eventBoundaryMillis } from "../UserEventOrganizer/eventOrganizerDashboa
       const statuses = [...new Set([
         "pending_approval",
         ...events.map((event) => statusOf(event)).filter(Boolean),
-      ])].sort();
+      ])].filter((status) =>
+        String(status).trim().toLowerCase() !== "draft"
+      ).sort();
       statusFilter.innerHTML =
         '<option value="">All Statuses</option>' +
         statuses.map((status) =>
@@ -588,7 +618,10 @@ import { eventBoundaryMillis } from "../UserEventOrganizer/eventOrganizerDashboa
       const organizations = new Map();
       events.forEach((event) => {
         const organization = dashboardOrganizationValue(event);
-        if (organization) {
+        if (
+          organization &&
+          String(organization).trim().toLowerCase() !== "campus student council"
+        ) {
           const key = organization.toLocaleLowerCase();
           if (!organizations.has(key)) organizations.set(key, organization);
         }
@@ -724,6 +757,31 @@ import { eventBoundaryMillis } from "../UserEventOrganizer/eventOrganizerDashboa
       event.organization ||
       "",
     ).replace(/\s+/g, " ").trim();
+  }
+  function normalizeOrganizationScope(value) {
+    if (value && typeof value === "object") {
+      value =
+        value.code ||
+        value.organizationCode ||
+        value.orgCode ||
+        value.organization ||
+        value.organizationName ||
+        value.orgName ||
+        value.id ||
+        value.name ||
+        "";
+    }
+    const normalized = String(value || "")
+      .trim()
+      .toUpperCase()
+      .replace(/[^A-Z0-9]+/g, "");
+    if (
+      normalized === "PIEE" ||
+      normalized.includes("PHILIPPINEINSTITUTEOFINDUSTRIALENGINEERS")
+    ) return "PIIE";
+    if (normalized.includes("COMPUTERENGINEERING")) return "ACES";
+    if (normalized.includes("HUMANRESOURCE")) return "HRSS";
+    return normalized;
   }
   function dashboardOrganizationValue(event) {
     const roleLabels = /^(?:event head|event organizer|teacher|admin|super admin)(?:\s*[:\-].*)?$/i;
@@ -868,6 +926,30 @@ import { eventBoundaryMillis } from "../UserEventOrganizer/eventOrganizerDashboa
     return ["published", "approved", "available to join", "rescheduled"].includes(status) ||
       event.isPublished === true ||
       event.published === true;
+  }
+  function isApprovedPublishedEvent(event) {
+    const status = String(event.status || "")
+      .trim()
+      .toLowerCase()
+      .replace(/[ _-]+/g, " ");
+    const approvalStatus = String(
+      event.approvalStatus ||
+      event.approval_status ||
+      event.workflowStatus ||
+      ""
+    ).trim().toLowerCase().replace(/[ _-]+/g, " ");
+    const isPublished =
+      status === "published" ||
+      String(event.publicationStatus || "").trim().toLowerCase() === "published" ||
+      event.isPublished === true ||
+      event.published === true;
+    const isApproved =
+      ["approved", "fully approved", "published"].includes(approvalStatus) ||
+      status === "approved" ||
+      event.approved === true ||
+      event.isApproved === true;
+    return isPublished && isApproved &&
+      !["cancelled", "canceled", "completed", "rejected", "disapproved"].includes(status);
   }
   function age(value) {
     if (!value) return "Submitted date unavailable";
@@ -1108,6 +1190,21 @@ import { eventBoundaryMillis } from "../UserEventOrganizer/eventOrganizerDashboa
         return;
       }
       profile = { ...verifiedProfile, uid: user.uid, email: user.email || "" };
+      assignedOrganizationCodes = new Set([
+        profile.organizationCode,
+        profile.organizationId,
+        profile.orgCode,
+        profile.orgId,
+        profile.organization,
+        profile.organizationName,
+        profile.orgName,
+        ...(Array.isArray(profile.organizations) ? profile.organizations : []),
+        ...(Array.isArray(profile.orgIds) ? profile.orgIds : []),
+        ...(Array.isArray(profile.assignedOrgs) ? profile.assignedOrgs : []),
+        ...(Array.isArray(profile.adviserOf) ? profile.adviserOf : []),
+        ...(Array.isArray(profile.courseOrganizations) ? profile.courseOrganizations : []),
+        profile.courseOrganization,
+      ].map(normalizeOrganizationScope).filter(Boolean));
       mountHelpBot({
         role: String(profile.roleSuffix || "").trim().toUpperCase() === "OSAS"
           ? "osas"
