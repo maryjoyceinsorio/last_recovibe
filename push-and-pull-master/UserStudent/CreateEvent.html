@@ -64,6 +64,17 @@
       #form-message { min-height: 1.5em; }
       #form-message.error { color: #a32132; }
       #form-message.success { color: #17653b; }
+      .proposal-upload-box { display: grid; gap: 12px; padding: 14px; border: 1px solid #cbd1de; border-radius: 10px; }
+      .proposal-upload-box + .proposal-upload-box { margin-top: 12px; }
+      .proposal-upload-heading, .proposal-upload-file, .proposal-upload-actions { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+      .proposal-upload-heading label { display: block; }
+      .proposal-upload-status, .proposal-upload-hint, .proposal-upload-file-details small { color: #5e6678; font-size: 0.875rem; }
+      .proposal-upload-file-details { display: grid; min-width: 0; gap: 4px; }
+      .proposal-upload-file-details strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .proposal-upload-input { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0); clip-path: inset(50%); }
+      .proposal-upload-button, .proposal-upload-remove { display: inline-flex; min-height: 36px; align-items: center; justify-content: center; padding: 7px 12px; border: 1px solid #304894; border-radius: 8px; background: #fff; color: #304894; cursor: pointer; font: inherit; font-weight: 600; }
+      .proposal-upload-error { margin: 0; color: #a32132; }
+      .proposal-upload-error[hidden] { display: none; }
       @media (max-width: 520px) {
         body { padding: 12px; }
         main { padding: 22px; }
@@ -147,17 +158,10 @@
           Description
           <textarea id="event-description" name="description" maxlength="3000" required></textarea>
         </label>
-        <label for="adminDocsLink">
-          Admin documents Google Drive link
-          <input
-            id="adminDocsLink"
-            name="adminDocsLink"
-            type="url"
-            pattern="^https:\/\/(drive|docs)\.google\.com\/.*$"
-            required
-          />
-          <small class="muted">Set the file permission to "Anyone with the link can view".</small>
-        </label>
+        <fieldset id="adminDocsList">
+          <legend>Required admin review documents</legend>
+          <p class="muted">Upload the Concept Paper, Program Flow, and Permission to Conduct Activity. PDF, DOCX, PNG, or JPG up to 10 MB per file.</p>
+        </fieldset>
         <button id="submit-event" type="submit" disabled>Save event</button>
       </form>
       <p id="form-message" role="status" aria-live="polite"></p>
@@ -172,7 +176,9 @@
         getDoc,
         serverTimestamp,
       } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
-      import { auth, db, isFirebaseConfigured } from "./firebaseConfig.js";
+      import { deleteObject, getDownloadURL, getStorage, ref as storageRef, uploadBytes } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-storage.js";
+      import { createDocumentUploadSlots } from "../documentUpload.js";
+      import { app, auth, db, isFirebaseConfigured } from "./firebaseConfig.js";
 
       const allowedRoles = new Set(["superadmin", "admin", "eo"]);
       const form = document.getElementById("create-event-form");
@@ -182,6 +188,10 @@
       let currentUser = null;
       let canCreateEvents = false;
       let saving = false;
+      const storage = app ? getStorage(app) : null;
+      const proposalDocumentUploader = createDocumentUploadSlots({
+        container: document.getElementById("adminDocsList"),
+      });
 
       function showMessage(text, kind = "") {
         formMessage.textContent = text;
@@ -250,37 +260,67 @@
         const time = String(formData.get("time") || "");
         const location = String(formData.get("location") || "").trim();
         const description = String(formData.get("description") || "").trim();
-        const adminDocsLink = document.getElementById("adminDocsLink").value.trim();
-        if (!eventName || !date || !time || !location || !description || !adminDocsLink) {
+        if (!eventName || !date || !time || !location || !description) {
           showMessage("Complete all event fields before saving.", "error");
           return;
         }
-        if (
-          !adminDocsLink.startsWith("https://drive.google.com/") &&
-          !adminDocsLink.startsWith("https://docs.google.com/")
-        ) {
-          showMessage("Enter a valid Google Drive or Google Docs link.", "error");
+        if (!proposalDocumentUploader.isValid()) {
+          showMessage("Upload all three required admin review documents.", "error");
           return;
         }
 
         saving = true;
         submitButton.disabled = true;
         showMessage("");
+        proposalDocumentUploader.setUploading(true);
+        const uploadedRefs = [];
         try {
+          if (!storage) throw new Error("Document uploads are currently unavailable.");
+          const adminDocuments = [];
+          for (const file of proposalDocumentUploader.getDocuments()) {
+            const safeName = String(file.fileName || file.name).replace(/[\\/:*?"<>|#%]+/g, "_").slice(0, 120);
+            const storagePath = `proposals/${currentUser.uid}/${Date.now()}_${file.slot}_${safeName}`;
+            const objectRef = storageRef(storage, storagePath);
+            await uploadBytes(objectRef, file.fileRef, {
+              contentType: file.mimeType || file.mime || file.fileRef.type || "application/octet-stream",
+            });
+            uploadedRefs.push(objectRef);
+            const downloadURL = await getDownloadURL(objectRef);
+            adminDocuments.push({
+              ...file,
+              url: downloadURL,
+              path: downloadURL,
+              downloadURL,
+              storagePath,
+              fileName: file.fileName,
+              fileSize: file.fileSize,
+              mimeType: file.mimeType || file.mime || file.fileRef.type,
+              uploadedAt: new Date().toISOString(),
+            });
+          }
           const eventRef = await addDoc(collection(db, "events"), {
             eventName,
             date,
             time,
             location,
             description,
-            adminDocuments: adminDocsLink,
+            adminDocuments,
+            approvalDocuments: adminDocuments,
             createdBy: currentUser.uid,
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           });
           form.reset();
+          proposalDocumentUploader.setDocuments([]);
           showMessage(`Event saved successfully (ID: ${eventRef.id}).`, "success");
         } catch (error) {
+          const cleanupResults = await Promise.allSettled(uploadedRefs.map((objectRef) => deleteObject(objectRef)));
+          cleanupResults.forEach((result) => {
+            if (result.status === "rejected") {
+              console.error("[CreateEvent] Could not clean up an uploaded document:", result.reason);
+            }
+          });
+          proposalDocumentUploader.setUploadError(error.message || "Upload failed. Please try again.");
           console.error("[CreateEvent] Could not save event:", {
             code: error?.code || "unknown",
             message: error?.message || String(error),

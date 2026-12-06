@@ -504,9 +504,8 @@ function collectDraftPayload(status = "draft") {
     ? []
     : getCheckedValues(".ce-target-organization");
   const targetSections = collectSections();
-  const participantDocumentLink = getFieldValue("participantDocsLinks");
-  const participantDocuments = participantDocumentLink
-    ? [{ name: "Participant Documents", url: participantDocumentLink, type: "Google Drive" }]
+  const participantDocuments = Array.isArray(draftForHydration?.participantDocuments)
+    ? draftForHydration.participantDocuments
     : [];
   const keyDetails = cleanLines(getFieldValue("keyDetails"));
   const requirements = cleanLines(getFieldValue("requirements"));
@@ -519,7 +518,11 @@ function collectDraftPayload(status = "draft") {
   const maxCapacity = capacityText ? Number(capacityText) : null;
   const externalGuests = collectExternalGuests();
   const partnerOrganizations = collectPartnerOrganizations();
-  const approvalDocuments = getFieldValue("adminDoc-adminReview");
+  const approvalDocuments = Array.isArray(draftForHydration?.adminDocuments)
+    ? draftForHydration.adminDocuments
+    : Array.isArray(draftForHydration?.approvalDocuments)
+      ? draftForHydration.approvalDocuments
+      : [];
   const targetSectionsValue = targetSections;
   const insidePupVenue = collectInsidePupVenue();
   const customVenueName = insidePupVenue?.customVenueName ?? getFieldValue("customVenueName");
@@ -1430,6 +1433,10 @@ async function saveDraftAndRedirect(confirmButton, requestedHref = "") {
         approvalStatus: "draft",
         updatedAt: serverTimestamp(),
       };
+      delete firestorePayload.participantDocuments;
+      delete firestorePayload.attachments;
+      delete firestorePayload.approvalDocuments;
+      delete firestorePayload.adminDocuments;
       delete firestorePayload.isResubmission;
       if (formSnapshot.eventSource) {
         firestorePayload.source = formSnapshot.eventSource;

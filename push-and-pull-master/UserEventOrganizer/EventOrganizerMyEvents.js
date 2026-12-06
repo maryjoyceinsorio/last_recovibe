@@ -21,6 +21,13 @@ import {
   where,
 } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 import {
+  deleteObject,
+  getDownloadURL,
+  getStorage,
+  ref as storageRef,
+  uploadBytes,
+} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-storage.js";
+import {
   auth,
   authReady,
   db,
@@ -184,8 +191,8 @@ import { recordCalendarEventOverride } from "../calendarEventVisibility.mjs";
   const trackerCancelledStatus = document.getElementById("trackerCancelledStatus");
   const trackerCancelledNoticeText = document.getElementById("trackerCancelledNoticeText");
   const trackerReplaceForm = document.getElementById("trackerReplaceForm");
-  const trackerReplaceDriveLink = document.getElementById("trackerReplaceDriveLink");
-  const trackerReplaceDriveError = document.getElementById("trackerReplaceDriveError");
+  const trackerReplaceFile = document.getElementById("trackerReplaceFile");
+  const trackerReplaceFileError = document.getElementById("trackerReplaceFileError");
   const btnTrackerReplaceConfirm = document.getElementById("btnTrackerReplaceConfirm");
   const btnTrackerReplaceCancel = document.getElementById("btnTrackerReplaceCancel");
   const trackerCancelReasonOverlay = document.getElementById("trackerCancelReasonOverlay");
@@ -215,6 +222,7 @@ import { recordCalendarEventOverride } from "../calendarEventVisibility.mjs";
   let cancelledEventExpiryTimer = null;
   let approvalReceiptReturnFocus = null;
   let approvalReceiptPreviousOverflow = "";
+  const storage = auth ? getStorage(auth.app) : null;
 
   const escapeHtml = (value) =>
     String(value ?? "").replace(
@@ -239,17 +247,6 @@ import { recordCalendarEventOverride } from "../calendarEventVisibility.mjs";
     if (["live", "published live"].includes(raw)) return "published";
     if (raw === "canceled") return "cancelled";
     return raw;
-  }
-
-  function isGoogleDriveLink(value) {
-    try {
-      const url = new URL(String(value || "").trim());
-      return url.protocol === "https:" &&
-        ["drive.google.com", "docs.google.com"].includes(url.hostname.toLowerCase()) &&
-        url.pathname !== "/";
-    } catch {
-      return false;
-    }
   }
 
   function hasTrueFlag(value) {
@@ -3167,39 +3164,85 @@ import { recordCalendarEventOverride } from "../calendarEventVisibility.mjs";
     }
   }
 
-  async function handleReplaceFile(eventId, fileId, driveUrl) {
-    if (!isGoogleDriveLink(driveUrl)) {
-      throw new Error("Provide a valid Google Drive link.");
+  async function handleReplaceFile(eventId, fileId, file) {
+    if (!(file instanceof File)) throw new Error("Choose a replacement document.");
+    const extension = file.name.split(".").pop()?.toLowerCase();
+    const acceptedExtensions = new Set(["pdf", "docx", "png", "jpg", "jpeg"]);
+    const acceptedMimeTypes = new Set([
+      "application/pdf",
+      "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      "image/png",
+      "image/jpeg",
+    ]);
+    const expectedMimeType = {
+      pdf: "application/pdf",
+      docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      png: "image/png",
+      jpg: "image/jpeg",
+      jpeg: "image/jpeg",
+    }[extension];
+    if (!acceptedExtensions.has(extension) ||
+        file.type && (!acceptedMimeTypes.has(file.type) || file.type !== expectedMimeType)) {
+      throw new Error("Choose a PDF, DOCX, PNG, or JPG file.");
     }
+    if (file.size > 10 * 1024 * 1024) throw new Error("File must be 10 MB or smaller.");
+    if (!storage || !organizerId) throw new Error("Document uploads are currently unavailable.");
+    const mimeType = file.type || ({
+      pdf: "application/pdf",
+      docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      png: "image/png",
+      jpg: "image/jpeg",
+      jpeg: "image/jpeg",
+    })[extension];
+    const safeName = file.name.replace(/[\\/:*?"<>|#%]+/g, "_").slice(0, 120);
+    const storagePath = `proposals/${organizerId}/${Date.now()}_replacement_${safeName}`;
+    const uploadedFileRef = storageRef(storage, storagePath);
+    let uploadCompleted = false;
     try {
       const event = organizerEvents.find((item) => String(item.eventId || item.id) === String(eventId));
       if (!event) throw new Error("This event is no longer available.");
       const approval = getApprovalForEvent(event);
       const currentFile = approval?.files?.[fileId];
       if (!currentFile) throw new Error("This approval document could not be found.");
-      const fileName = currentFile.name || "Attached document";
-      if (functions) {
-        const replaceFn = httpsCallable(functions, "replaceFile");
-        await replaceFn({
-          eventId,
-          fileId,
-          path: driveUrl,
-          name: fileName,
-        });
-      }
+      const fileName = file.name;
+      if (!functions) throw new Error("Document replacement is currently unavailable.");
+      await uploadBytes(uploadedFileRef, file, { contentType: mimeType });
+      uploadCompleted = true;
+      const downloadURL = await getDownloadURL(uploadedFileRef);
+      const replaceFn = httpsCallable(functions, "replaceFile");
+      await replaceFn({
+        eventId,
+        fileId,
+        path: downloadURL,
+        name: fileName,
+        storagePath,
+        fileSize: file.size,
+        mimeType,
+      });
 
       // Update local memory map
       if (approval && approval.files && approval.files[fileId]) {
         approval.files[fileId].status = "ok";
-        approval.files[fileId].path = driveUrl;
+        approval.files[fileId].name = fileName;
+        approval.files[fileId].fileName = fileName;
+        approval.files[fileId].path = downloadURL;
+        approval.files[fileId].url = downloadURL;
+        approval.files[fileId].storagePath = storagePath;
+        approval.files[fileId].fileSize = file.size;
+        approval.files[fileId].mimeType = mimeType;
         approval.files[fileId].note = "";
       }
 
       renderTrackerContent(event, getHistoryBasedApproval(event));
       trackerReplaceForm.hidden = true;
-      trackerReplaceDriveLink.value = "";
-      window.alert(`The Google Drive link for "${fileName}" has replaced the flagged document.`);
+      trackerReplaceFile.value = "";
+      window.alert(`The uploaded file "${fileName}" has replaced the flagged document.`);
     } catch (err) {
+      if (uploadCompleted) {
+        await deleteObject(uploadedFileRef).catch((cleanupError) => {
+          console.error("[EventTracker] Could not clean up the failed replacement upload:", cleanupError);
+        });
+      }
       console.error("Replace file error:", err);
       throw err;
     }
@@ -3354,18 +3397,18 @@ import { recordCalendarEventOverride } from "../calendarEventVisibility.mjs";
       }
     });
 
-    // Replace the flagged document with a validated Google Drive link.
+    // Replace the flagged document with a validated file upload.
     trackerDocsList?.addEventListener("click", (e) => {
       const replaceBtn = e.target.closest(".tracker-btn-replace");
       if (!replaceBtn) return;
       const fileId = replaceBtn.dataset.fileId;
       if (!fileId) return;
       activeReplacingFileId = fileId;
-      trackerReplaceDriveLink.value = "";
-      trackerReplaceDriveError.textContent = "";
-      trackerReplaceDriveError.hidden = true;
+      trackerReplaceFile.value = "";
+      trackerReplaceFileError.textContent = "";
+      trackerReplaceFileError.hidden = true;
       trackerReplaceForm.hidden = false;
-      trackerReplaceDriveLink.focus();
+      trackerReplaceFile.focus();
     });
 
     btnTrackerReplaceCancel?.addEventListener("click", () => {
@@ -3374,21 +3417,21 @@ import { recordCalendarEventOverride } from "../calendarEventVisibility.mjs";
     });
 
     btnTrackerReplaceConfirm?.addEventListener("click", async () => {
-      const driveUrl = trackerReplaceDriveLink.value.trim();
-      if (!isGoogleDriveLink(driveUrl)) {
-        trackerReplaceDriveError.textContent = "Enter a valid Google Drive link.";
-        trackerReplaceDriveError.hidden = false;
-        trackerReplaceDriveLink.focus();
+      const file = trackerReplaceFile.files?.[0];
+      if (!file) {
+        trackerReplaceFileError.textContent = "Choose a replacement document.";
+        trackerReplaceFileError.hidden = false;
+        trackerReplaceFile.focus();
         return;
       }
       if (!activeTrackingEventId || !activeReplacingFileId) return;
       btnTrackerReplaceConfirm.disabled = true;
       try {
-        await handleReplaceFile(activeTrackingEventId, activeReplacingFileId, driveUrl);
+        await handleReplaceFile(activeTrackingEventId, activeReplacingFileId, file);
         activeReplacingFileId = null;
       } catch (error) {
-        trackerReplaceDriveError.textContent = error.message || "Could not replace the document link.";
-        trackerReplaceDriveError.hidden = false;
+        trackerReplaceFileError.textContent = error.message || "Could not upload the replacement document.";
+        trackerReplaceFileError.hidden = false;
       } finally {
         btnTrackerReplaceConfirm.disabled = false;
       }

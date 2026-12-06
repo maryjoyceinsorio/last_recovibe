@@ -21,6 +21,10 @@ import {
   where,
 } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 import { deleteObject, getDownloadURL, getStorage, ref as storageRef, uploadBytes } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-storage.js";
+import {
+  createDocumentUploadSlots,
+  createOptionalDocumentUploader,
+} from "../documentUpload.js";
 
 const FAVORITES_LIMIT = 5;
 const storage = app ? getStorage(app) : null;
@@ -450,7 +454,7 @@ loadCachedOrganizations();
     selectedCategories: [],
     participatingFaculty: [],
     participantDocs: [],
-    adminDocsLink: "",
+    adminDocuments: [],
     conflict: null,
     highlightedFields: new Set(),
     categoryDropdownOpen: false,
@@ -471,6 +475,8 @@ loadCachedOrganizations();
     reuseError: null,
     selectedApprovers: systemApprovalStages.map((s) => s.id),
   };
+  let proposalDocumentUploader = null;
+  let participantDocumentUploader = null;
 
   const autoPartnerTargetDepartments = new Set();
   function getPartnerOrganizationDepartment(organization) {
@@ -2328,7 +2334,6 @@ loadCachedOrganizations();
                   <h3 class="ce-admin-docs-title">Documents for Admin review</h3>
                 </div>
                 <div class="ce-admin-docs-list" id="adminDocsList">
-                  <!-- Google Drive link input rendered here -->
                 </div>
               </div>
 
@@ -2337,15 +2342,7 @@ loadCachedOrganizations();
                 <div class="ce-dropzone-title-bar">
                   <h3 class="ce-dropzone-title">Participant Documents <small>(Optional)</small></h3>
                 </div>
-                <label class="sr-only" for="participantDocsLinks">Participant document Google Drive link</label>
-                <input id="participantDocsLinks"
-                       name="participantDocsLinks"
-                       type="url"
-                       pattern="^https:\\/\\/(drive|docs)\\.google\\.com\\/.*$"
-                       placeholder="https://drive.google.com/..."
-                       aria-describedby="hint-participantDocsLinks error-participantDocs">
-                <small class="ce-hint" id="hint-participantDocsLinks">Set access to “Anyone with the link can view”.</small>
-                <p class="ce-error ce-dropzone-error" id="error-participantDocs" hidden></p>
+                <div id="participantDocsUploader"></div>
               </div>
             </section>
           </form>
@@ -2588,7 +2585,14 @@ loadCachedOrganizations();
       state.participatingFaculty = [];
     }
 
-    state.adminDocsLink = getAdminDocsLink(ev);
+    state.adminDocuments = Array.isArray(ev.adminDocuments)
+      ? ev.adminDocuments.filter((item) => item && typeof item === "object" && item.slot)
+      : Array.isArray(ev.approvalDocuments)
+        ? ev.approvalDocuments.filter((item) => item && typeof item === "object" && item.slot)
+        : [];
+    state.participantDocs = Array.isArray(ev.participantDocuments)
+      ? [...ev.participantDocuments]
+      : [];
 
     state.targetAudience = normalizeTargetAudience(ev.targetAudience);
     state.targetDepartments = Array.isArray(ev.targetDepartments) ? [...ev.targetDepartments] : [];
@@ -2813,6 +2817,7 @@ loadCachedOrganizations();
           );
 
           let downloadUrl = existingUrl || "";
+          let storagePath = file.storagePath || "";
           if (fileBlob) {
             if (!storage) throw new Error("Firebase Storage is not configured.");
             if (fileBlob.size > 10 * 1024 * 1024) {
@@ -2824,11 +2829,15 @@ loadCachedOrganizations();
             if (cached) {
               downloadUrl = cached;
             } else {
-              const uniqueName = `${Date.now()}-${crypto.randomUUID()}-${sanitizeStorageFileName(file.name)}`;
-              const objectRef = storageRef(storage, `events/${uid}/attachments/${uniqueName}`);
+              const timestamp = Date.now();
+              const fileName = sanitizeStorageFileName(file.fileName || file.name);
+              storagePath = file.slot
+                ? `proposals/${uid}/${timestamp}_${sanitizeStorageFileName(file.slot)}_${fileName}`
+                : `events/${uid}/attachments/${timestamp}-${crypto.randomUUID()}-${fileName}`;
+              const objectRef = storageRef(storage, storagePath);
               try {
                 await uploadBytes(objectRef, fileBlob, {
-                  contentType: file.mime || fileBlob.type || "application/octet-stream",
+                  contentType: file.mimeType || file.mime || fileBlob.type || "application/octet-stream",
                 });
                 uploadedRefs.push(objectRef);
                 downloadUrl = await getDownloadURL(objectRef);
@@ -2854,6 +2863,12 @@ loadCachedOrganizations();
           if (downloadUrl) {
             cleanFile.url = downloadUrl;
             cleanFile.path = downloadUrl;
+            cleanFile.downloadURL = downloadUrl;
+            cleanFile.fileName = cleanFile.fileName || cleanFile.name || "attachment";
+            cleanFile.fileSize = cleanFile.fileSize ?? cleanFile.size ?? fileBlob?.size ?? 0;
+            cleanFile.mimeType = cleanFile.mimeType || cleanFile.mime || fileBlob?.type || "application/octet-stream";
+            cleanFile.uploadedAt = cleanFile.uploadedAt || new Date().toISOString();
+            if (storagePath) cleanFile.storagePath = storagePath;
           } else {
             if (typeof cleanFile.path === "string" && cleanFile.path.startsWith("data:")) {
               delete cleanFile.path;
@@ -3107,19 +3122,6 @@ loadCachedOrganizations();
     setupNoNumbersInput("contactName", "contactNameNoNumbersHint");
     setupAudienceAndCollaboration();
     setupApproverChain();
-    const participantDocsInput = document.getElementById("participantDocsLinks");
-    if (participantDocsInput) {
-      participantDocsInput.value = getParticipantDocumentUrls(state.participantDocs)
-        .filter(isGoogleDriveLink)
-        .find(Boolean) || "";
-      syncParticipantDocumentLinks();
-      participantDocsInput.addEventListener("input", () => {
-        syncParticipantDocumentLinks();
-        state.dirty = true;
-        clearFieldError("participantDocs");
-        updateAllReadinessChecks();
-      });
-    }
     renderAdminDocuments();
 
     // Cancel Button with Confirmation Modal
@@ -3200,10 +3202,10 @@ loadCachedOrganizations();
             if (state.isActionBusy) return;
             state.isActionBusy = true;
             setRequestBusy(btnSubmit, true, "Submit for Approval");
+            let uploadStarted = false;
             try {
-              const adminDocsLink = document.getElementById("adminDocsLink").value.trim();
-              if (!isGoogleDriveLink(adminDocsLink)) {
-                throw new Error("Enter a valid Google Drive or Google Docs link for admin review.");
+              if (!proposalDocumentUploader?.isValid()) {
+                throw new Error("Upload the Concept Paper, Program Flow, and Permission to Conduct Activity.");
               }
               if (!db || !isFirebaseConfigured) {
                 throw new Error("Event submission is unavailable because Firestore is not configured.");
@@ -3217,7 +3219,6 @@ loadCachedOrganizations();
               const submittedAt = new Date().toISOString();
               const firestorePayload = sanitizeFirestoreValue({
                 ...formPayload,
-                adminDocuments: adminDocsLink,
                 status: "pending",
                 organizerUid,
                 organizerId: organizerUid,
@@ -3228,6 +3229,9 @@ loadCachedOrganizations();
                 endAt: `${formPayload.dateEnd || formPayload.date || ""} ${formPayload.timeEnd || ""}`.trim(),
                 approvers: [...state.selectedApprovers],
               });
+              proposalDocumentUploader.setUploading(true);
+              participantDocumentUploader?.setUploading(true);
+              uploadStarted = true;
               const { payload: eventPayload, uploadedRefs } = await uploadEventAttachments(
                 firestorePayload,
                 organizerUid,
@@ -3257,6 +3261,10 @@ loadCachedOrganizations();
                 });
                 throw writeError;
               }
+              state.adminDocuments = Array.isArray(eventPayload.adminDocuments) ? eventPayload.adminDocuments : [];
+              state.participantDocs = Array.isArray(eventPayload.participantDocuments) ? eventPayload.participantDocuments : [];
+              proposalDocumentUploader.setDocuments(state.adminDocuments);
+              participantDocumentUploader?.setDocuments(state.participantDocs);
               const savedEvent = {
                 ...eventPayload,
                 id: eventId,
@@ -3277,6 +3285,10 @@ loadCachedOrganizations();
               showToast(successNotice);
               location.href = `${redirectListUrl}?new=${encodeURIComponent(eventId)}`;
             } catch (error) {
+              if (uploadStarted) {
+                proposalDocumentUploader?.setUploadError(error?.message || "Upload failed. Please try again.");
+                participantDocumentUploader?.setUploading(false);
+              }
               console.error("Could not save event to Firestore:", {
                 code: error?.code || "unknown",
                 message: error?.message || String(error),
@@ -5010,83 +5022,29 @@ loadCachedOrganizations();
     return results;
   }
 
-  function isGoogleDriveLink(value) {
-    try {
-      const url = new URL(String(value || "").trim());
-      if (url.protocol !== "https:") return false;
-      const host = url.hostname.toLowerCase();
-      const path = url.pathname;
-      if (host === "drive.google.com") {
-        return /\/(?:file\/d|folders)\/[^/]+/.test(path) ||
-          /\/drive\/(?:u\/\d+\/)?folders\/[^/]+/.test(path) ||
-          (/\/(?:open|uc)$/.test(path) && Boolean(url.searchParams.get("id")));
-      }
-      return host === "docs.google.com" &&
-        (/\/(?:document|spreadsheets|presentation)\/(?:u\/\d+\/)?d\/[^/]+/.test(path) ||
-          /\/forms\/(?:u\/\d+\/)?d\/(?:e\/)?[^/]+/.test(path));
-    } catch {
-      return false;
-    }
-  }
-
-  function getParticipantDocumentUrls(value) {
-    const records = Array.isArray(value) ? value : value ? [value] : [];
-    return records.flatMap((record) => {
-      if (typeof record === "string") return record.split(/\r?\n/).map((url) => url.trim()).filter(Boolean);
-      if (!record || typeof record !== "object") return [];
-      const url = record.url || record.href || record.downloadURL || record.downloadUrl || record.fileUrl || record.path || "";
-      return url ? [String(url).trim()] : [];
-    });
-  }
-
-  function syncParticipantDocumentLinks() {
-    const input = document.getElementById("participantDocsLinks");
-    const url = input?.value.trim() || "";
-    state.participantDocs = url ? [{
-      name: "Participant Documents",
-      url,
-      type: "Google Drive",
-    }] : [];
-  }
-
-  function getAdminDocsLink(eventData) {
-    const sources = [eventData?.adminDocuments, eventData?.approvalDocuments, eventData?.adminDocsLink];
-    const findLink = (value) => {
-      if (typeof value === "string") return isGoogleDriveLink(value) ? value : "";
-      if (Array.isArray(value)) return value.map(findLink).find(Boolean) || "";
-      if (!value || typeof value !== "object") return "";
-      const directLink = value.url || value.href || value.path || value.downloadURL || value.downloadUrl || "";
-      if (isGoogleDriveLink(directLink)) return directLink;
-      return Object.values(value).map(findLink).find(Boolean) || "";
-    };
-    return sources.map(findLink).find(Boolean) || "";
-  }
-
   function renderAdminDocuments() {
     const container = document.getElementById("adminDocsList");
     if (!container) return;
-
-    container.innerHTML = `
-      <div class="ce-field ce-field--full" id="wrap-adminDocsLink">
-        <label for="adminDocsLink">Google Drive folder/document link <span class="ce-req">*</span></label>
-        <input id="adminDocsLink"
-               name="adminDocsLink"
-               type="url"
-               pattern="^https:\\/\\/(drive|docs)\\.google\\.com\\/.*$"
-               placeholder="https://drive.google.com/..."
-               required
-               aria-describedby="hint-adminDocsLink error-adminDocsLink">
-        <small class="ce-hint" id="hint-adminDocsLink">Use one folder/document link for the Concept Paper, Program Flow, and Permission to Conduct Activity. Access: “Anyone with the link can view”.</small>
-        <p class="ce-error" id="error-adminDocsLink" hidden></p>
-      </div>
-    `;
-    const input = document.getElementById("adminDocsLink");
-    input.value = state.adminDocsLink || "";
-    input.addEventListener("input", () => {
-      state.adminDocsLink = input.value.trim();
-      state.dirty = true;
-      updateAllReadinessChecks();
+    proposalDocumentUploader = createDocumentUploadSlots({
+      container,
+      documents: state.adminDocuments,
+      onChange: (documents) => {
+        state.adminDocuments = documents;
+        state.dirty = true;
+        updateAllReadinessChecks();
+      },
     });
+    const participantContainer = document.getElementById("participantDocsUploader");
+    if (participantContainer) {
+      participantDocumentUploader = createOptionalDocumentUploader({
+        container: participantContainer,
+        documents: state.participantDocs,
+        onChange: (documents) => {
+          state.participantDocs = documents;
+          state.dirty = true;
+        },
+      });
+    }
   }
 
   // 25. Reusable Drag & Drop File Upload Component
@@ -5964,19 +5922,22 @@ loadCachedOrganizations();
       });
     }
 
-    // 8. Admin review documents link
-    const approvalPass = isGoogleDriveLink(state.adminDocsLink || "");
+    // 8. Required admin review documents
+    const approvalPass = proposalDocumentUploader?.hasAllDocuments() ||
+      ["concept-paper", "program-flow", "permission-to-conduct"].every((slot) =>
+        state.adminDocuments.some((document) => document.slot === slot),
+      );
     const checkMsg = approvalPass
-      ? "Google Drive proposal link provided"
-      : "Provide a Google Drive or Google Docs link for admin review";
+      ? "All three admin review documents are attached"
+      : "Upload the Concept Paper, Program Flow, and Permission to Conduct Activity";
     setCheckStatus("check-approvalDocs", approvalPass, checkMsg);
     if (approvalPass) {
       readyCount++;
     } else {
       failingChecks.push({
-        id: "adminDocsLink",
-        label: "Admin proposal documents link",
-        message: "Provide a Google Drive or Google Docs link for admin review.",
+        id: "adminDocsList",
+        label: "Admin proposal documents",
+        message: "Upload all three required admin review documents.",
       });
     }
 
@@ -6048,7 +6009,7 @@ loadCachedOrganizations();
       let inputEl = document.getElementById(id);
       if (!inputEl) {
         if (id === "approvalDocs") inputEl = document.getElementById("dropzoneApproval");
-        else if (id === "participantDocs") inputEl = document.getElementById("participantDocsLinks");
+        else if (id === "participantDocs") inputEl = document.getElementById("participantDocsUploader");
         else if (id === "facultyChips") inputEl = document.getElementById("facultySearchInput");
       }
       if (errEl) {
@@ -6290,14 +6251,9 @@ loadCachedOrganizations();
     }
 
     // 12. Admin Review Documents
-    const adminDocsLink = document.getElementById("adminDocsLink")?.value.trim() || "";
-    if (!isGoogleDriveLink(adminDocsLink)) {
-      markError("adminDocsLink", "Enter a valid Google Drive or Google Docs link.");
-      showToast("Provide a valid Google Drive or Google Docs link for admin review.");
-    }
-    const participantUrl = document.getElementById("participantDocsLinks")?.value.trim() || "";
-    if (participantUrl && !isGoogleDriveLink(participantUrl)) {
-      markError("participantDocs", "Enter a valid Google Drive link with viewing access enabled.");
+    if (!proposalDocumentUploader?.isValid()) {
+      isValid = false;
+      showToast("Upload the Concept Paper, Program Flow, and Permission to Conduct Activity.");
     }
     const registeredFaculty = loadFacultyPool();
     if (state.participatingFaculty.some((selected) =>
@@ -6410,7 +6366,7 @@ loadCachedOrganizations();
     let inputEl = document.getElementById(id);
     if (!inputEl) {
       if (id === "approvalDocs") inputEl = document.getElementById("dropzoneApproval");
-      else if (id === "participantDocs") inputEl = document.getElementById("participantDocsLinks");
+      else if (id === "participantDocs") inputEl = document.getElementById("participantDocsUploader");
       else if (id === "facultyChips") inputEl = document.getElementById("facultySearchInput");
     }
     if (errEl) {
@@ -6427,7 +6383,10 @@ loadCachedOrganizations();
   // 29. Save Draft & Submit Event Handlers
   function serializeEvent(status) {
     const form = document.getElementById("createEventMainForm");
-    syncParticipantDocumentLinks();
+    const isDraft = String(status || "").toLowerCase().includes("draft");
+    const persistedDocuments = (documents) => documents.filter((document) =>
+      !isDraft || Boolean(document.url || document.downloadURL),
+    );
     const id = state.editingEventId || `${isOrganizerPage ? "org" : "tch"}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     const nowISO = new Date().toISOString();
 
@@ -6526,10 +6485,10 @@ loadCachedOrganizations();
       contactName: form?.contactName?.value.trim() || "",
       contactEmail: form?.contactEmail?.value.trim() || "",
       contactPhone: cleanPhone,
-      participantDocuments: [...state.participantDocs],
-      attachments: [...state.participantDocs],
-      approvalDocuments: document.getElementById("adminDocsLink")?.value.trim() || state.adminDocsLink || "",
-      adminDocuments: document.getElementById("adminDocsLink")?.value.trim() || state.adminDocsLink || "",
+      participantDocuments: persistedDocuments(state.participantDocs),
+      attachments: persistedDocuments(state.participantDocs),
+      approvalDocuments: persistedDocuments(state.adminDocuments),
+      adminDocuments: persistedDocuments(state.adminDocuments),
       targetAudience: normalizeTargetAudience(form?.targetAudience?.value || state.targetAudience),
       isCollaboration: Boolean(state.isCollaboration),
       partnerOrganizations: [...(state.partnerOrganizations || [])],
@@ -6577,14 +6536,14 @@ loadCachedOrganizations();
       state.mode = "new";
       state.selectedCategories = Array.isArray(target.categories) ? [...target.categories] : [];
       state.participatingFaculty = Array.isArray(target.participatingFaculty) ? [...target.participatingFaculty] : [];
-      state.participantDocs = getParticipantDocumentUrls(target.participantDocuments || target.attachments)
-        .filter(isGoogleDriveLink)
-        .map((url, index) => ({
-          name: `Participant Document ${index + 1}`,
-          url,
-          type: "Google Drive",
-        }));
-      state.adminDocsLink = getAdminDocsLink(target);
+      state.participantDocs = Array.isArray(target.participantDocuments || target.attachments)
+        ? [...(target.participantDocuments || target.attachments)]
+        : [];
+      state.adminDocuments = Array.isArray(target.adminDocuments)
+        ? target.adminDocuments.filter((item) => item && typeof item === "object" && item.slot)
+        : Array.isArray(target.approvalDocuments)
+          ? target.approvalDocuments.filter((item) => item && typeof item === "object" && item.slot)
+          : [];
       state.deadlineManuallyEdited = true;
       state.targetAudience = normalizeTargetAudience(target.targetAudience);
       state.targetDepartments = Array.isArray(target.targetDepartments) ? [...target.targetDepartments] : [];

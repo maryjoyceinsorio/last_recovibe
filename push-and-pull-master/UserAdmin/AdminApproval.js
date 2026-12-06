@@ -2104,24 +2104,47 @@ import { eventBoundaryMillis } from "../UserEventOrganizer/eventOrganizerDashboa
   }
 
   function getAdminDocumentsLink(value) {
-    const findLink = (candidate) => {
-      if (typeof candidate === "string") {
-        try {
-          const parsed = new URL(candidate);
-          return parsed.protocol === "https:" &&
-            ["drive.google.com", "docs.google.com"].includes(parsed.hostname.toLowerCase())
-            ? parsed.href
-            : "";
-        } catch {
-          return "";
-        }
+    return getAdminDocumentRecords(value)[0]?.href || "";
+  }
+
+  function getAdminDocumentRecords(value) {
+    const records = new Map();
+    const safeUrl = (candidate) => {
+      try {
+        const parsed = new URL(String(candidate || ""));
+        const host = parsed.hostname.toLowerCase();
+        return parsed.protocol === "https:" &&
+          (["drive.google.com", "docs.google.com", "firebasestorage.googleapis.com", "storage.googleapis.com"].includes(host) ||
+            host.endsWith(".firebasestorage.app"))
+          ? parsed.href
+          : "";
+      } catch {
+        return "";
       }
-      if (Array.isArray(candidate)) return candidate.map(findLink).find(Boolean) || "";
-      if (!candidate || typeof candidate !== "object") return "";
-      const directLink = findLink(candidate.url || candidate.href || candidate.path || candidate.downloadURL || candidate.downloadUrl);
-      return directLink || Object.values(candidate).map(findLink).find(Boolean) || "";
     };
-    return findLink(value);
+    const visit = (candidate, fallbackName) => {
+      if (typeof candidate === "string") {
+        candidate.split(/\r?\n/).forEach((line) => {
+          const href = safeUrl(line.trim());
+          if (href && !records.has(href)) records.set(href, { name: fallbackName || "Supporting document", href });
+        });
+        return;
+      }
+      if (Array.isArray(candidate)) {
+        candidate.forEach((item, index) => visit(item, item?.fileName || item?.name || `${fallbackName || "Supporting document"} ${index + 1}`));
+        return;
+      }
+      if (!candidate || typeof candidate !== "object") return;
+      const name = candidate.fileName || candidate.name || candidate.label || fallbackName || "Supporting document";
+      const href = safeUrl(candidate.url || candidate.downloadURL || candidate.downloadUrl || candidate.fileUrl || candidate.href);
+      if (href) {
+        records.set(href, { name, href });
+        return;
+      }
+      Object.entries(candidate).forEach(([key, item]) => visit(item, key));
+    };
+    visit(value, "Supporting document");
+    return [...records.values()];
   }
 
   function renderEventDetails(event, approvalFiles = []) {
@@ -2143,8 +2166,10 @@ import { eventBoundaryMillis } from "../UserEventOrganizer/eventOrganizerDashboa
     const safeDriveUrl = (value) => {
       try {
         const url = new URL(String(value || ""));
+        const host = url.hostname.toLowerCase();
         return url.protocol === "https:" &&
-          ["drive.google.com", "docs.google.com"].includes(url.hostname.toLowerCase())
+          (["drive.google.com", "docs.google.com", "firebasestorage.googleapis.com", "storage.googleapis.com"].includes(host) ||
+            host.endsWith(".firebasestorage.app"))
           ? url.href
           : "";
       } catch {
@@ -2181,7 +2206,7 @@ import { eventBoundaryMillis } from "../UserEventOrganizer/eventOrganizerDashboa
       ? `<div class="student-event-attachments">${documents.map(({ name, href }) => `
           <div class="student-event-attachment">
             <span class="student-event-attachment-label"><strong>${esc(actionLabel)}</strong><small>${esc(name)}</small></span>
-            <a href="${esc(href)}" target="_blank" rel="noopener noreferrer" aria-label="Open ${esc(name)} in Google Drive">Open Google Drive</a>
+            <a href="${esc(href)}" target="_blank" rel="noopener noreferrer" aria-label="Open ${esc(name)}">Open document</a>
           </div>`).join("")}</div>`
       : `<p>Not specified</p>`;
     const listMarkup = (value) => {
@@ -2648,9 +2673,13 @@ import { eventBoundaryMillis } from "../UserEventOrganizer/eventOrganizerDashboa
                 ? "Preview proposal"
                 : "Review Proposal";
             const buttonAction = event.queueSource === "rtdb" ? "review" : "review-firestore";
-            const adminDocumentsLink = event.queueSource === "rtdb"
-              ? ""
-              : getAdminDocumentsLink(event.adminDocuments);
+            const adminDocuments = event.queueSource === "rtdb"
+              ? []
+              : getAdminDocumentRecords(
+                  Array.isArray(event.adminDocuments) && event.adminDocuments.length
+                    ? event.adminDocuments
+                    : event.adminDocuments || event.approvalDocuments,
+                );
             const eventDate = event.queueSource === "rtdb"
               ? formatQueueDate(event.date)
               : formatQueueDate(event.date || event.dateStart || event.startAt);
@@ -2703,10 +2732,10 @@ import { eventBoundaryMillis } from "../UserEventOrganizer/eventOrganizerDashboa
                   <div class="queue-card-meta-item"><span>${esc(eventDate)}</span></div>
                   <div class="queue-card-meta-item"><span>${esc(eventVenue)}</span></div>
                 </div>`;
-            const secondaryAction = readOnly && !isIncoming && !isReviewed
-              ? adminDocumentsLink
-                ? `<a class="btn-queue-review" href="${esc(adminDocumentsLink)}" target="_blank" rel="noopener noreferrer">Review admin documents</a>`
-                : `<span role="status">No valid Google Drive link was provided.</span>`
+            const secondaryAction = !isIncoming && !isReviewed
+              ? adminDocuments.length
+                ? `<div class="queue-document-links" aria-label="Admin review documents">${adminDocuments.map(({ href, name }) => `<a class="btn-queue-review" href="${esc(href)}" target="_blank" rel="noopener noreferrer">Open ${esc(name)}</a>`).join("")}</div>`
+                : `<span role="status">No admin review documents were uploaded.</span>`
               : "";
             const cardFooter = `<div class="queue-card-footer">
                   <button type="button" class="btn-queue-review" data-action="${buttonAction}" data-id="${esc(eventId)}" data-read-only="${readOnly}">${actionLabel}</button>
@@ -3528,7 +3557,7 @@ import { eventBoundaryMillis } from "../UserEventOrganizer/eventOrganizerDashboa
                   <div class="review-doc-status ${hasRevision ? "has-note" : ""}">
                     ${hasRevision ? `Changes requested: "${esc(f.note)}"` : "No changes requested"}
                   </div>
-                  ${driveLink ? `<a href="${esc(driveLink)}" target="_blank" rel="noopener noreferrer">Open Google Drive document</a>` : ""}
+                  ${driveLink ? `<a href="${esc(driveLink)}" target="_blank" rel="noopener noreferrer">Open document</a>` : ""}
                 </div>
               </div>
             </div>

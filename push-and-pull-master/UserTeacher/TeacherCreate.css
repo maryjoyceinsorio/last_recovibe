@@ -1995,6 +1995,124 @@ body.repository-open {
   word-break: break-word;
 }
 
+.proposal-upload-box {
+  display: grid;
+  gap: 12px;
+  padding: 16px;
+  border: 1px solid #d8d3ca;
+  border-radius: 12px;
+  background: #fff;
+}
+
+.proposal-upload-box + .proposal-upload-box {
+  margin-top: 12px;
+}
+
+.proposal-upload-box.has-error {
+  border-color: #b42318;
+}
+
+.proposal-upload-heading,
+.proposal-upload-file,
+.proposal-upload-actions,
+.proposal-upload-list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.proposal-upload-heading label {
+  font-weight: 700;
+}
+
+.proposal-upload-status,
+.proposal-upload-hint,
+.proposal-upload-file-details small {
+  color: #625e57;
+  font-size: 0.875rem;
+}
+
+.proposal-upload-file-details {
+  display: grid;
+  min-width: 0;
+  gap: 4px;
+}
+
+.proposal-upload-file-details strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.proposal-upload-input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  clip-path: inset(50%);
+}
+
+.proposal-upload-button,
+.proposal-upload-remove,
+.proposal-upload-list button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 36px;
+  padding: 7px 12px;
+  border: 1px solid #7a1f2e;
+  border-radius: 8px;
+  background: #fff;
+  color: #7a1f2e;
+  cursor: pointer;
+  font: inherit;
+  font-weight: 600;
+}
+
+.proposal-upload-button:hover,
+.proposal-upload-remove:hover,
+.proposal-upload-list button:hover {
+  background: #f8eef0;
+}
+
+.proposal-upload-button:focus-within,
+.proposal-upload-input:focus-visible + .proposal-upload-error {
+  outline: 2px solid #7a1f2e;
+  outline-offset: 2px;
+}
+
+.proposal-upload-error {
+  margin: 0;
+  color: #b42318;
+  font-size: 0.875rem;
+}
+
+.proposal-upload-error[hidden] {
+  display: none;
+}
+
+.proposal-upload-list {
+  display: grid;
+  gap: 8px;
+  margin: 12px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.proposal-upload-list li {
+  padding: 10px 0;
+  border-bottom: 1px solid #e8e4dd;
+}
+
+.proposal-upload-list li > span:first-child {
+  display: grid;
+  min-width: 0;
+  gap: 4px;
+}
+
 /* Empty Dropzone State */
 .ce-dropzone-empty {
   display: flex;

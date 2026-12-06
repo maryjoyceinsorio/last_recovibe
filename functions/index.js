@@ -2645,6 +2645,11 @@ exports.createEventProposal = functions.region("asia-southeast1").https.onCall(a
     approvalFiles[fileId] = {
       id: fileId,
       name: String(file.name).slice(0, 255),
+      fileName: String(file.fileName || file.name).slice(0, 255),
+      slot: String(file.slot || ""),
+      fileSize: Number(file.fileSize ?? file.size) || 0,
+      mimeType: String(file.mimeType || file.mime || ""),
+      storagePath: String(file.storagePath || ""),
       path: String(file.path || file.url || "").slice(0, 2048),
       status: "ok",
       note: "",
@@ -2714,27 +2719,68 @@ exports.createEventProposal = functions.region("asia-southeast1").https.onCall(a
 });
 
 /**
- * 7. replaceFile({ eventId, fileId, path, name })
+ * 7. replaceFile({ eventId, fileId, path, name, storagePath, fileSize, mimeType })
  */
 exports.replaceFile = functions.region("asia-southeast1").https.onCall(async (data, context) => {
-  const { eventId, fileId, path, name } = data || {};
-  if (!eventId || !fileId || !path) {
-    throw new functions.https.HttpsError("invalid-argument", "Missing required parameters: eventId, fileId, path.");
+  const { eventId, fileId, path, name, storagePath, fileSize, mimeType } = data || {};
+  if (!eventId || !fileId || !path || !storagePath) {
+    throw new functions.https.HttpsError("invalid-argument", "Missing required parameters: eventId, fileId, path, storagePath.");
   }
-  let driveUrl;
+  const { role } = await verifyOrganizerEventOwnership(context.auth, eventId);
+  const normalizedStoragePath = String(storagePath).trim();
+  if (!normalizedStoragePath.startsWith(`proposals/${context.auth.uid}/`)) {
+    throw new functions.https.HttpsError("permission-denied", "The replacement file must be uploaded to your proposal storage folder.");
+  }
+  const allowedMimeTypes = new Set([
+    "application/pdf",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "image/png",
+    "image/jpeg",
+  ]);
+  if (!Number.isFinite(Number(fileSize)) || Number(fileSize) < 1 || Number(fileSize) > 10 * 1024 * 1024 ||
+      !allowedMimeTypes.has(String(mimeType || ""))) {
+    throw new functions.https.HttpsError("invalid-argument", "The replacement must be a PDF, DOCX, PNG, or JPG file up to 10 MB.");
+  }
+
+  let downloadUrl;
   try {
-    driveUrl = new URL(String(path).trim());
+    downloadUrl = new URL(String(path).trim());
   } catch {
-    throw new functions.https.HttpsError("invalid-argument", "Provide a valid Google Drive link.");
+    throw new functions.https.HttpsError("invalid-argument", "Provide a valid Firebase Storage download URL.");
   }
-  if (
-    driveUrl.protocol !== "https:" ||
-    !["drive.google.com", "docs.google.com"].includes(driveUrl.hostname.toLowerCase()) ||
-    driveUrl.pathname === "/"
-  ) {
-    throw new functions.https.HttpsError("invalid-argument", "Provide a valid Google Drive link.");
+  const expectedBucket = admin.storage().bucket().name;
+  const encodedObjectPath = downloadUrl.pathname.match(/^\/v0\/b\/([^/]+)\/o\/(.+)$/);
+  let linkedBucket = "";
+  let linkedObjectPath = "";
+  try {
+    if (encodedObjectPath) {
+      linkedBucket = decodeURIComponent(encodedObjectPath[1]);
+      linkedObjectPath = decodeURIComponent(encodedObjectPath[2]);
+    }
+  } catch {
+    linkedBucket = "";
+    linkedObjectPath = "";
   }
-  await verifyOrganizerEventOwnership(context.auth, eventId);
+  if (downloadUrl.protocol !== "https:" ||
+      downloadUrl.hostname.toLowerCase() !== "firebasestorage.googleapis.com" ||
+      !encodedObjectPath ||
+      linkedBucket !== expectedBucket ||
+      linkedObjectPath !== normalizedStoragePath) {
+    throw new functions.https.HttpsError("invalid-argument", "The URL must point to the uploaded Firebase Storage replacement file.");
+  }
+
+  const storageFile = admin.storage().bucket().file(normalizedStoragePath);
+  let storedMetadata;
+  try {
+    [storedMetadata] = await storageFile.getMetadata();
+  } catch (error) {
+    throw new functions.https.HttpsError("not-found", "The replacement file could not be found in Firebase Storage.");
+  }
+  if (Number(storedMetadata.size) !== Number(fileSize) ||
+      storedMetadata.contentType !== mimeType ||
+      Number(storedMetadata.size) > 10 * 1024 * 1024) {
+    throw new functions.https.HttpsError("failed-precondition", "The uploaded file metadata did not match the replacement request.");
+  }
 
   const fileRef = admin.database().ref(`approvals/${eventId}/files/${fileId}`);
   const snap = await fileRef.once("value");
@@ -2746,7 +2792,12 @@ exports.replaceFile = functions.region("asia-southeast1").https.onCall(async (da
   const now = Date.now();
 
   await fileRef.update({
-    path: driveUrl.href,
+    path: downloadUrl.href,
+    url: downloadUrl.href,
+    storagePath: normalizedStoragePath,
+    fileSize: Number(fileSize),
+    mimeType: String(mimeType),
+    fileName: name || snap.val().name,
     name: name || snap.val().name,
     status: "ok",
     note: "",
@@ -2789,7 +2840,7 @@ exports.resubmitEvent = functions.region("asia-southeast1").https.onCall(async (
     throw new functions.https.HttpsError("failed-precondition", "Please replace every requested document before resubmitting.");
   }
 
-  const callerName = context.auth.token.name || context.auth.token.email || "Event Organizer";
+  const callerName = context.auth.token.name || context.auth.token.email || role || "Event Organizer";
   const now = Date.now();
 
   const members = approvalData.members || {};
@@ -4627,3 +4678,5 @@ exports.setFavorite = functions.region("asia-southeast1").https.onCall(async (da
     replacedEventId: replaceEventId || null,
   });
 });
+
+Object.assign(exports, require("./email-notifications"));

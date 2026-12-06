@@ -463,11 +463,11 @@
               <!-- File rows with note and 'Replace file' button on flagged files -->
             </div>
             <div class="tracker-replace-form" id="trackerReplaceForm" hidden>
-              <label for="trackerReplaceDriveLink">Replacement Google Drive link</label>
-              <input type="url" id="trackerReplaceDriveLink" placeholder="https://drive.google.com/..." aria-describedby="trackerReplaceDriveError" required>
-              <p class="tracker-replace-error" id="trackerReplaceDriveError" role="alert" hidden></p>
+              <label for="trackerReplaceFile">Replacement document</label>
+              <input type="file" id="trackerReplaceFile" accept=".pdf,.docx,.png,.jpg,.jpeg,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,image/png,image/jpeg" aria-describedby="trackerReplaceFileError" required>
+              <p class="tracker-replace-error" id="trackerReplaceFileError" role="alert" hidden></p>
               <div>
-                <button type="button" class="tracker-btn-replace" id="btnTrackerReplaceConfirm">Save link</button>
+                <button type="button" class="tracker-btn-replace" id="btnTrackerReplaceConfirm">Upload replacement</button>
                 <button type="button" class="tracker-btn tracker-btn-outline" id="btnTrackerReplaceCancel">Cancel</button>
               </div>
             </div>
