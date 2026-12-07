@@ -7,12 +7,10 @@ import {
 import {
   collection,
   doc,
-  documentId,
   getDoc,
   getDocs,
   limit,
   onSnapshot,
-  orderBy,
   query,
   startAfter,
   where,
@@ -1733,18 +1731,34 @@ import { eventBelongsToCurrentAccount } from "./eventOrganizerOwnership.js";
         render();
       });
       const eventsRef = collection(db, "events");
-      let allEventsQuery;
-      try {
-        allEventsQuery = query(eventsRef, orderBy(documentId()));
-      } catch (error) {
-        console.error("[Event Organizer All Events] Could not build the ordered events query; using an unordered fallback.", {
-          code: error?.code || "unknown",
-          message: error?.message || String(error),
-        }, error);
-        eventFallbackSources.add("all-events");
-        allEventsQuery = eventsRef;
-      }
-      const eventQueries = [["all-events", allEventsQuery]];
+      const publishedStatuses = [
+        "approved",
+        "Approved",
+        "APPROVED",
+        "published",
+        "Published",
+        "PUBLISHED",
+        "completed",
+        "Completed",
+        "COMPLETED",
+        "rescheduled",
+        "Rescheduled",
+        "RESCHEDULED",
+        "cancelled",
+        "Cancelled",
+        "CANCELLED",
+        "canceled",
+        "Canceled",
+      ];
+      const eventQueries = [
+        ["published-status", query(eventsRef, where("status", "in", publishedStatuses))],
+        ["published-status-field", query(
+          eventsRef,
+          where("publicationStatus", "in", ["published", "Published", "PUBLISHED"]),
+        )],
+        ["published-flag", query(eventsRef, where("published", "==", true))],
+        ["explicit-published-flag", query(eventsRef, where("isPublished", "==", true))],
+      ];
       activeEventQueryBases = eventQueries;
 
       let initialEventOpened = false;
@@ -1895,30 +1909,6 @@ import { eventBelongsToCurrentAccount } from "./eventOrganizerOwnership.js";
       };
       const handleSourceFailure = (source, error, isFallback = false) => {
         logSourceFailure(source, isFallback ? "Fallback" : "Primary", error);
-        if (source === "all-events" && !isFallback &&
-          !eventFallbackSources.has(source)) {
-          eventFallbackSources.add(source);
-          try {
-            const fallbackQuery = collection(db, "events");
-            activeEventQueryBases = activeEventQueryBases.map(
-              ([querySource, baseQuery]) => querySource === source
-                ? [source, fallbackQuery]
-                : [querySource, baseQuery],
-            );
-            console.warn(
-              "[Event Organizer All Events] Retrying the all-events source without orderBy(documentId()).",
-            );
-            const unsubscribe = onSnapshot(
-              query(fallbackQuery, limit(EVENT_PAGE_SIZE)),
-              (snapshot) => handleSourceSnapshot(source, snapshot),
-              (fallbackError) => handleSourceFailure(source, fallbackError, true),
-            );
-            unsubscribeEvents.push(unsubscribe);
-            return;
-          } catch (fallbackError) {
-            logSourceFailure(source, "Fallback subscription", fallbackError);
-          }
-        }
         eventSourcesSettled.add(source);
         eventSourceFailures.add(source);
         refreshEvents();
@@ -1980,88 +1970,23 @@ import { eventBelongsToCurrentAccount } from "./eventOrganizerOwnership.js";
         }
       });
 
-      const accountQuerySpecs = new Map();
-      const addAccountQueryGroup = (field, values) => {
-        const queryValues = [...new Set(
-          values.map((value) => String(value ?? "").trim()).filter(Boolean),
-        )].sort();
-        for (let offset = 0; offset < queryValues.length; offset += 30) {
-          const valueChunk = queryValues.slice(offset, offset + 30);
-          const operator = valueChunk.length === 1 ? "==" : "in";
-          const key = `${field}\u0000${operator}\u0000${valueChunk.join("\u0000")}`;
-          if (!accountQuerySpecs.has(key)) {
-            accountQuerySpecs.set(key, {
-              field,
-              operator,
-              values: valueChunk,
-            });
-          }
-        }
-      };
-      const myEventsOwnerFields = ["organizerUid", "organizerId", "createdBy"];
-      myEventsOwnerFields.forEach((field) =>
-        addAccountQueryGroup(field, [user.uid]),
-      );
-
-      const ownerFields = [
-        ...myEventsOwnerFields,
-        "createdByUid",
-        "authorId",
-        "uid",
-        "userId",
-        "submittedBy",
-        "submittedByUid",
-        "creatorUid",
-        "creatorId",
-        "createdByUserId",
-        "userUid",
-        "ownerId",
-        "ownerUid",
-      ];
-      const ownerIdentifiers = new Set([
-        ...currentOrganizerIdentity.ownerIds,
-        ...currentOrganizerIdentity.ownerEmails,
+      const accountQuerySpecs = new Map([
+        [`organizerUid\u0000==\u0000${user.uid}`, {
+          field: "organizerUid",
+          operator: "==",
+          values: [user.uid],
+        }],
+        [`organizerId\u0000==\u0000${user.uid}`, {
+          field: "organizerId",
+          operator: "==",
+          values: [user.uid],
+        }],
+        [`createdBy\u0000==\u0000${user.uid}`, {
+          field: "createdBy",
+          operator: "==",
+          values: [user.uid],
+        }],
       ]);
-      ownerFields.forEach((field) => {
-        const queryValues = myEventsOwnerFields.includes(field)
-          ? [...ownerIdentifiers].filter((value) => value !== user.uid)
-          : [...ownerIdentifiers];
-        addAccountQueryGroup(field, queryValues);
-      });
-
-      const emailFields = [
-        "organizerEmail",
-        "createdByEmail",
-        "submittedByEmail",
-        "creatorEmail",
-        "ownerEmail",
-        "email",
-      ];
-      emailFields.forEach((field) => {
-        addAccountQueryGroup(
-          field,
-          [...currentOrganizerIdentity.ownerEmails],
-        );
-      });
-
-      const organizationFields = [
-        "organizationId",
-        "orgId",
-        "accountId",
-        "organizationCode",
-        "orgCode",
-        "accountCode",
-        "accountNumber",
-        "organization",
-        "organizationName",
-        "organizerOrganization",
-      ];
-      organizationFields.forEach((field) => {
-        addAccountQueryGroup(
-          field,
-          [...currentOrganizerIdentity.organizationValues],
-        );
-      });
       accountEventSourcesExpected = accountQuerySpecs.size;
       accountQueriesConfigured = true;
 
