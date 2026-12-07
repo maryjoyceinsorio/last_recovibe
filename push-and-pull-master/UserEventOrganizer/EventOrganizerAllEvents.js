@@ -52,7 +52,6 @@ import { eventBelongsToCurrentAccount } from "./eventOrganizerOwnership.js";
   let realtimeDraftsLoaded = true;
   const eventSourcesSettled = new Set();
   const eventSourceFailures = new Set();
-  const eventFallbackSources = new Set();
   const accountEventSourcesSettled = new Set();
   let accountEventSourcesExpected = 0;
   let accountQueriesConfigured = false;
@@ -1697,7 +1696,6 @@ import { eventBelongsToCurrentAccount } from "./eventOrganizerOwnership.js";
       realtimeDraftsLoaded = !rtdb;
       eventSourcesSettled.clear();
       eventSourceFailures.clear();
-      eventFallbackSources.clear();
       eventCursorsBySource.clear();
       eventSourcesHaveMore.clear();
       activeEventQueryBases = [];
@@ -1902,14 +1900,16 @@ import { eventBelongsToCurrentAccount } from "./eventOrganizerOwnership.js";
         eventSourceFailures.delete(source);
         refreshEvents();
       };
-      const logSourceFailure = (source, phase, error) => {
-        console.error(`[Event Organizer All Events] ${phase} query failed for ${source}:`, {
+      const logSourceFailure = (source, error) => {
+        console.error(`[Event Organizer All Events] Query failed for ${source}:`, {
           code: error?.code || "unknown",
           message: error?.message || String(error),
         }, error);
       };
-      const handleSourceFailure = (source, error, isFallback = false) => {
-        logSourceFailure(source, isFallback ? "Fallback" : "Primary", error);
+      const handleSourceFailure = (source, error) => {
+        if (error?.code !== "permission-denied") {
+          logSourceFailure(source, error);
+        }
         eventSourcesSettled.add(source);
         eventSourceFailures.add(source);
         refreshEvents();
@@ -1947,9 +1947,11 @@ import { eventBelongsToCurrentAccount } from "./eventOrganizerOwnership.js";
             refreshEvents();
           },
           (error) => {
-            console.warn("Unable to load current organizer drafts:", {
-              code: error?.code || "unknown",
-            });
+            if (error?.code !== "permission-denied") {
+              console.warn("Unable to load current organizer drafts:", {
+                code: error?.code || "unknown",
+              });
+            }
             realtimeDraftsLoaded = true;
             refreshEvents();
           },
@@ -1958,16 +1960,15 @@ import { eventBelongsToCurrentAccount } from "./eventOrganizerOwnership.js";
       }
 
       eventQueries.forEach(([source, eventsQuery]) => {
-        const isFallback = eventFallbackSources.has(source);
         try {
           const unsubscribe = onSnapshot(
             query(eventsQuery, limit(EVENT_PAGE_SIZE)),
             (snapshot) => handleSourceSnapshot(source, snapshot),
-            (error) => handleSourceFailure(source, error, isFallback),
+            (error) => handleSourceFailure(source, error),
           );
           unsubscribeEvents.push(unsubscribe);
         } catch (error) {
-          handleSourceFailure(source, error, isFallback);
+          handleSourceFailure(source, error);
         }
       });
 
@@ -2012,30 +2013,34 @@ import { eventBelongsToCurrentAccount } from "./eventOrganizerOwnership.js";
             },
             (error) => {
               accountEventSourcesSettled.add(source);
-              console.warn(
-                `[Event Organizer All Events] Account event query failed for ${field}:`,
-                {
-                  code: error?.code || "unknown",
-                  message: error?.message || String(error),
-                  values,
-                },
-                error,
-              );
+              if (error?.code !== "permission-denied") {
+                console.warn(
+                  `[Event Organizer All Events] Account event query failed for ${field}:`,
+                  {
+                    code: error?.code || "unknown",
+                    message: error?.message || String(error),
+                    values,
+                  },
+                  error,
+                );
+              }
               refreshEvents();
             },
           );
           unsubscribeEvents.push(unsubscribe);
         } catch (error) {
           accountEventSourcesSettled.add(source);
-          console.warn(
-            `[Event Organizer All Events] Could not create account event query for ${field}:`,
-            {
-              code: error?.code || "unknown",
-              message: error?.message || String(error),
-              values,
-            },
-            error,
-          );
+          if (error?.code !== "permission-denied") {
+            console.warn(
+              `[Event Organizer All Events] Could not create account event query for ${field}:`,
+              {
+                code: error?.code || "unknown",
+                message: error?.message || String(error),
+                values,
+              },
+              error,
+            );
+          }
         }
       });
       refreshEvents();
