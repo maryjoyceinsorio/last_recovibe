@@ -1,5 +1,18 @@
 (() => {
   const DEBUG = false;
+  [
+    "activeEventsCard",
+    "pendingApprovalCard",
+    "approvedEventsCard",
+    "completedEventsCard",
+  ].forEach((id) => {
+    const card = document.getElementById(id);
+    if (card) {
+      card.addEventListener("click", () => {
+        window.location.href = "EventOrganizerMyEvents.html";
+      });
+    }
+  });
   const allEvents = getOrganizerEvents();
   const organizerId = localStorage.getItem("recovibeOrganizerId");
   const actionRows = document.getElementById("organizerActionRows");

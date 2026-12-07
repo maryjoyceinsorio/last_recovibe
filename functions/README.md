@@ -3,9 +3,14 @@
 The email handlers are registered by `index.js` and implemented in
 `email-notifications.js`. They use Gmail SMTP with Cloud Functions secrets and
 run in `asia-southeast1`. Recipient addresses are read from
-`/users/{uid}/email`. RTDB notification items and Firestore notification
-documents are marked with `emailSent` after successful delivery; reminder
-delivery markers include `reminderSent`.
+`/users/{uid}/email`; student registration confirmations fall back to the
+Firebase Auth user record when profile email or name fields are missing.
+Registration confirmations are sent when a student's
+`/userRegistrations/{uid}/{eventId}` record transitions to `registered`.
+Delivery uses a registration-specific idempotency key and retries transient
+mail failures without affecting the completed registration. RTDB notification
+items and Firestore notification documents are marked with `emailSent` after
+successful delivery; reminder delivery markers include `reminderSent`.
 
 ## Configure Gmail and deploy
 

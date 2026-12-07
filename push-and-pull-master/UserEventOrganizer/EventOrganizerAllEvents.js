@@ -262,9 +262,18 @@ import { eventBelongsToCurrentAccount } from "./eventOrganizerOwnership.js";
 
   async function loadOrganizerAccountProfiles(user) {
     const profileCollections = ["adminUser", "users", "eventOrganizations"];
+    const profileReadTimeout = 2500;
     const profiles = await Promise.all(profileCollections.map(async (name) => {
       try {
-        const snapshot = await getDoc(doc(db, name, user.uid));
+        const snapshot = await Promise.race([
+          getDoc(doc(db, name, user.uid)),
+          new Promise((resolve) => {
+            window.setTimeout(
+              () => resolve({ exists: () => false }),
+              profileReadTimeout,
+            );
+          }),
+        ]);
         return snapshot.exists() ? snapshot.data() : null;
       } catch (error) {
         console.warn(
@@ -1708,17 +1717,21 @@ import { eventBelongsToCurrentAccount } from "./eventOrganizerOwnership.js";
       isLoading = true;
       loadError = "";
       render();
-      const organizerProfiles = await loadOrganizerAccountProfiles(user);
-      if (
-        userGeneration !== authGeneration ||
-        auth.currentUser?.uid !== user.uid
-      ) return;
-      currentOrganizerIdentity = getCurrentOrganizerIdentity(
-        user,
-        organizerProfiles,
-      );
+      currentOrganizerIdentity = getCurrentOrganizerIdentity(user);
       authUserResolved = true;
       render();
+      void loadOrganizerAccountProfiles(user).then((organizerProfiles) => {
+        if (
+          userGeneration !== authGeneration ||
+          auth.currentUser?.uid !== user.uid
+        ) return;
+        currentOrganizerIdentity = getCurrentOrganizerIdentity(
+          user,
+          organizerProfiles,
+        );
+        authUserResolved = true;
+        render();
+      });
       const eventsRef = collection(db, "events");
       let allEventsQuery;
       try {
@@ -1840,10 +1853,7 @@ import { eventBelongsToCurrentAccount } from "./eventOrganizerOwnership.js";
         );
         allLoadedEvents = [...eventsById.values()];
         events = allLoadedEvents;
-        isLoading = eventSourcesSettled.size < eventQueries.length ||
-          !accountQueriesConfigured ||
-          accountEventSourcesSettled.size < accountEventSourcesExpected ||
-          !realtimeDraftsLoaded;
+        isLoading = eventSourcesSettled.size < eventQueries.length;
         loadError = eventSourcesSettled.size === eventQueries.length &&
           eventSourceFailures.size === eventQueries.length &&
           realtimeDraftsLoaded &&

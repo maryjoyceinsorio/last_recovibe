@@ -447,6 +447,169 @@ async function sendStudentAttendanceEmail(eventId, uid, attendance) {
   });
 }
 
+function registrationEventValue(event, keys) {
+  for (const key of keys) {
+    const value = event?.[key] ?? event?.schedule?.[key];
+    if (value !== undefined && value !== null && String(value).trim()) return value;
+  }
+  return "";
+}
+
+function registrationDateLabel(value) {
+  let date;
+  if (value instanceof Date) date = value;
+  else if (typeof value?.toDate === "function") date = value.toDate();
+  else if (typeof value?.seconds === "number") date = new Date(value.seconds * 1000);
+  else if (typeof value === "number") date = new Date(value);
+  else if (typeof value === "string" && value.trim()) {
+    const text = value.trim();
+    const dateOnly = text.match(/^(\d{4}-\d{2}-\d{2})$/);
+    date = new Date(dateOnly ? `${dateOnly[1]}T12:00:00+08:00` : text);
+  }
+  if (!date || Number.isNaN(date.getTime())) {
+    return String(value || "See event details");
+  }
+  return date.toLocaleDateString("en-PH", {
+    dateStyle: "full",
+    timeZone: "Asia/Manila",
+  });
+}
+
+function registrationTimeLabel(value) {
+  let date;
+  if (value instanceof Date) date = value;
+  else if (typeof value?.toDate === "function") date = value.toDate();
+  else if (typeof value?.seconds === "number") date = new Date(value.seconds * 1000);
+  else if (typeof value === "number") date = new Date(value);
+  else if (typeof value === "string" && /T\d{2}:\d{2}/.test(value)) date = new Date(value);
+  if (!date || Number.isNaN(date.getTime())) {
+    return String(value || "See event details");
+  }
+  return date.toLocaleTimeString("en-PH", {
+    hour: "numeric",
+    minute: "2-digit",
+    timeZone: "Asia/Manila",
+  });
+}
+
+async function sendStudentRegistrationEmail(eventId, uid, registration, triggerId) {
+  const [profileSnapshot, eventSnapshot, publicEventSnapshot, firestoreEventSnapshot] =
+    await Promise.all([
+      admin.database().ref(`users/${uid}`).once("value"),
+      admin.database().ref(`events/${eventId}`).once("value"),
+      admin.database().ref(`publicEvents/${eventId}`).once("value"),
+      admin.firestore().collection("events").doc(eventId).get(),
+    ]);
+
+  const profile = profileSnapshot.val() || {};
+  const authUser = profile.email && (profile.fullName || profile.name)
+    ? null
+    : await admin.auth().getUser(uid);
+  const email = String(profile.email || authUser?.email || "").trim();
+  if (!email) throw new Error(`No email address is available for student ${uid}.`);
+  const studentName = String(
+    profile.fullName || profile.name || authUser?.displayName || "Student",
+  ).trim();
+  const event = {
+    ...(firestoreEventSnapshot.exists ? firestoreEventSnapshot.data() || {} : {}),
+    ...(eventSnapshot.val() || {}),
+    ...(publicEventSnapshot.val() || {}),
+  };
+  if (!Object.keys(event).length) {
+    throw new Error(`No event details are available for event ${eventId}.`);
+  }
+
+  const title = String(event.eventName || event.title || event.name || "Event");
+  const organizerUid = String(event.organizerUid || event.organizerId || event.createdBy || "");
+  const organizerValue = event.organizerName || event.eventOrganizer ||
+    event.organizer || event.organization || "";
+  let organizerName = typeof organizerValue === "object"
+    ? String(organizerValue.fullName || organizerValue.name || organizerValue.displayName || "")
+    : String(organizerValue);
+  if (!organizerName || organizerName === organizerUid) {
+    if (organizerUid) {
+      const organizerProfile = (await admin.database().ref(`users/${organizerUid}`).once("value")).val() || {};
+      organizerName = String(organizerProfile.fullName || organizerProfile.name || "");
+    }
+  }
+
+  const startDateValue = registrationEventValue(event, [
+    "dateStart", "date_start", "date", "dateISO", "eventDate", "event_date",
+    "startDate", "start_date", "startAt", "startDateTime",
+  ]);
+  const endDateValue = registrationEventValue(event, [
+    "dateEnd", "date_end", "endDate", "endDateISO", "end_date", "endAt", "endDateTime",
+  ]) || startDateValue;
+  const timeRange = String(event.time || event.eventTime || "").split(/\s*(?:-|–|—| to )\s*/i);
+  const startTimeValue = registrationEventValue(event, [
+    "timeStart", "startTime", "start_time", "startAt", "startDateTime",
+  ]) || timeRange[0] || "";
+  const endTimeValue = registrationEventValue(event, [
+    "timeEnd", "endTime", "end_time", "endAt", "endDateTime",
+  ]) || timeRange[1] || "";
+  const venue = String(
+    event.venue || event.location || event.venueName || event.customVenueName ||
+    event.building || "See event details",
+  );
+  const registeredAt = Number(registration?.registeredAt || registration?.at) ||
+    String(triggerId || "unknown");
+  const details = [
+    `Event Title: ${title}`,
+    `Event Organizer: ${organizerName || "Event Organizer"}`,
+    `Date Start: ${registrationDateLabel(startDateValue)}`,
+    `Date End: ${registrationDateLabel(endDateValue)}`,
+    `Time Start: ${registrationTimeLabel(startTimeValue)}`,
+    `Time End: ${registrationTimeLabel(endTimeValue)}`,
+    `Venue: ${venue}`,
+  ].join("\n");
+
+  return sendOnce(`event-registration:${eventId}:${uid}:${registeredAt}`, {
+    to: email,
+    subject: `Registration confirmed: ${title}`,
+    title: "Your event registration is confirmed",
+    message: `Hi ${studentName},\n\nYou are registered for "${title}". We look forward to seeing you there.`,
+    timestamp: registration?.registeredAt || registration?.at || Date.now(),
+    details,
+  });
+}
+
+function isConfirmedEventRegistration(value) {
+  if (value === true) return true;
+  if (!value || typeof value !== "object") return false;
+  const status = String(value.status || value.registrationStatus || "")
+    .trim().toLowerCase().replace(/[\s_-]+/g, " ");
+  return status === "registered" && value.registered !== false &&
+    value.isRegistered !== false && !value.cancelledAt;
+}
+
+const emailStudentEventRegistration = onValueWritten({
+  ref: "/userRegistrations/{uid}/{eventId}",
+  region: REGION,
+  secrets: [MAIL_USER, MAIL_PASS],
+  retry: true,
+}, async (trigger) => {
+  const before = trigger.data.before.val();
+  const after = trigger.data.after.val();
+  if (!isConfirmedEventRegistration(after) || isConfirmedEventRegistration(before)) return null;
+
+  try {
+    return await sendStudentRegistrationEmail(
+      trigger.params.eventId,
+      trigger.params.uid,
+      after,
+      trigger.id,
+    );
+  } catch (error) {
+    console.error("[Email] Student event registration confirmation failed:", {
+      eventId: trigger.params.eventId,
+      uid: trigger.params.uid,
+      code: error?.code || "unknown",
+      message: error?.message || String(error),
+    });
+    throw error;
+  }
+});
+
 const emailStudentAttendance = onValueCreated({
   ref: "/attendance/{eventId}/{uid}",
   region: REGION,
@@ -647,6 +810,7 @@ module.exports = {
   emailFirestoreNotifications,
   emailProposalApprovalChanges,
   emailStudentEventReminders,
+  emailStudentEventRegistration,
   emailStudentAttendance,
   emailStudentEventAttendance,
   notifyTeachersOfEventAnnouncements,

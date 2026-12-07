@@ -282,7 +282,8 @@ service cloud.firestore {
     }
 
     match /users/{userId} {
-      allow read: if true;
+      allow read: if signedIn()
+        && (request.auth.uid == userId || isStaffAccount());
       allow write: if signedIn();
     }
 
