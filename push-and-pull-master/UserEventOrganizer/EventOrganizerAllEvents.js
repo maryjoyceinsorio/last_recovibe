@@ -1867,10 +1867,10 @@ import { eventBelongsToCurrentAccount } from "./eventOrganizerOwnership.js";
         );
         allLoadedEvents = [...eventsById.values()];
         events = allLoadedEvents;
-        isLoading = eventSourcesSettled.size < eventQueries.length;
+        isLoading = eventSourcesSettled.size < eventQueries.length &&
+          events.length === 0;
         loadError = eventSourcesSettled.size === eventQueries.length &&
           eventSourceFailures.size === eventQueries.length &&
-          realtimeDraftsLoaded &&
           events.length === 0
           ? "Could not load events. Please try again later."
           : "";
