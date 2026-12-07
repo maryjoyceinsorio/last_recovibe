@@ -1874,6 +1874,7 @@ import { eventBelongsToCurrentAccount } from "./eventOrganizerOwnership.js";
           events.length === 0
           ? "Could not load events. Please try again later."
           : "";
+        if (events.length > 0) signalPageReady();
         render();
         if (!isLoading) signalPageReady();
         if (!initialEventOpened && initialEventId && events.some(
