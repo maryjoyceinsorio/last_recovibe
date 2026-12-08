@@ -15,6 +15,7 @@ import {
   updateCalendarEntry,
 } from "../academicCalendarStore.js";
 import { isOsasProfile } from "../correctionAccess.js";
+import { sortCategories } from "../categorySort.mjs";
 
 (() => {
   "use strict";
@@ -121,7 +122,7 @@ import { isOsasProfile } from "../correctionAccess.js";
     }
     function createAcademicCategorySelect(value) {
       const select = document.createElement("select");
-      academicCategoryOptions.forEach(([category, label]) => {
+      sortCategories(academicCategoryOptions, ([, label]) => label).forEach(([category, label]) => {
         const option = document.createElement("option");
         option.value = category;
         option.textContent = label;

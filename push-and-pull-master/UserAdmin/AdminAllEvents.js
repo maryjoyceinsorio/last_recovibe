@@ -13,6 +13,7 @@ import {
 import { signOut } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
 import { auth, authReady, db, isFirebaseConfigured } from "../UserStudent/firebaseConfig.js";
 import { normalizeVenueName } from "../venueNames.js";
+import { sortCategories } from "../categorySort.mjs";
 
 (() => {
   "use strict";
@@ -307,6 +308,19 @@ import { normalizeVenueName } from "../venueNames.js";
           "'": "&#39;",
         })[ch],
     );
+  }
+  function mapsPinMarkup(event, venue) {
+    const raw = event?.raw && typeof event.raw === "object" ? event.raw : event;
+    const venueText = [venue, raw?.venue, raw?.location].filter(Boolean).join(" ");
+    if (!/\boutside\s+pup\b/i.test(venueText)) return "";
+    const venueName = String(raw?.customVenueName || raw?.venueName || "").trim();
+    const address = String(raw?.outsideVenueLocation || raw?.customVenueAddress || raw?.venueAddress || "").trim();
+    const embeddedLocation = venueText.match(/\bLocation:\s*([^)]+)/i)?.[1]?.trim() || "";
+    const fallback = /others\s*\|\s*outside\s*pup/i.test(venueText) ? embeddedLocation : "";
+    const query = [...new Set([venueName, address, fallback].filter(Boolean))].join(", ");
+    if (!query) return "";
+    const href = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(query)}`;
+    return `<a class="student-event-maps-link" href="${esc(href)}" target="_blank" rel="noopener noreferrer" aria-label="Open outside venue in Google Maps" title="Open outside venue in Google Maps"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M20 10c0 5.5-8 12-8 12S4 15.5 4 10a8 8 0 1 1 16 0Z"/><circle cx="12" cy="10" r="2.5"/></svg></a>`;
   }
   function manilaDate(date) {
     return new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Manila" }).format(
@@ -895,7 +909,7 @@ import { normalizeVenueName } from "../venueNames.js";
       document.title = "All Events · RecoVibe";
       happeningSection.hidden = true;
       const canLoadMore = selected.length > shown || eventHasMore;
-      toolbar.innerHTML = `<input class="admin-search" id="eventSearch" type="search" placeholder="Search events, organizer or venue" aria-label="Search events" value="${esc(state.q)}">${dropdown("source", "All Org", organizationFilterOptions)}${dropdown("category", "All Categories", ["All Categories", ...categories])}${dateDropdown()}${dropdown("status", "All Statuses", statusFilterOptions)}<button type="button" id="clearEvents" class="admin-link-button" ${hasFilters() ? "" : "hidden"}>Clear filters</button>`;
+      toolbar.innerHTML = `<input class="admin-search" id="eventSearch" type="search" placeholder="Search events, organizer or venue" aria-label="Search events" value="${esc(state.q)}">${dropdown("source", "All Org", organizationFilterOptions)}${dropdown("category", "All Categories", ["All Categories", ...sortCategories(categories)])}${dateDropdown()}${dropdown("status", "All Statuses", statusFilterOptions)}<button type="button" id="clearEvents" class="admin-link-button" ${hasFilters() ? "" : "hidden"}>Clear filters</button>`;
       const sections = selected.length
         ? `<div class="admin-event-grid">${selected.slice(0, shown).map(card).join("")}</div>`
         : `<div class="admin-empty">${hasFilters() ? "No events match these filters." : "No events are available."}</div>`;
@@ -955,7 +969,8 @@ import { normalizeVenueName } from "../venueNames.js";
     const organizer = event.organizerName || event.organizer || event.organization || "Event Organizer";
     const monthName = date ? new Date(`${date}T00:00:00`).toLocaleDateString("en-US", { month: "short", timeZone: "Asia/Manila" }) : "—";
     const dayNum = parts[2] ? parts[2].replace(/^0+/, '') || parts[2] : "—";
-    return `<article class="admin-event-card"><div class="event-card-header"><div class="event-card-titles"><h3 class="event-card-title">${esc(event.title || "Untitled event")}</h3><p class="event-organizer-text"><strong>Event Organizer:</strong> ${esc(organizer)}</p></div><div class="event-date-tile"><small>${esc(monthName)}</small><strong>${esc(parts[2] || "—")}</strong></div></div><div class="event-card-meta"><span><strong>Date:</strong> ${esc(date || "—")}</span><span><strong>Start:</strong> ${esc(time[0] || "—")}</span><span><strong>End:</strong> ${esc(time[1] || "—")}</span><span><strong>Venue:</strong> ${esc(normalizeVenueName(event.venueOther || event.location || event.venue || "—"))}</span></div><div class="event-card-bottom"><div class="admin-pills"><span class="admin-status-pill status-${esc(statusClass)}">${esc(displayStatus)}</span></div><button class="admin-row-action" type="button" data-event-view="${esc(event.eventId || event.id)}">View Details</button></div></article>`;
+    const venue = normalizeVenueName(event.venueOther || event.location || event.venue || "—");
+    return `<article class="admin-event-card"><div class="event-card-header"><div class="event-card-titles"><h3 class="event-card-title">${esc(event.title || "Untitled event")}</h3><p class="event-organizer-text"><strong>Event Organizer:</strong> ${esc(organizer)}</p></div><div class="event-date-tile"><small>${esc(monthName)}</small><strong>${esc(parts[2] || "—")}</strong></div></div><div class="event-card-meta"><span><strong>Date:</strong> ${esc(date || "—")}</span><span><strong>Start:</strong> ${esc(time[0] || "—")}</span><span><strong>End:</strong> ${esc(time[1] || "—")}</span><span><strong>Venue:</strong> ${esc(venue)} ${mapsPinMarkup(event, venue)}</span></div><div class="event-card-bottom"><div class="admin-pills"><span class="admin-status-pill status-${esc(statusClass)}">${esc(displayStatus)}</span></div><button class="admin-row-action" type="button" data-event-view="${esc(event.eventId || event.id)}">View Details</button></div></article>`;
   }
   function dropdown(key, label, options) {
     const current = state[key];

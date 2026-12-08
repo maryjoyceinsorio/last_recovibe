@@ -9,6 +9,7 @@ import {
 } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 import { app, auth, db, isFirebaseConfigured } from "../UserStudent/firebaseConfig.js";
 import { buildLogoutRedirectUrl } from "../UserStudent/portalAuthLifecycle.js";
+import { sortCategoryText } from "../categorySort.mjs";
 import { mountHelpBot } from "../recoVibeHelpBot.js";
 import {
   eventBoundaryMillis,
@@ -810,7 +811,7 @@ function renderActionRows() {
         const createdAt = toMillis(event.createdAt);
         const createdAtText = formatCreatedDate(createdAt);
         return `<tr data-firestore-event-id="${escapeHtml(event.eventId)}" style="cursor: pointer;">
-        <td><strong>${escapeHtml(event.title)}</strong><small>${escapeHtml(event.category || event.eventType || "General")}</small></td>
+        <td><strong>${escapeHtml(event.title)}</strong><small>${escapeHtml(sortCategoryText(event.category || event.eventType || "General"))}</small></td>
         <td>${escapeHtml(createdAtText)}</td>
         <td><span class="organizer-status ${statusClass(status)}">${escapeHtml(status)}</span></td>
       </tr>`;

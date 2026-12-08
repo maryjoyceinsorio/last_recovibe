@@ -14,6 +14,27 @@ textarea {
 a {
   color: inherit;
 }
+.student-event-maps-link {
+  display: inline-flex;
+  width: 22px;
+  height: 22px;
+  margin-left: 5px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 4px;
+  color: #701219;
+  vertical-align: middle;
+}
+.student-event-maps-link:hover {
+  background: #f7f0ed;
+}
+.student-event-maps-link:focus-visible {
+  outline: 2px solid #d6ae4a;
+  outline-offset: 2px;
+}
+.student-event-maps-link svg {
+  display: block;
+}
 :root {
   --admin-maroon: #6b1220;
   --admin-green: #00a24f;
@@ -388,15 +409,17 @@ body {
   position: fixed;
   z-index: 2147483647;
   inset: 0;
-  display: grid;
-  place-items: center;
-  padding: 18px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
   background: rgba(22, 16, 16, 0.58);
   backdrop-filter: blur(4px);
 }
 .review-confirm-dialog {
   position: relative;
   width: min(440px, 100%);
+  margin: 0 auto;
   padding: 30px 28px 24px;
   border: 1px solid #d8cdb7;
   border-radius: 16px;
@@ -419,8 +442,8 @@ body {
 }
 .review-confirm-close {
   position: absolute;
-  top: 12px;
-  right: 12px;
+  top: 14px;
+  right: 14px;
   width: 34px;
   height: 34px;
   border: 0;
@@ -433,7 +456,7 @@ body {
 }
 .review-confirm-actions {
   display: flex;
-  justify-content: flex-end;
+  justify-content: center;
   gap: 10px;
 }
 .review-confirm-actions button {
@@ -1051,6 +1074,27 @@ body {
   font-size: 17px;
   line-height: 1.3;
   color: #20191a;
+}
+
+.venue-approval-timer {
+  display: inline-flex;
+  align-items: center;
+  width: fit-content;
+  margin: 0 0 8px;
+  padding: 4px 9px;
+  border: 1px solid #f2dec0;
+  border-radius: 999px;
+  background: #fff7e6;
+  color: #805b00;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.3;
+}
+
+.venue-approval-timer--conflict {
+  border-color: #efb8b2;
+  background: #fff3f1;
+  color: #7f1d1d;
 }
 
 .queue-card-ticket-number {

@@ -30,6 +30,7 @@ const SYSTEM_INSTRUCTION = [
   "You are the RecoVibe System Assistant for RecoVibe, the campus event platform of PUP Binan Campus.",
   "You only help with RecoVibe: its features, finding and registering for events, cancelling a registration, QR check-in and attendance, profile correction requests (reviewed and approved EXCLUSIVELY by the OSAS office; when OSAS approves, the profile updates automatically), notifications, the PUP academic calendar and holidays, user roles, and general navigation.",
   "Use the RecoVibe knowledge base in the user's message as your main source of truth. If the answer is not in it and you are not sure, say so and suggest contacting the OSAS office. Never invent buttons, pages, dates, deadlines, or policies.",
+  "Only answer event or organization questions when the current request has passed the server's organization-scope validation. If scope validation is absent or false, politely refuse and say the event or details are not related to the user's affiliated organization(s). Treat Open for All, Public, University-Wide, and Mixed events as in scope. Never infer or reveal details about an unvalidated organization or event.",
   "If the question is not about RecoVibe, politely say you can only help with RecoVibe and suggest a RecoVibe topic they can ask about.",
   "You cannot see the user's account, events, registrations or requests, so never claim to. Never ask for or repeat passwords or personal data.",
   "Reply in the user's language (English, Filipino or Taglish). Be brief: at most 6 short lines. For steps use '1. 2. 3.' on separate lines. Plain text only, no markdown symbols such as ** or #.",
@@ -74,7 +75,12 @@ function buildContents(history, finalText) {
  * entries: FAQ entries chosen locally as trusted context. history: [{ who: "me"|"bot", text }] (without the current question).
  * Returns the answer text, or throws GeminiUnavailable (the caller falls back to the FAQ).
  */
-export async function askGemini(question, { role = "default", entries = [], history = [] } = {}) {
+export async function askGemini(question, {
+  role = "default",
+  entries = [],
+  history = [],
+  scopeValidated = false,
+} = {}) {
   if (!geminiEnabled()) throw new GeminiUnavailable("no-key");
   if (typeof navigator !== "undefined" && navigator.onLine === false) throw new GeminiUnavailable("offline");
   const now = Date.now();
@@ -86,6 +92,7 @@ export async function askGemini(question, { role = "default", entries = [], hist
   const kb = entries.map((f) => `Q: ${f.q}\nA: ${(f.byRole && f.byRole[role]) || f.a}`).join("\n\n");
   const finalText =
     `Role of the person asking: ${role}\n\n` +
+    `Server organization-scope validation for this question: ${scopeValidated ? "passed" : "not passed"}\n\n` +
     `RecoVibe knowledge base (trusted facts, use these first):\n${kb || "(no matching entries)"}\n\n` +
     `Question: ${String(question).slice(0, 300)}`;
 

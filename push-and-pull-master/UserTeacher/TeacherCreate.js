@@ -5,6 +5,7 @@
  * Keep in sync with the other role's create event page.
  */
 import { app, auth, db, rtdb, functions, isFirebaseConfigured } from "../UserStudent/firebaseConfig.js";
+import { sortCategories } from "../categorySort.mjs";
 import { onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
 import { httpsCallable } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-functions.js";
 import { ref, onValue, off, update, get } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
@@ -1806,7 +1807,7 @@ loadCachedOrganizations();
                       </svg>
                     </button>
                     <div class="ce-cat-menu" id="catDropdownMenu" role="listbox" aria-multiselectable="true">
-                      ${CATEGORIES.map((cat, idx) => `
+                      ${sortCategories(CATEGORIES).map((cat) => `
                         <label class="ce-cat-item">
                           <input type="checkbox"
                                  class="ce-cat-checkbox"
@@ -2004,11 +2005,24 @@ loadCachedOrganizations();
 
                 <div class="ce-field ce-field--full" id="wrap-customVenueAddress" hidden>
                   <label for="customVenueAddress">Exact Address <span class="ce-req">*</span></label>
-                  <input type="text"
-                         id="customVenueAddress"
-                         name="customVenueAddress"
-                         placeholder="e.g. Aguinaldo Highway, Silang Junction North, Tagaytay City, Cavite"
-                         aria-describedby="error-customVenueAddress">
+                  <div class="ce-map-input-row">
+                    <input type="text"
+                           id="customVenueAddress"
+                           name="customVenueAddress"
+                           placeholder="e.g. Aguinaldo Highway, Silang Junction North, Tagaytay City, Cavite"
+                           aria-describedby="error-customVenueAddress">
+                    <a id="customVenueMapsLink"
+                       class="ce-map-pin-link is-disabled"
+                       target="_blank"
+                       rel="noopener noreferrer"
+                       aria-label="Open outside venue in Google Maps"
+                       title="Open outside venue in Google Maps"
+                       aria-disabled="true"
+                       tabindex="-1"
+                       hidden>
+                      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M20 10c0 5.5-8 12-8 12S4 15.5 4 10a8 8 0 1 1 16 0Z"/><circle cx="12" cy="10" r="2.5"/></svg>
+                    </a>
+                  </div>
                   <p class="ce-error" id="error-customVenueAddress" hidden></p>
                 </div>
 
@@ -4192,6 +4206,26 @@ loadCachedOrganizations();
     }
   }
 
+  function updateOutsideVenueMapsLink(isOutsideVenue) {
+    const addressInput = document.getElementById("customVenueAddress");
+    const venueNameInput = document.getElementById("customVenueName");
+    const mapsLink = document.getElementById("customVenueMapsLink");
+    if (!addressInput || !mapsLink) return;
+
+    const address = addressInput.value.trim();
+    const query = [venueNameInput?.value.trim(), address].filter(Boolean).join(", ");
+    const disabled = !address;
+    mapsLink.hidden = !isOutsideVenue;
+    mapsLink.classList.toggle("is-disabled", disabled);
+    mapsLink.setAttribute("aria-disabled", String(disabled));
+    mapsLink.tabIndex = disabled ? -1 : 0;
+    if (isOutsideVenue && !disabled) {
+      mapsLink.href = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(query)}`;
+    } else {
+      mapsLink.removeAttribute("href");
+    }
+  }
+
   function checkVenueCapacityHint() {
     const venueEl = document.getElementById("venue");
     const hint = document.getElementById("venueCapacityHint");
@@ -4231,6 +4265,7 @@ loadCachedOrganizations();
     const isInsideOther = vLower.includes("inside pup");
     const isCustomVenue = isOutside || isInsideOther;
     const isOnline = vLower.includes("online") || venueRecord?.type === "online";
+    updateOutsideVenueMapsLink(isOutside);
 
     if (wrapOutsideName) {
       wrapOutsideName.hidden = !isCustomVenue;
@@ -4253,7 +4288,11 @@ loadCachedOrganizations();
       const lbl = wrapOutsideAddr.querySelector("label");
       const inp = document.getElementById("customVenueAddress");
       if (lbl) {
-        lbl.innerHTML = isInsideOther ? 'Room Number <span class="ce-req">*</span>' : 'Exact Address <span class="ce-req">*</span>';
+        lbl.innerHTML = isInsideOther
+          ? 'Room Number <span class="ce-req">*</span>'
+          : isOutside
+            ? 'Outside Venue / Location <span class="ce-req">*</span>'
+            : 'Exact Address <span class="ce-req">*</span>';
       }
       if (inp) {
         inp.placeholder = isInsideOther ? "e.g. Room 204" : "e.g. Aguinaldo Highway, Silang Junction North, Tagaytay City, Cavite";
@@ -4363,9 +4402,14 @@ loadCachedOrganizations();
     const checkboxes = menu.querySelectorAll(".ce-cat-checkbox");
 
     function updateLabelAndCount() {
-      const selected = Array.from(checkboxes)
+      const checkedValues = Array.from(checkboxes)
         .filter((c) => c.checked)
         .map((c) => c.value);
+      const checked = new Set(checkedValues);
+      const selected = [
+        ...state.selectedCategories.filter((category) => checked.has(category)),
+        ...checkedValues.filter((category) => !state.selectedCategories.includes(category)),
+      ];
 
       state.selectedCategories = selected;
 
@@ -4382,7 +4426,7 @@ loadCachedOrganizations();
       if (selected.length === 0) {
         textSpan.textContent = "Select 1 to 3 categories...";
       } else {
-        textSpan.textContent = `${selected.join(", ")} (${selected.length}/3)`;
+        textSpan.textContent = `${sortCategories(selected).join(", ")} (${selected.length}/3)`;
       }
 
       state.dirty = true;
@@ -5526,7 +5570,7 @@ loadCachedOrganizations();
       if (state.selectedCategories.length === 0) {
         tagsEl.innerHTML = '<span class="ce-preview-tag">General</span>';
       } else {
-        tagsEl.innerHTML = state.selectedCategories.map((c) => `
+        tagsEl.innerHTML = sortCategories(state.selectedCategories).map((c) => `
           <span class="ce-preview-tag">${escapeHTML(c)}</span>
         `).join("");
       }

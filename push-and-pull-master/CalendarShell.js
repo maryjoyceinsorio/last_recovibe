@@ -17,21 +17,21 @@
   ];
   const legendSets = {
     student: [
-      ["official", "PUP Official"],
-      ["binan", "PUP Biñan"],
-      ["organizational", "Organizational"],
       ["holiday", "Holiday"],
+      ["organizational", "Organizational"],
+      ["binan", "PUP Biñan"],
+      ["official", "PUP Official"],
     ],
     teacher: [
+      ["holiday", "Holiday"],
+      ["org", "Organizational"],
       ["pup", "PUP Official"],
       ["faculty", "Teachers/Faculty"],
-      ["org", "Organizational"],
-      ["holiday", "Holiday"],
     ],
     organizer: [
-      ["pup", "PUP Official"],
-      ["org", "Organizational"],
       ["holiday", "Holiday"],
+      ["org", "Organizational"],
+      ["pup", "PUP Official"],
     ],
   };
 
@@ -71,6 +71,8 @@
     "graduation",
     "other",
   ];
+  const compareCategoryLabels = (first, second) =>
+    String(first).localeCompare(String(second), undefined, { sensitivity: "base" });
   const academicUpcomingColors = {
     holiday: "#d97706",
     exam: "#b91c1c",
@@ -351,7 +353,14 @@
   function academicLegendCategories() {
     if (isOrganizerCalendar()) return [];
     const present = new Set(academicEntries.map(academicCategory));
-    return academicLegendOrder.filter((category) => present.has(category));
+    return academicLegendOrder
+      .filter((category) => present.has(category))
+      .sort((first, second) =>
+        compareCategoryLabels(
+          first === "other" ? "Other date" : academicCategories[first].label,
+          second === "other" ? "Other date" : academicCategories[second].label,
+        ),
+      );
   }
 
   function makeAcademicLegendItem(category, admin, grid) {
@@ -376,12 +385,26 @@
     return item;
   }
 
+  function sortCalendarLegendItems(legend) {
+    const items = [...legend.querySelectorAll(".legend-item, .admin-legend-item")];
+    const sorted = items.slice().sort((first, second) =>
+      compareCategoryLabels(first.textContent.trim(), second.textContent.trim()),
+    );
+    if (sorted.every((item, index) => item === items[index])) return;
+    const target = legend.querySelector(".legend-grid") || legend;
+    sorted.forEach((item) => target.appendChild(item));
+  }
+
   function syncAcademicLegendItems() {
     const legend = document.getElementById("calendarLegend");
     if (!legend) return;
-    if (isStudentCalendar()) return;
+    if (isStudentCalendar()) {
+      sortCalendarLegendItems(legend);
+      return;
+    }
     if (isOrganizerCalendar()) {
       legend.querySelectorAll(".academic-date-legend").forEach((item) => item.remove());
+      sortCalendarLegendItems(legend);
       return;
     }
 
@@ -391,6 +414,7 @@
     ].map((item) => item.dataset.academicCategory || "");
     if (existing.length === categories.length &&
         existing.every((category, index) => category === categories[index])) {
+      sortCalendarLegendItems(legend);
       return;
     }
 
@@ -404,6 +428,7 @@
     categories.forEach((category) => {
       target.appendChild(makeAcademicLegendItem(category, admin, grid));
     });
+    sortCalendarLegendItems(legend);
   }
 
   function holidayDiagnosticsEnabled() {

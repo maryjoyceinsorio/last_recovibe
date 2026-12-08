@@ -18,6 +18,7 @@ import {
 import { onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
 import { auth, db, isFirebaseConfigured } from "../UserStudent/firebaseConfig.js";
 import { logoutSuperAdmin } from "./superAdminLogout.js";
+import { sortCategories } from "../categorySort.mjs";
 import {
   getSystemSettings,
   invalidateSystemSettingsCache,
@@ -2818,7 +2819,7 @@ import {
   function renderTags(input, list) {
     if (!input || !list) return;
     list.replaceChildren();
-    parseTagValues(input.value).forEach((value) => {
+    sortCategories(parseTagValues(input.value)).forEach((value) => {
       const tag = document.createElement("span");
       tag.className = "settings-tag";
       tag.textContent = value;
@@ -2987,7 +2988,7 @@ import {
       } else if (field.type === "number") {
         field.value = value ?? "";
       } else if (field.dataset.field === "allowedCategories") {
-        field.value = Array.isArray(value) ? value.join(", ") : "";
+        field.value = Array.isArray(value) ? sortCategories(value).join(", ") : "";
         renderTags(field, document.getElementById("events-categories-tags"));
       } else {
         field.value = value ?? "";

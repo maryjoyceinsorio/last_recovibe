@@ -9,6 +9,7 @@ import {
   isFirebaseConfigured,
 } from "../UserStudent/firebaseConfig.js";
 import { teacherEventReadFilters, teacherEventsQuery } from "./TeacherEventQuery.js";
+import { sortCategories } from "../categorySort.mjs";
 
 (() => {
   "use strict";
@@ -249,7 +250,7 @@ import { teacherEventReadFilters, teacherEventsQuery } from "./TeacherEventQuery
   function categoriesFor(event) {
     const value = event.category ?? event.categories ?? event.tag ?? "";
     const categories = Array.isArray(value) ? value : String(value).split(",");
-    return [...new Set(categories.map(displayValue).filter(Boolean))];
+    return sortCategories([...new Set(categories.map(displayValue).filter(Boolean))]);
   }
 
   function normalizeEvent(id, data) {
@@ -385,8 +386,7 @@ import { teacherEventReadFilters, teacherEventsQuery } from "./TeacherEventQuery
       .map((source) => normalizeSource(source))
       .filter((source, index, all) => all.indexOf(source) === index)
       .sort((a, b) => a.localeCompare(b));
-    const categories = [...new Set(events.flatMap((event) => event.categories))]
-      .sort((a, b) => a.localeCompare(b));
+    const categories = sortCategories([...new Set(events.flatMap((event) => event.categories))]);
     refreshOptions(elements.source, sources, "All Org");
     refreshOptions(elements.category, categories, "Category");
     let invalidFilter = false;
@@ -474,6 +474,20 @@ import { teacherEventReadFilters, teacherEventsQuery } from "./TeacherEventQuery
     });
   }
 
+  function mapsPinMarkup(event, venue) {
+    const raw = event?.raw && typeof event.raw === "object" ? event.raw : event;
+    const venueText = [venue, raw?.venue, raw?.location].filter(Boolean).join(" ");
+    if (!/\boutside\s+pup\b/i.test(venueText)) return "";
+    const venueName = String(raw?.customVenueName || raw?.venueName || "").trim();
+    const address = String(raw?.outsideVenueLocation || raw?.customVenueAddress || raw?.venueAddress || "").trim();
+    const embeddedLocation = venueText.match(/\bLocation:\s*([^)]+)/i)?.[1]?.trim() || "";
+    const fallback = /others\s*\|\s*outside\s*pup/i.test(venueText) ? embeddedLocation : "";
+    const query = [...new Set([venueName, address, fallback].filter(Boolean))].join(", ");
+    if (!query) return "";
+    const href = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(query)}`;
+    return `<a class="student-event-maps-link" href="${escapeHTML(href)}" target="_blank" rel="noopener noreferrer" aria-label="Open outside venue in Google Maps" title="Open outside venue in Google Maps"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M20 10c0 5.5-8 12-8 12S4 15.5 4 10a8 8 0 1 1 16 0Z"/><circle cx="12" cy="10" r="2.5"/></svg></a>`;
+  }
+
   function renderCard(event, section) {
     const status = eventStatus(event);
     const dateISO = [
@@ -505,7 +519,7 @@ import { teacherEventReadFilters, teacherEventsQuery } from "./TeacherEventQuery
         <span><strong>Date:</strong> ${escapeHTML(dateISO)}</span>
         <span><strong>Start:</strong> ${escapeHTML(formatDate(event.start, { hour: "numeric", minute: "2-digit" }))}</span>
         <span><strong>End:</strong> ${escapeHTML(event.end ? formatDate(event.end, { hour: "numeric", minute: "2-digit" }) : "—")}</span>
-        <span><strong>Venue:</strong> ${escapeHTML(venue)}</span>
+        <span><strong>Venue:</strong> ${escapeHTML(venue)} ${mapsPinMarkup(event, venue)}</span>
       </div>
       <div class="event-card-bottom">
         <div class="admin-pills">
@@ -767,7 +781,8 @@ import { teacherEventReadFilters, teacherEventsQuery } from "./TeacherEventQuery
     document.getElementById("teacherModalTitle").textContent = event.title;
     document.getElementById("teacherModalDate").textContent = date;
     document.getElementById("teacherModalTime").textContent = timeRange(event);
-    document.getElementById("teacherModalLocation").textContent = event.venue;
+    document.getElementById("teacherModalLocation").innerHTML =
+      `${escapeHTML(event.venue || "—")} ${mapsPinMarkup(event, event.venue)}`;
     document.getElementById("teacherModalDescription").textContent = event.description;
     document.getElementById("teacherModalCategory").textContent = event.categories.join(", ") || "Not specified";
     document.getElementById("teacherModalCapacity").textContent = event.capacity === null

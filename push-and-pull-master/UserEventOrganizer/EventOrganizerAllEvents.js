@@ -31,6 +31,7 @@ import {
   eventBoundaryMillis as manilaEventBoundaryMillis,
 } from "./eventOrganizerDashboardDates.js";
 import { eventBelongsToCurrentAccount } from "./eventOrganizerOwnership.js";
+import { sortCategories } from "../categorySort.mjs";
 
 (() => {
   const EVENT_PAGE_SIZE = 100;
@@ -839,11 +840,11 @@ import { eventBelongsToCurrentAccount } from "./eventOrganizerOwnership.js";
       ? displayStatus.replace(/\b\w/g, (letter) => letter.toUpperCase())
       : "Schedule TBA";
     const statusClass = String(statusLabel).toLowerCase().replace(/[^a-z0-9-]+/g, "-");
-    const categories = (Array.isArray(event.categories)
+    const categories = sortCategories((Array.isArray(event.categories)
       ? event.categories
       : [event.category || event.eventType || event.tag || "General"])
       .map((category) => String(category || "").trim())
-      .filter(Boolean);
+      .filter(Boolean));
     const organizer =
       event.organizerName || event.organizer || event.organization || "Event Organizer";
     const source = normalizeSource(eventSourceText(event));
@@ -851,7 +852,7 @@ import { eventBelongsToCurrentAccount } from "./eventOrganizerOwnership.js";
     const fullChip = openSlots === 0
       ? '<span class="admin-chip chip-full">Full</span>'
       : "";
-    return `<article class="admin-event-card" id="organizer-event-card-${eventId}" data-event-id="${eventId}"><div class="event-card-header"><div class="event-card-titles"><h2 class="event-card-title">${escape(event.title || "Untitled event")}</h2><p class="event-organizer-text"><strong>Event Organizer:</strong> ${escape(organizer)}</p><p class="event-source-text"><strong>Source:</strong> ${escape(source)}</p></div><div class="event-date-tile" aria-label="${escape(dateLabel)}"><small>${escape(date ? date.toLocaleDateString("en-US", { month: "short" }) : "—")}</small><strong>${escape(date ? date.getDate() : "—")}</strong></div></div><div class="event-card-meta"><span><strong>Date:</strong> ${escape(dateLabel)}</span><span><strong>Start:</strong> ${escape(startTime || "—")}</span><span><strong>End:</strong> ${escape(endTime || "—")}</span><span><strong>Venue:</strong> ${escape(venue)}</span><span class="event-capacity"><strong>Capacity:</strong> ${validCapacity === null ? "No capacity limit" : `${openSlots} out of ${validCapacity} Slots are Open`}</span></div><div class="event-card-bottom"><div class="admin-pills">${categories.map((category) => `<span class="admin-category-pill">${escape(category)}</span>`).join("")} ${statusChip} ${fullChip}</div><button class="admin-row-action" type="button" data-preview-id="${eventId}">View Details</button></div></article>`;
+    return `<article class="admin-event-card" id="organizer-event-card-${eventId}" data-event-id="${eventId}"><div class="event-card-header"><div class="event-card-titles"><h2 class="event-card-title">${escape(event.title || "Untitled event")}</h2><p class="event-organizer-text"><strong>Event Organizer:</strong> ${escape(organizer)}</p><p class="event-source-text"><strong>Source:</strong> ${escape(source)}</p></div><div class="event-date-tile" aria-label="${escape(dateLabel)}"><small>${escape(date ? date.toLocaleDateString("en-US", { month: "short" }) : "—")}</small><strong>${escape(date ? date.getDate() : "—")}</strong></div></div><div class="event-card-meta"><span><strong>Date:</strong> ${escape(dateLabel)}</span><span><strong>Start:</strong> ${escape(startTime || "—")}</span><span><strong>End:</strong> ${escape(endTime || "—")}</span><span><strong>Venue:</strong> ${escape(venue)} ${window.RecovibeGoogleMapsPinMarkup?.(event, venue) || ""}</span><span class="event-capacity"><strong>Capacity:</strong> ${validCapacity === null ? "No capacity limit" : `${openSlots} out of ${validCapacity} Slots are Open`}</span></div><div class="event-card-bottom"><div class="admin-pills">${categories.map((category) => `<span class="admin-category-pill">${escape(category)}</span>`).join("")} ${statusChip} ${fullChip}</div><button class="admin-row-action" type="button" data-preview-id="${eventId}">View Details</button></div></article>`;
   }
 
   function render() {

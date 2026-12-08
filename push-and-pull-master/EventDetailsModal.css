@@ -454,6 +454,27 @@ a.event-details-document:hover {
   font-size: 12px;
   font-weight: 700;
 }
+.student-event-maps-link {
+  display: inline-flex;
+  width: 22px;
+  height: 22px;
+  margin-left: 5px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 4px;
+  color: #701219;
+  vertical-align: middle;
+}
+.student-event-maps-link:hover {
+  background: #f7f0ed;
+}
+.student-event-maps-link:focus-visible {
+  outline: 2px solid #d6ae4a;
+  outline-offset: 2px;
+}
+.student-event-maps-link svg {
+  display: block;
+}
 .student-event-time-summary,
 .student-event-daily-schedule {
   margin: 0 0 12px;

@@ -44,6 +44,7 @@ import {
   savePendingProfileEmail,
 } from "../portalProfileAccount.js";
 import { buildLogoutRedirectUrl } from "./portalAuthLifecycle.js";
+import { sortCategories } from "../categorySort.mjs";
 import {
   commitAttendanceQrCanvas,
   createAttendanceQrCanvas,
@@ -419,7 +420,8 @@ function hydrateUserProfile() {
       container.append(emptyState);
       return;
     }
-    items.forEach((item) => {
+    const displayItems = id === "categorySummary" ? sortCategories(items) : items;
+    displayItems.forEach((item) => {
       const chip = document.createElement("span");
       chip.className = id === "categorySummary" ? "chip chip-maroon" : "chip chip-gold";
       chip.textContent = item;
@@ -2063,7 +2065,7 @@ function hydrateUserProfile() {
   function renderCategoryGroup(container, catList) {
     if (!container) return;
     container.replaceChildren();
-    catList.forEach((cat) => {
+    sortCategories(catList).forEach((cat) => {
       const isSelected = currentEditCategories.has(cat);
       const btn = document.createElement("button");
       btn.type = "button";

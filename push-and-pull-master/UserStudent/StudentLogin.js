@@ -6,13 +6,11 @@ import {
   signOut,
 } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
 import {
-  collection,
-  getDocs,
-  limit,
-  query,
-  where,
+  doc,
+  getDoc,
 } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
-import { auth, authReady, db, isFirebaseConfigured } from "./firebaseConfig.js";
+import { httpsCallable } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-functions.js";
+import { auth, authReady, db, functions, isFirebaseConfigured } from "./firebaseConfig.js";
 import {
   clearCachedStudentProfile,
   loadStudentProfile,
@@ -34,8 +32,6 @@ const submitButton = document.getElementById("login-submit");
 const submitButtonLabel = submitButton.textContent.trim();
 const rememberMe = document.getElementById("remember-me");
 const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-const studentCollections = ["users", "students"];
-const studentNumberFields = ["studentNumber", "student_number", "studentNo", "student_no", "studentId"];
 let studentNumberValidationShown = false;
 let passwordValidationShown = false;
 let studentNumberPasteError = "";
@@ -67,93 +63,53 @@ function studentNumberValidationMessage(value) {
   return validateStudentNumber(identifier);
 }
 
-function isStudentProfileRecord(snapshot, collectionName) {
-  const data = snapshot.data();
-  const role = String(data.role || data.userRole || "")
-    .trim()
-    .toLowerCase()
-    .replace(/[\s_-]+/g, "");
-  return role === "student" || (collectionName === "students" && !role);
-}
-
-async function findStudentProfilesByNumber(studentNumber) {
-  const lookups = studentCollections.flatMap((collectionName) =>
-    studentNumberFields.map((field) => ({ collectionName, field })),
-  );
-  const results = await Promise.allSettled(lookups.map(({ collectionName, field }) =>
-    getDocs(query(
-      collection(db, collectionName),
-      where(field, "==", studentNumber),
-      limit(10),
-    )),
-  ));
-  const profiles = new Map();
-  const failures = [];
-  let completedLookups = 0;
-  results.forEach((result, index) => {
-    const lookup = lookups[index];
-    if (result.status === "rejected") {
-      failures.push({
-        collection: lookup.collectionName,
-        field: lookup.field,
-        code: result.reason?.code || "unknown",
-      });
-      return;
+async function findStudentLoginRecord(studentNumber) {
+  try {
+    const snapshot = await getDoc(doc(db, "studentLookup", studentNumber));
+    let data;
+    if (snapshot.exists()) {
+      data = snapshot.data();
+    } else {
+      if (!functions) {
+        throw Object.assign(new Error("Student Number lookup service is unavailable."), {
+          code: "student/profile-lookup-failed",
+        });
+      }
+      try {
+        const result = await httpsCallable(functions, "resolveStudentLookup")({ studentNumber });
+        data = result.data;
+      } catch (error) {
+        if (error?.code === "functions/not-found") return null;
+        if (error?.code === "functions/resource-exhausted") {
+          throw Object.assign(new Error("Student Number lookup rate limit was reached."), {
+            code: "student/profile-lookup-rate-limited",
+          });
+        }
+        if (error?.code === "functions/already-exists") {
+          throw Object.assign(new Error("Student Number lookup is ambiguous."), {
+            code: "student/profile-lookup-invalid",
+          });
+        }
+        throw error;
+      }
     }
-    completedLookups += 1;
-    result.value.docs.forEach((snapshot) => {
-      if (!isStudentProfileRecord(snapshot, lookup.collectionName)) return;
-      profiles.set(`${lookup.collectionName}/${snapshot.id}`, {
-        collectionName: lookup.collectionName,
-        snapshot,
-        data: snapshot.data(),
+    const email = String(data.email || "").trim().toLowerCase();
+    if (!emailPattern.test(email)) {
+      throw Object.assign(new Error("Student lookup record is incomplete."), {
+        code: "student/profile-lookup-invalid",
       });
+    }
+    return { email };
+  } catch (error) {
+    console.warn("[StudentLogin] Student Number lookup failed.", {
+      code: error?.code || "unknown",
     });
-  });
-  if (failures.length) {
-    console.warn("[StudentLogin] Some Student Number lookups failed.", {
-      failedLookups: failures,
-      completedLookups,
+    if (error?.code === "student/profile-lookup-invalid") throw error;
+    throw Object.assign(new Error("Student Number lookup was unavailable."), {
+      code: "student/profile-lookup-failed",
+      cause: error,
     });
   }
-  return {
-    profiles: [...profiles.values()],
-    lookupUnavailable: failures.length > 0 && profiles.size === 0,
-  };
-}
-
-async function findStudentProfilesByEmail(email) {
-  const lookups = studentCollections.flatMap((collectionName) =>
-    ["email", "pendingEmail"].map((field) => ({ collectionName, field })),
-  );
-  const results = await Promise.allSettled(lookups.map(({ collectionName, field }) =>
-    getDocs(query(
-      collection(db, collectionName),
-      where(field, "==", email),
-      limit(10),
-    )),
-  ));
-  const profiles = new Map();
-  results.forEach((result, index) => {
-    const lookup = lookups[index];
-    if (result.status === "rejected") {
-      console.warn("[StudentLogin] Email profile lookup failed.", {
-        collection: lookup.collectionName,
-        field: lookup.field,
-        code: result.reason?.code || "unknown",
-      });
-      return;
-    }
-    result.value.docs.forEach((snapshot) => {
-      if (!isStudentProfileRecord(snapshot, lookup.collectionName)) return;
-      profiles.set(`${lookup.collectionName}/${snapshot.id}`, {
-        collectionName: lookup.collectionName,
-        snapshot,
-        data: snapshot.data(),
-      });
-    });
-  });
-  return [...profiles.values()];
 }
 
 function setStudentNumberError(message) {
@@ -190,10 +146,12 @@ function loginErrorMessage(error) {
       return "The student profile does not match this account. Try your email address or contact support.";
     case "student/profile-lookup-failed":
       return "Could not look up your Student Number. Try signing in with your email address or check your connection.";
+    case "student/profile-lookup-invalid":
+      return "The Student Number sign-in record needs attention. Sign in with your email address or contact support.";
+    case "student/profile-lookup-rate-limited":
+      return "Too many Student Number lookup attempts. Please wait a minute and try again.";
     case "student/profile-not-found":
-      return "No student account matched that Student Number. Check the number or try your email address.";
-    case "student/profile-email-missing":
-      return "No sign-in email was found for that student profile. Try your email address or contact support.";
+      return "No student account matched that Student Number. Check the number, or sign in with email once to enable Student Number sign-in.";
     case "profile/role-mismatch":
       return "This account belongs to a different portal. Sign in through the correct portal.";
     case "profile/not-found":
@@ -275,16 +233,10 @@ async function signIn(submittedPassword) {
     }
 
     await authReady;
-    diagnosticStage = emailLogin ? "email profile lookup" : "Student Number profile lookup";
-    const numberLookup = emailLogin ? null : await findStudentProfilesByNumber(studentNumber);
-    const profiles = emailLogin
-      ? await findStudentProfilesByEmail(identifier.toLowerCase())
-      : numberLookup.profiles;
-    if (!emailLogin && !profiles.length) {
-      console.warn("[StudentLogin] No student profile matched the supplied Student Number.", {
-        fields: studentNumberFields,
-        collections: studentCollections,
-      });
+    diagnosticStage = emailLogin ? "email sign-in preparation" : "Student Number lookup";
+    const studentLookup = emailLogin ? null : await findStudentLoginRecord(studentNumber);
+    if (!emailLogin && !studentLookup) {
+      console.warn("[StudentLogin] No lookup record matched the supplied Student Number.");
     }
 
     const emailCandidates = new Map();
@@ -296,16 +248,10 @@ async function signIn(submittedPassword) {
       if (pending) pendingEmailCandidates.add(email);
     };
     if (emailLogin) addEmailCandidate(identifier, "entered email");
-    profiles.forEach(({ data }) => {
-      addEmailCandidate(data.email, "profile email");
-      addEmailCandidate(data.pendingEmail, "profile pending email", true);
-    });
+    if (studentLookup) addEmailCandidate(studentLookup.email, "Student Number lookup");
 
     const cachedKeys = new Set();
     if (studentNumber) cachedKeys.add(`recovibe_pending_email_student_${studentNumber}`);
-    profiles.forEach(({ snapshot }) => {
-      cachedKeys.add(`recovibe_pending_email_${snapshot.id}`);
-    });
     for (const storage of [localStorage, sessionStorage]) {
       const keys = new Set(cachedKeys);
       try {
@@ -322,7 +268,8 @@ async function signIn(submittedPassword) {
       try {
         const cachedProfile = JSON.parse(storage.getItem("recovibeCurrentUser") || "null");
         const cachedStudentNumber = normalizeStudentNumber(
-          cachedProfile?.studentNumber || cachedProfile?.studentNo || cachedProfile?.studentId,
+          cachedProfile?.studentNumber || cachedProfile?.student_number ||
+            cachedProfile?.studentNo || cachedProfile?.student_no || cachedProfile?.studentId,
         );
         const cachedEmail = String(cachedProfile?.email || "").trim().toLowerCase();
         const cachedPendingEmail = String(cachedProfile?.pendingEmail || "").trim().toLowerCase();
@@ -332,6 +279,9 @@ async function signIn(submittedPassword) {
         if (matchesStudentNumber || matchesEmail) {
           addEmailCandidate(cachedProfile.email, "cached profile email");
           addEmailCandidate(cachedProfile.pendingEmail, "cached profile pending email", true);
+          if (matchesStudentNumber && cachedProfile.uid) {
+            keys.add(`recovibe_pending_email_${cachedProfile.uid}`);
+          }
         }
       } catch (error) {
         console.warn("[StudentLogin] Could not read the cached student profile.", {
@@ -345,14 +295,10 @@ async function signIn(submittedPassword) {
           const cachedStudentNumber = normalizeStudentNumber(cached?.studentNumber);
           const matchesStudentNumberKey =
             key === `recovibe_pending_email_student_${studentNumber}`;
-          const matchesRetrievedProfile = profiles.some(({ snapshot }) =>
-            key === `recovibe_pending_email_${snapshot.id}`,
-          );
           if (
             studentNumber &&
             !matchesStudentNumberKey &&
-            cachedStudentNumber !== studentNumber &&
-            !matchesRetrievedProfile
+            cachedStudentNumber !== studentNumber
           ) continue;
           const cachedOldEmail = String(cached?.oldEmail || "").trim().toLowerCase();
           const cachedPendingEmail = String(cached?.pendingEmail || "").trim().toLowerCase();
@@ -372,19 +318,9 @@ async function signIn(submittedPassword) {
       console.warn("[StudentLogin] No usable email candidates were found.", {
         identifierType: emailLogin ? "email" : "student-number",
       });
-      if (numberLookup?.lookupUnavailable) {
-        throw Object.assign(new Error("Student Number lookup was unavailable."), {
-          code: "student/profile-lookup-failed",
-        });
-      }
-      if (studentNumber && !profiles.length) {
+      if (studentNumber && !studentLookup) {
         throw Object.assign(new Error("No student profile matched the supplied Student Number."), {
           code: "student/profile-not-found",
-        });
-      }
-      if (studentNumber) {
-        throw Object.assign(new Error("The student profile has no usable sign-in email."), {
-          code: "student/profile-email-missing",
         });
       }
       throw Object.assign(new Error("No sign-in email was found for this account."), {
@@ -437,18 +373,6 @@ async function signIn(submittedPassword) {
       }
       throw failedCandidates.at(-1)?.error || new Error("Student sign-in failed.");
     }
-    if (profiles.length && !profiles.some(({ snapshot, data }) =>
-      snapshot.id === credential.user.uid || data.uid === credential.user.uid,
-    )) {
-      await signOut(auth);
-      console.warn("[StudentLogin] Authenticated UID did not match a lookup profile.", {
-        code: "student/profile-mismatch",
-      });
-      throw Object.assign(new Error("Student profile identity mismatch."), {
-        code: "student/profile-mismatch",
-      });
-    }
-
     const authenticatedRole = await resolvePortalRole(db, credential.user.uid);
     if (authenticatedRole !== "student") {
       await signOut(auth);
@@ -484,6 +408,17 @@ async function signIn(submittedPassword) {
       throw Object.assign(new Error("Student profile identity mismatch."), {
         code: roleMismatch ? "profile/role-mismatch" : "student/profile-mismatch",
       });
+    }
+    if ((emailLogin || !studentLookup) && functions) {
+      try {
+        await httpsCallable(functions, "syncStudentLookup")();
+      } catch (error) {
+        console.warn("[StudentLogin] Could not backfill Student Number sign-in.", {
+          code: error?.code || "unknown",
+        });
+      }
+    } else if ((emailLogin || !studentLookup) && !functions) {
+      console.warn("[StudentLogin] Firebase Functions is unavailable for Student Number lookup backfill.");
     }
     clearPortalProfileCaches();
     const authenticatedProfile = {

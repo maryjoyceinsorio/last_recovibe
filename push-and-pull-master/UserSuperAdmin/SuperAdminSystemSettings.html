@@ -298,7 +298,7 @@
             <div class="settings-section-header">
               <div class="settings-section-title-wrap">
                 <h2 class="settings-section-title" id="event-rules-heading">Event rules</h2>
-                <p class="settings-section-subtitle">Set the default limits for event submissions.</p>
+                <p class="settings-section-subtitle">Set default event submission limits and Venue Approver timing.</p>
               </div>
               <div class="settings-save-group"><span class="settings-dirty-label" id="dirty-events" hidden>Unsaved changes</span><button class="settings-save-stages-btn" type="button" data-save-section="events">Save Changes</button></div>
             </div>
@@ -307,6 +307,7 @@
               <div class="settings-field-group"><label class="settings-field-label" for="events-max-duration">Maximum event duration (days)</label><input class="settings-input" id="events-max-duration" type="number" min="1" max="365" data-section="events" data-field="maximumDurationDays" /></div>
               <div class="settings-field-group"><label class="settings-field-label" for="events-max-monthly">Maximum events per organization per month</label><input class="settings-input" id="events-max-monthly" type="number" min="1" max="1000" data-section="events" data-field="maximumEventsPerOrganizationPerMonth" /></div>
               <div class="settings-field-group"><label class="settings-field-label" for="events-default-capacity">Default capacity</label><input class="settings-input" id="events-default-capacity" type="number" min="1" max="100000" data-section="events" data-field="defaultCapacity" /></div>
+              <div class="settings-field-group"><label class="settings-field-label" for="events-venue-approval-timer">Venue approval timer (minutes)</label><input class="settings-input" id="events-venue-approval-timer" type="number" min="1" max="43200" data-section="events" data-field="venueApprovalTimerMinutes" /><small class="settings-field-hint">1440 minutes is 24 hours; 2880 is 48 hours. Use 1 minute for a short test.</small></div>
               <label class="settings-check-row"><input type="checkbox" role="switch" aria-checked="true" data-section="events" data-field="detectVenueConflicts" /><span>Detect venue conflicts</span></label>
               <div class="settings-field-group"><label class="settings-field-label" for="events-final-doc-days">Final documents due after the event (days)</label><input class="settings-input" id="events-final-doc-days" type="number" min="0" max="365" data-section="events" data-field="finalDocumentsDueDaysAfterEvent" /></div>
               <div class="settings-field-group settings-field-group--full"><label class="settings-field-label" for="events-allowed-categories">Allowed categories</label><div class="settings-tag-control" data-tag-wrapper="true"><div class="settings-tag-list" id="events-categories-tags" aria-hidden="true"></div><input class="settings-input settings-tag-entry" id="events-allowed-categories" type="text" data-section="events" data-field="allowedCategories" aria-label="Allowed categories, enter each category separated by a comma" /></div></div>

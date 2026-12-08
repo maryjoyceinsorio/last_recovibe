@@ -1,5 +1,11 @@
 (() => {
   const DEBUG = false;
+  const sortCategoryText = (value) => String(value || "")
+    .split(/[,\n]+/)
+    .map((category) => category.trim())
+    .filter(Boolean)
+    .sort((first, second) => first.localeCompare(second, undefined, { sensitivity: "base" }))
+    .join(", ");
   [
     "activeEventsCard",
     "pendingApprovalCard",
@@ -391,7 +397,7 @@
         <tr data-event-id="${escapeHtml(event.eventId)}" style="cursor: pointer;">
           <td>
             <strong>${escapeHtml(event.title || "Untitled event")}</strong>
-            <small>${escapeHtml(event.category || "General")}</small>
+            <small>${escapeHtml(sortCategoryText(event.category || "General"))}</small>
           </td>
           <td>${escapeHtml(createdAt === null ? "—" : formatCreatedDate(createdAt))}</td>
           <td>

@@ -9,6 +9,7 @@ import {
   update,
 } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
 import { httpsCallable } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-functions.js";
+import { sortCategoryText } from "../categorySort.mjs";
 import {
   arrayUnion,
   collection,
@@ -41,9 +42,16 @@ import {
 import { eventBoundaryMillis } from "./eventOrganizerDashboardDates.js";
 import { eventBelongsToCurrentAccount } from "./eventOrganizerOwnership.js";
 import { recordCalendarEventOverride } from "../calendarEventVisibility.mjs";
+import {
+  getVenueApprovalTimerMarkup,
+  updateVenueApprovalCountdowns,
+} from "../venueApprovalCountdown.mjs";
 
 (() => {
   "use strict";
+
+  const venueApprovalCountdownInterval = window.setInterval(updateVenueApprovalCountdowns, 1000);
+  window.addEventListener("pagehide", () => window.clearInterval(venueApprovalCountdownInterval), { once: true });
 
   const eventTableBody = document.getElementById("eventTableBody");
   const todayElement = document.getElementById("organizerToday");
@@ -1340,18 +1348,13 @@ import { recordCalendarEventOverride } from "../calendarEventVisibility.mjs";
       }
     });
 
-    return filteredEvents.sort((first, second) => {
-      const firstIsDraft = [first.status, first.approvalStatus]
-        .some((status) => normalizeStatus(status) === "draft");
-      const secondIsDraft = [second.status, second.approvalStatus]
-        .some((status) => normalizeStatus(status) === "draft");
-      if (firstIsDraft !== secondIsDraft) return firstIsDraft ? -1 : 1;
-      return createdAtMillis(second) - createdAtMillis(first);
-    });
+    return filteredEvents.sort(
+      (first, second) => eventUpdatedAtMillis(second) - eventUpdatedAtMillis(first),
+    );
   }
 
-  function createdAtMillis(event) {
-    for (const value of [event.createdAt, event.submittedAt, event.updatedAt]) {
+  function eventUpdatedAtMillis(event) {
+    for (const value of [event.updatedAt, event.createdAt, event.submittedAt]) {
       try {
         if (value == null || value === "") continue;
         if (value instanceof Date && !Number.isNaN(value.getTime())) {
@@ -1382,7 +1385,7 @@ import { recordCalendarEventOverride } from "../calendarEventVisibility.mjs";
           : Date.parse(text);
         if (Number.isFinite(milliseconds)) return milliseconds;
       } catch (error) {
-        logMyEventsError("Could not read event creation timestamp", error, {
+        logMyEventsError("Could not read event update timestamp", error, {
           eventId: event?.eventId || event?.id || "unknown",
         });
       }
@@ -1659,8 +1662,9 @@ import { recordCalendarEventOverride } from "../calendarEventVisibility.mjs";
           cancellationWindow?.isExpired;
         const eventDate = getEventDate(event);
         const schedule = getScheduleDisplay(event);
-        const category = event.category || "Academic & Learning";
+        const category = sortCategoryText(event.category || "Academic & Learning");
         const actions = getAvailableActions(event);
+        const venueApprovalTimer = getVenueApprovalTimerMarkup(event);
         console.log({ id: eventId, displayStatus: statusDisplay, actions });
 
         const isDraft = [event.status, event.approvalStatus]
@@ -1681,6 +1685,7 @@ import { recordCalendarEventOverride } from "../calendarEventVisibility.mjs";
                 <span class="organizer-status ${statusClass}" aria-label="Status: ${escapeHtml(statusDisplay)}">
                   ${escapeHtml(statusDisplay)}
                 </span>
+                ${venueApprovalTimer}
                 ${effStatus === "cancelled"
                   ? `<small class="event-cancellation-window-note">${escapeHtml(cancelledRescheduleWindowMessage(cancellationWindow))}</small>`
                   : cancellationExpired
@@ -4161,14 +4166,9 @@ import { recordCalendarEventOverride } from "../calendarEventVisibility.mjs";
     organizerEvents = [...mergedEvents.entries()]
       .filter(([eventId]) => !deletedFirestoreEventIds.has(eventId))
       .map(([, event]) => event)
-      .sort((a, b) => {
-        const aIsDraft = [a.status, a.approvalStatus]
-          .some((status) => normalizeStatus(status) === "draft");
-        const bIsDraft = [b.status, b.approvalStatus]
-          .some((status) => normalizeStatus(status) === "draft");
-        if (aIsDraft !== bIsDraft) return aIsDraft ? -1 : 1;
-        return createdAtMillis(b) - createdAtMillis(a);
-      });
+      .sort(
+        (a, b) => eventUpdatedAtMillis(b) - eventUpdatedAtMillis(a),
+      );
     try {
       renderEvents();
     } catch (error) {

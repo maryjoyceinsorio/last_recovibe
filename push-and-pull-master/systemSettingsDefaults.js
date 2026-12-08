@@ -28,6 +28,7 @@ export const DEFAULTS = Object.freeze({
     maximumDurationDays: 7,
     maximumEventsPerOrganizationPerMonth: 5,
     defaultCapacity: 100,
+    venueApprovalTimerMinutes: 24 * 60,
     detectVenueConflicts: true,
     finalDocumentsDueDaysAfterEvent: 7,
     allowedCategories: [

@@ -310,6 +310,20 @@ service cloud.firestore {
       allow write: if signedIn();
     }
 
+    match /studentLookup/{studentNumber} {
+      allow get: if studentNumber.matches("^[0-9]{4}-[0-9]{5}-BN-[01]$");
+      allow list: if false;
+      allow create, update, delete: if false;
+    }
+
+    match /studentLookupOwners/{studentNumber} {
+      allow read, write: if false;
+    }
+
+    match /studentLookupRateLimits/{requesterKey} {
+      allow read, write: if false;
+    }
+
     match /adminUser/{userId} {
       function validOwnProfileUpdate() {
         let changed = request.resource.data.diff(resource.data).affectedKeys();
@@ -481,6 +495,11 @@ service cloud.firestore {
           || profileHasRole(currentAdminProfile(), ["teacher", "faculty", "Teacher", "Faculty"])
         );
       allow create, update, delete: if signedIn() && isSuperAdminAccount();
+    }
+
+    match /academicCalendar/{entryId} {
+      allow read: if signedIn();
+      allow create, update, delete: if signedIn() && isAdminAccount();
     }
 
     match /notifications/{notificationId} {

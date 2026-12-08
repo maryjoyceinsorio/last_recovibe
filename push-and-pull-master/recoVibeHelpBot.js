@@ -1,4 +1,6 @@
 import { askGemini, geminiEnabled, geminiStatus } from "./recoVibeGemini.js";
+import { functions } from "./UserStudent/firebaseConfig.js";
+import { httpsCallable } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-functions.js";
 import {
   buildPersonalizedEventRecommendations,
   isEventRecommendationQuestion,
@@ -532,7 +534,28 @@ export function mountHelpBot({ role = "default", onUnanswered, getEvents, getStu
         const localHits = known ? [known] : resolveHits(q).map((hit) => hit.f);
         if (!known && !dynamicAnswer && !localHits.length && isPortalQuestion(q) && geminiEnabled()) {
           try {
-            const answer = await askGemini(q, { role: roleKey, entries: contextFor(q, 6), history: chat.slice(0, -1) });
+            let scope;
+            try {
+              const validateScope = httpsCallable(functions, "validateChatbotOrganizationScope");
+              const validation = await validateScope({ question: q });
+              scope = validation.data;
+            } catch (error) {
+              chat.pop();
+              throw error;
+            }
+            if (!scope?.allowed) {
+              chat.pop();
+              typing.remove();
+              addMsg(scope?.message || "I can only help with events within your affiliated organization or events marked open to everyone.", "bot");
+              showChips(defaults(), "Suggested");
+              return;
+            }
+            const answer = await askGemini(q, {
+              role: roleKey,
+              entries: contextFor(q, 6),
+              history: chat.slice(0, -1),
+              scopeValidated: scope.scopeValidated === true,
+            });
             typing.remove();
             const row = addMsg(answer, "bot");
             row.querySelector(".rv-hb-m").appendChild(el("div", "rv-hb-aitag", "AI answer \u00b7 may be inaccurate"));

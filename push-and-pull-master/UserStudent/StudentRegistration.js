@@ -2,17 +2,14 @@ import {
   createUserWithEmailAndPassword,
 } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
 import {
-  arrayUnion,
   doc,
-  getDocs,
-  collection,
-  limit,
-  query,
+  getDoc,
+  arrayUnion,
   serverTimestamp,
   setDoc,
-  where,
 } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
-import { auth, db, isFirebaseConfigured } from "./firebaseConfig.js";
+import { httpsCallable } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-functions.js";
+import { auth, db, functions, isFirebaseConfigured } from "./firebaseConfig.js";
 import {
   normalizeStudentNumber,
   studentNumberValidationMessage,
@@ -811,21 +808,8 @@ form.addEventListener("submit", async (event) => {
   submitButton.textContent = "Creating account...";
 
   try {
-    const users = collection(db, "users");
-    const [emailMatch, studentNumberMatch, studentIdMatch] = await Promise.all([
-      getDocs(query(users, where("email", "==", email), limit(1))),
-      getDocs(query(users, where("studentNumber", "==", studentNumber), limit(1))),
-      getDocs(query(users, where("studentId", "==", studentNumber), limit(1))),
-    ]);
-    const duplicateEmail = !emailMatch.empty;
-    if (duplicateEmail) {
-      setInvalid("field-reg-email", true, "This email is already registered.");
-      fields.email.focus();
-      return;
-    }
-    const duplicateStudentNumber =
-      !studentNumberMatch.empty || !studentIdMatch.empty;
-    if (duplicateStudentNumber) {
+    const existingStudent = await getDoc(doc(db, "studentLookup", studentNumber));
+    if (existingStudent.exists()) {
       setInvalid("field-reg-student-id", true, "This Student Number is already registered.");
       fields.studentId.focus();
       return;
@@ -840,9 +824,32 @@ form.addEventListener("submit", async (event) => {
     profile.uid = user.uid;
     await setDoc(doc(db, "users", user.uid), profile);
 
+    let studentNumberSignInReady = false;
+    let studentLookupSetupError = null;
+    if (functions) {
+      try {
+        await httpsCallable(functions, "syncStudentLookup")();
+        studentNumberSignInReady = true;
+      } catch (error) {
+        studentLookupSetupError = error;
+        console.error("[StudentRegistration] Student lookup setup failed:", {
+          code: error?.code || "unknown",
+          uid: user.uid,
+        });
+      }
+    } else {
+      console.error("[StudentRegistration] Firebase Functions is unavailable for Student Number lookup setup.", {
+        uid: user.uid,
+      });
+    }
+
     await openAccountModal({
       title: "Account Created Successfully!",
-      message: "Your student portal account is ready. Continue to sign in.",
+      message: studentNumberSignInReady
+        ? "Your student portal account is ready. Continue to sign in."
+        : studentLookupSetupError?.code === "functions/already-exists"
+          ? "Your account was created, but this Student Number is already linked to another account. Continue with your email address and contact support."
+          : "Your account was created, but Student Number sign-in is still being set up. Continue with your email address; signing in by email will retry the setup.",
       primaryText: "Proceed to Portal",
     });
     window.location.assign("StudentLogin.html");

@@ -2831,40 +2831,9 @@
                 ><button
                   type="button"
                   class="filter-option"
-                  data-value="Tech &amp; Innovation"
+                  data-value="Arts &amp; Culture"
                 >
-                  Tech &amp; Innovation</button
-                ><button
-                  type="button"
-                  class="filter-option"
-                  data-value="Leadership &amp; Career"
-                >
-                  Leadership &amp; Career</button
-                ><button
-                  type="button"
-                  class="filter-option"
-                  data-value="Sports &amp; Fitness"
-                >
-                  Sports &amp; Fitness</button
-                ><button
-                  type="button"
-                  class="filter-option"
-                  data-value="Music &amp; Entertainment"
-                >
-                  Music &amp; Entertainment</button
-                ><button
-                  type="button"
-                  class="filter-option"
-                  data-value="Orgs &amp; Student Acts"
-                >
-                  Orgs &amp; Student Acts</button
-                ><button
-                  type="button"
-                  class="filter-option"
-                  data-value="Social Events"
-                >
-                  Social Events
-                </button
+                  Arts &amp; Culture</button
                 ><button
                   type="button"
                   class="filter-option"
@@ -2880,15 +2849,46 @@
                 ><button
                   type="button"
                   class="filter-option"
+                  data-value="Leadership &amp; Career"
+                >
+                  Leadership &amp; Career</button
+                ><button
+                  type="button"
+                  class="filter-option"
+                  data-value="Music &amp; Entertainment"
+                >
+                  Music &amp; Entertainment</button
+                ><button
+                  type="button"
+                  class="filter-option"
+                  data-value="Orgs &amp; Student Acts"
+                >
+                  Orgs &amp; Student Acts
+                </button
+                ><button
+                  type="button"
+                  class="filter-option"
                   data-value="Seminars &amp; Workshops"
                 >
                   Seminars &amp; Workshops</button
                 ><button
                   type="button"
                   class="filter-option"
-                  data-value="Arts &amp; Culture"
+                  data-value="Social Events"
                 >
-                  Arts &amp; Culture</button
+                  Social Events</button
+                ><button
+                  type="button"
+                  class="filter-option"
+                  data-value="Sports &amp; Fitness"
+                >
+                  Sports &amp; Fitness</button
+                ><button
+                  type="button"
+                  class="filter-option"
+                  data-value="Tech &amp; Innovation"
+                >
+                  Tech &amp; Innovation</button
                 ><button
                   type="button"
                   class="filter-option"
@@ -3171,6 +3171,7 @@
     <script src="../AllEventsDetailsExtras.js"></script>
     <script type="module">
       import { auth, db, rtdb, isFirebaseConfigured, isRtdbConfigured } from "./firebaseConfig.js";
+      import { sortCategories } from "../categorySort.mjs";
       import {
         clearCachedStudentProfile,
         loadStudentProfile,
@@ -3967,9 +3968,11 @@
         const name = String(data.name || data.title || "Untitled Event");
         const venue = String(data.venue || data.location || "PUP Biñan Campus");
         const categoryValue = data.category || data.categories || "University & Campuses";
-        const category = Array.isArray(categoryValue)
-          ? categoryValue.map((value) => String(value)).join(", ")
-          : String(categoryValue);
+        const category = sortCategories(
+          (Array.isArray(categoryValue) ? categoryValue : String(categoryValue).split(/[,\n]+/))
+            .map((value) => String(value || "").trim())
+            .filter(Boolean),
+        ).join(", ");
         const organizerName = String(data.organizerName || data.organizer || "Event Organizer");
         const organizationValue =
           data.organizationName ||
@@ -6134,7 +6137,7 @@
                   <span><strong>Date:</strong> ${escapeHTML(dateLabel)}</span>
                   <span><strong>Start:</strong> ${escapeHTML(formatTime(ev.startAt))}</span>
                   <span><strong>End:</strong> ${escapeHTML(ev.hasExplicitEndTime ? formatTime(ev.endAt) : "TBA")}</span>
-                  <span><strong>Venue:</strong> ${escapeHTML(ev.venue || "—")}</span>
+                  <span><strong>Venue:</strong> ${escapeHTML(ev.venue || "—")} ${window.RecovibeGoogleMapsPinMarkup?.(ev, ev.venue) || ""}</span>
                   <span class="student-event-capacity"><strong>Capacity:</strong> ${escapeHTML(capacityLabel)}</span>
                 </div>
                 ${isCancelled ? `<p class="student-event-cancelled-notice"><strong>Cancelled:</strong> This event will not proceed on this schedule.${cancellationReason ? `<br><strong>Reason:</strong> ${escapeHTML(cancellationReason)}` : ""}</p>` : ""}

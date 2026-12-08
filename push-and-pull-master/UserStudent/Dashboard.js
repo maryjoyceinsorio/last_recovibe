@@ -40,6 +40,7 @@ import {
   off,
 } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
 import { fetchMonthHolidays } from "../holidayService.js";
+import { sortCategories } from "../categorySort.mjs";
 import {
   createAttendanceQrPayload,
   renderAttendanceQr,
@@ -1589,7 +1590,7 @@ function renderRecommended() {
 
   container.innerHTML = recommendations
     .map((ev) => {
-      const categories = getEventCategories(ev);
+      const categories = sortCategories(getEventCategories(ev));
       const primaryCategory = categories[0] || "Academic & Learning";
       const sourceLabel =
         ev.source === "Organizational" && ev.organizationName
@@ -1607,7 +1608,7 @@ function renderRecommended() {
           </div>
           <h3>${escapeHtml(ev.name)}</h3>
           <div class="rec-when">${formatDate(ev.startMs)} · ${formatTime(ev.startMs)}</div>
-          <div class="rec-venue">${escapeHtml(ev.venue)}</div>
+          <div class="rec-venue">${escapeHtml(ev.venue)} ${window.RecovibeGoogleMapsPinMarkup?.(eventDetailsDataMap.get(String(ev.id)) || ev, ev.venue) || ""}</div>
           <div class="rec-match">${matched.length ? "Matches your preferences" : "Coming up soon"}</div>
           <button type="button" class="btn-outline btn-toggle-details rec-details-button" data-event-id="${ev.id}">Event Details</button>
         </article>
@@ -1770,7 +1771,7 @@ function renderHappeningNow() {
         `;
       }
 
-      const categories = getEventCategories(ev);
+      const categories = sortCategories(getEventCategories(ev));
       const primaryCategory = categories[0] || "Academic & Learning";
       return `
         <article class="event-card event-card--live" id="live-card-${ev.id}" data-event-id="${ev.id}">
@@ -1787,7 +1788,7 @@ function renderHappeningNow() {
             </div>
             <div class="event-meta">
               <span>${eventMetaIconClock()} ${formatTime(ev.startMs)}</span>
-              <span>${eventMetaIconPin()} ${highlightMatch(ev.venue, state.query)}</span>
+              <span>${eventMetaIconPin()} ${highlightMatch(ev.venue, state.query)} ${window.RecovibeGoogleMapsPinMarkup?.(eventDetailsDataMap.get(String(ev.id)) || ev, ev.venue) || ""}</span>
             </div>
             <div class="progress-bar-wrap" role="progressbar" aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100" aria-label="Event progress (${pct}%)">
               <div class="progress-bar-fill" style="width: ${pct}%"></div>
@@ -1883,7 +1884,7 @@ function renderUpcoming() {
         year: evDate.getFullYear(),
       };
 
-      const categories = getEventCategories(ev);
+      const categories = sortCategories(getEventCategories(ev));
       const primaryCategory = categories[0] || "Academic & Learning";
       return `
         <article class="event-card" id="upcoming-card-${ev.id}" data-event-id="${ev.id}">
@@ -1903,7 +1904,7 @@ function renderUpcoming() {
             </div>
             <div class="event-meta">
               <span>${eventMetaIconClock()} ${formatTime(ev.startMs)}</span>
-              <span>${eventMetaIconPin()} ${highlightMatch(ev.venue, state.query)}</span>
+              <span>${eventMetaIconPin()} ${highlightMatch(ev.venue, state.query)} ${window.RecovibeGoogleMapsPinMarkup?.(eventDetailsDataMap.get(String(ev.id)) || ev, ev.venue) || ""}</span>
             </div>
             <div class="event-foot">
               <div class="event-actions">

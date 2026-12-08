@@ -2,6 +2,7 @@ import { onAuthStateChanged, signOut } from "https://www.gstatic.com/firebasejs/
 import { ref, onValue, off, get, remove } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
 import { httpsCallable } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-functions.js";
 import { auth, rtdb, functions } from "../UserStudent/firebaseConfig.js";
+import { sortCategoryText } from "../categorySort.mjs";
 
 (() => {
   "use strict";
@@ -302,7 +303,7 @@ import { auth, rtdb, functions } from "../UserStudent/firebaseConfig.js";
         return `<tr data-event-id="${id}"${isNew ? ' class="new-event-highlight"' : ""}>
           <td data-label="Event">
             <strong>${escapeHTML(event.title || event.name || "Untitled event")}</strong>
-            <small>${escapeHTML(event.category || "General")}</small>
+            <small>${escapeHTML(sortCategoryText(event.category || "General"))}</small>
           </td>
           <td data-label="Date Created">${formatDate(event.createdAt || event.updatedAt, "Date unavailable")}</td>
           <td data-label="HAP 1"><input type="checkbox" class="hap-status" aria-label="HAP 1" ${hapApproved(event, 1) ? "checked" : ""} disabled></td>

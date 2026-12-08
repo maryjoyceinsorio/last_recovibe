@@ -21,9 +21,17 @@ import {
   isFullyApproved as isEventFullyApproved,
 } from "../eventWorkflow.js";
 import { eventBoundaryMillis } from "../UserEventOrganizer/eventOrganizerDashboardDates.js";
+import { sortCategories, sortCategoryText } from "../categorySort.mjs";
+import {
+  getVenueApprovalTimerMarkup,
+  updateVenueApprovalCountdowns,
+} from "../venueApprovalCountdown.mjs";
 
 (() => {
   "use strict";
+  const venueApprovalCountdownInterval = window.setInterval(updateVenueApprovalCountdowns, 1000);
+  window.addEventListener("pagehide", () => window.clearInterval(venueApprovalCountdownInterval), { once: true });
+
   function showReviewDecisionConfirm({
     title,
     message,
@@ -470,6 +478,19 @@ import { eventBoundaryMillis } from "../UserEventOrganizer/eventOrganizerDashboa
           : null;
     return APPROVAL_ACCOUNT_STAGES.find((stage) => stage.key === roleKey) || null;
   };
+  const isVenueApprovalStage = (stage) => {
+    const values = [stage?.key, stage?.id, stage?.name, stage?.label, stage?.reviewer];
+    return values.some((value) => {
+      const normalized = normalizeApprovalKey(value);
+      return normalized === "sirabelida" ||
+        normalized.includes("laboratoryhead") ||
+        normalized.includes("propertycustodian") ||
+        normalized.includes("administrativeofficer") ||
+        normalized.includes("venueapprover") ||
+        normalized.includes("venueapproval") ||
+        normalized === "venue";
+    });
+  };
   const resolveApprovalStageFromValues = (values) => values
     .flatMap((value) => Array.isArray(value) ? value : [value])
     .map(resolveApprovalStage)
@@ -612,6 +633,18 @@ import { eventBoundaryMillis } from "../UserEventOrganizer/eventOrganizerDashboa
           "'": "&#39;",
         })[ch]
     );
+  }
+  function outsideVenuePinMarkup(event, venue) {
+    const venueText = [venue, event?.venue, event?.location].filter(Boolean).join(" ");
+    if (!/\boutside\s+pup\b/i.test(venueText)) return "";
+    const venueName = String(event?.customVenueName || event?.venueName || "").trim();
+    const address = String(event?.outsideVenueLocation || event?.customVenueAddress || event?.venueAddress || "").trim();
+    const embeddedLocation = venueText.match(/\bLocation:\s*([^)]+)/i)?.[1]?.trim() || "";
+    const fallback = /others\s*\|\s*outside\s*pup/i.test(venueText) ? embeddedLocation : "";
+    const query = [...new Set([venueName, address, fallback].filter(Boolean))].join(", ");
+    if (!query) return "";
+    const href = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(query)}`;
+    return `<a class="student-event-maps-link" href="${esc(href)}" target="_blank" rel="noopener noreferrer" aria-label="Open outside venue in Google Maps" title="Open outside venue in Google Maps"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M20 10c0 5.5-8 12-8 12S4 15.5 4 10a8 8 0 1 1 16 0Z"/><circle cx="12" cy="10" r="2.5"/></svg></a>`;
   }
 
   function getAccountStage() {
@@ -1510,6 +1543,17 @@ import { eventBoundaryMillis } from "../UserEventOrganizer/eventOrganizerDashboa
             updatedAt: now,
           };
 
+      const nextStage = decision === "approve"
+        ? getConfiguredFirestoreStages(event).find(
+            (candidate) => candidate.key === updates.approvalCurrentStage,
+          )
+        : null;
+      const nextStageIsVenue = Boolean(nextStage && isVenueApprovalStage(nextStage));
+      updates.approvalStage = nextStageIsVenue ? "venue" : null;
+      updates.approvalDeadline = null;
+      updates.venueConflictReview = false;
+      updates.venueConflictIds = [];
+
       transaction.update(eventRef, updates);
       return { complete: updates.approvalStatus === "approved", alreadyProcessed: false };
     });
@@ -2329,9 +2373,11 @@ import { eventBoundaryMillis } from "../UserEventOrganizer/eventOrganizerDashboa
     const slotsLeft = total === null
       ? null
       : Math.max(0, Math.min(total, total - registered));
-    const dateInfo = (label, value) =>
-      `<div class="student-event-info-card"><strong>${esc(label)}</strong><span>${esc(value || "Not specified")}</span></div>`;
-    const categories = values(event.categories || event.category || event.tag).map(valueText).filter(Boolean);
+    const dateInfo = (label, value, extra = "") =>
+      `<div class="student-event-info-card"><strong>${esc(label)}</strong><span>${esc(value || "Not specified")} ${extra}</span></div>`;
+    const categories = sortCategories(
+      values(event.categories || event.category || event.tag).map(valueText).filter(Boolean),
+    );
     const categoryTone = (value) => {
       const category = String(value || "").toLowerCase();
       if (/social|arts|culture/.test(category)) return "purple";
@@ -2463,7 +2509,7 @@ import { eventBoundaryMillis } from "../UserEventOrganizer/eventOrganizerDashboa
         ${dateInfo("Date End", dateText(dateEnd))}
         ${differentTimesByDay ? "" : dateInfo("Time Start", times[0])}
         ${differentTimesByDay ? "" : dateInfo("Time End", times[1])}
-        ${dateInfo("Venue", [event.venue || event.location || event.venueName, event.room || event.roomNumber || event.venueAddress].filter(Boolean).join(" · "))}
+        ${dateInfo("Venue", [event.venue || event.location || event.venueName, event.room || event.roomNumber || event.venueAddress].filter(Boolean).join(" · "), outsideVenuePinMarkup(event, event.venue || event.location || event.venueName))}
         ${dateInfo("Venue Type", event.venueType || event.weatherContingency || "Not specified")}
         ${dateInfo("Max Capacity", total === null || Number.isNaN(total) ? "No limit" : `${total} People`)}
         ${dateInfo("Expected Participants", String(expected))}
@@ -2673,13 +2719,6 @@ import { eventBoundaryMillis } from "../UserEventOrganizer/eventOrganizerDashboa
                 ? "Preview proposal"
                 : "Review Proposal";
             const buttonAction = event.queueSource === "rtdb" ? "review" : "review-firestore";
-            const adminDocuments = event.queueSource === "rtdb"
-              ? []
-              : getAdminDocumentRecords(
-                  Array.isArray(event.adminDocuments) && event.adminDocuments.length
-                    ? event.adminDocuments
-                    : event.adminDocuments || event.approvalDocuments,
-                );
             const eventDate = event.queueSource === "rtdb"
               ? formatQueueDate(event.date)
               : formatQueueDate(event.date || event.dateStart || event.startAt);
@@ -2696,17 +2735,24 @@ import { eventBoundaryMillis } from "../UserEventOrganizer/eventOrganizerDashboa
                   <span class="queue-step-tag">Currently with ${esc(currentStage)}</span>
                   <span class="queue-pipeline-status queue-pipeline-status--${style}">${esc(event.pipelineBadge)}</span>
                 </div>`;
+            const venueApprovalTimer = getVenueApprovalTimerMarkup(event);
+            const outsideVenue = event.venue || event.location || "PUP Biñan Campus";
+            const outsideVenuePin = outsideVenuePinMarkup(event, outsideVenue);
+            const outsideVenueMeta = outsideVenuePin
+              ? `<div class="queue-card-meta-item"><span><strong>Venue:</strong> ${esc(outsideVenue)} ${outsideVenuePin}</span></div>`
+              : "";
             const actionRequiredMeta = `<div class="queue-card-meta">
               <div class="queue-card-meta-item"><span><strong>Date:</strong> ${esc(eventDate)}</span></div>
               <div class="queue-card-meta-item"><span><strong>Source:</strong> ${esc(sourceLabel)}</span></div>
+              ${outsideVenueMeta}
             </div>`;
             if (event.queueSource === "rtdb") {
               const metadata = actionRequired || isIncoming
                 ? actionRequiredMeta
                 : `<div class="queue-card-meta">
                     <div class="queue-card-meta-item"><span>${esc(eventDate)}</span></div>
-                    <div class="queue-card-meta-item"><span>${esc(event.venue || event.location || "PUP Biñan Campus")}</span></div>
-                    <div class="queue-card-meta-item"><span>${esc(event.category || "Academic & Learning")}</span></div>
+                    <div class="queue-card-meta-item"><span>${esc(outsideVenue)} ${outsideVenuePin}</span></div>
+                    <div class="queue-card-meta-item"><span>${esc(sortCategoryText(event.category || "Academic & Learning"))}</span></div>
                   </div>`;
               const cardFooter = `<div class="queue-card-footer">
                     <button type="button" class="btn-queue-review" data-action="${buttonAction}" data-id="${esc(eventId)}" data-read-only="${readOnly}">${actionLabel}</button>
@@ -2716,6 +2762,7 @@ import { eventBoundaryMillis } from "../UserEventOrganizer/eventOrganizerDashboa
                   <div>
                     ${actionRequiredHeader}
                     <h3 class="queue-card-title">${esc(eventName)}</h3>
+                    ${venueApprovalTimer}
                     ${isReviewed ? `<p class="queue-card-ticket-number">Ticket Number: ${esc(ticketNumber)}</p>` : ""}
                     ${readOnly && !isIncoming ? adviserSkipMarker : ""}
                     ${metadata}
@@ -2730,22 +2777,17 @@ import { eventBoundaryMillis } from "../UserEventOrganizer/eventOrganizerDashboa
               ? actionRequiredMeta
               : `<div class="queue-card-meta">
                   <div class="queue-card-meta-item"><span>${esc(eventDate)}</span></div>
-                  <div class="queue-card-meta-item"><span>${esc(eventVenue)}</span></div>
+                  <div class="queue-card-meta-item"><span>${esc(eventVenue)} ${outsideVenuePinMarkup(event, eventVenue)}</span></div>
                 </div>`;
-            const secondaryAction = !isIncoming && !isReviewed
-              ? adminDocuments.length
-                ? `<div class="queue-document-links" aria-label="Admin review documents">${adminDocuments.map(({ href, name }) => `<a class="btn-queue-review" href="${esc(href)}" target="_blank" rel="noopener noreferrer">Open ${esc(name)}</a>`).join("")}</div>`
-                : `<span role="status">No admin review documents were uploaded.</span>`
-              : "";
             const cardFooter = `<div class="queue-card-footer">
                   <button type="button" class="btn-queue-review" data-action="${buttonAction}" data-id="${esc(eventId)}" data-read-only="${readOnly}">${actionLabel}</button>
-                  ${secondaryAction}
                 </div>`;
             cards.push(`
               <article class="queue-card queue-card--${style}" data-firestore-event-id="${esc(eventId)}" data-read-only="${readOnly}" ${cardInteractionAttributes} ${cardAriaLabel} ${reviewedSearchAttributes}>
                 <div>
                   ${actionRequiredHeader}
                   <h3 class="queue-card-title">${esc(eventName)}</h3>
+                  ${venueApprovalTimer}
                   ${isReviewed ? `<p class="queue-card-ticket-number">Ticket Number: ${esc(ticketNumber)}</p>` : ""}
                   ${readOnly && !isIncoming ? adviserSkipMarker : ""}
                   ${metadata}
@@ -3540,11 +3582,37 @@ import { eventBoundaryMillis } from "../UserEventOrganizer/eventOrganizerDashboa
     // Documents List
     const files = activeApproval.files || {};
     const filesList = Object.values(files);
+    const reviewFilesList = [];
+    const reviewDocumentUrls = new Set();
+    const addReviewDocument = (file) => {
+      const records = getAdminDocumentRecords(file);
+      if (!records.length) {
+        reviewFilesList.push(file);
+        return;
+      }
+      records.forEach(({ href, name }) => {
+        if (reviewDocumentUrls.has(href)) return;
+        reviewDocumentUrls.add(href);
+        reviewFilesList.push({ ...file, name, url: href });
+      });
+    };
+    filesList.forEach(addReviewDocument);
+    if (activeFirestoreReview) {
+      const adminDocumentSource =
+        Array.isArray(activeEvent.adminDocuments) && activeEvent.adminDocuments.length
+          ? activeEvent.adminDocuments
+          : activeEvent.adminDocuments || activeEvent.approvalDocuments;
+      getAdminDocumentRecords(adminDocumentSource).forEach((record) => {
+        if (reviewDocumentUrls.has(record.href)) return;
+        reviewDocumentUrls.add(record.href);
+        reviewFilesList.push({ ...record, status: "ok" });
+      });
+    }
     let filesHtml = "";
-    if (filesList.length === 0) {
+    if (reviewFilesList.length === 0) {
       filesHtml = `<p style="font-size:13px; color:#78716c; margin:0;">No documents attached to this proposal.</p>`;
     } else {
-      filesHtml = filesList
+      filesHtml = reviewFilesList
         .map((f) => {
           const hasRevision = f.status === "rev" || f.note;
           const driveLink = getAdminDocumentsLink(f.url || f.href || f.path || f.downloadURL || f.downloadUrl);
@@ -3740,12 +3808,15 @@ import { eventBoundaryMillis } from "../UserEventOrganizer/eventOrganizerDashboa
           return;
         }
 
+        const eventTitle = String(
+          activeEvent.eventName || activeEvent.title || activeEvent.name || "Untitled Event",
+        ).trim() || "Untitled Event";
         const confirmation =
           decision === "approve"
             ? {
                 title: "Approve Proposal?",
-                message: "Approve this proposal and advance to the next step?",
-                confirmText: "Approve",
+                message: `Approve "${eventTitle}"? This action is final and cannot be reverted or undone.`,
+                confirmText: "Confirm Approve",
               }
             : decision === "revise"
             ? {

@@ -12,6 +12,7 @@ import { addDoc, collection, doc, getDoc, getDocs, onSnapshot, or, query, server
 import { deleteObject, getDownloadURL, getStorage, ref as storageRef, uploadBytes } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-storage.js";
 import { getStages, resolveApprovalStages } from "../eventWorkflow.js";
 import { normalizeVenueName, VENUE_GROUPS } from "../venueNames.js";
+import { sortCategories } from "../categorySort.mjs";
 import {
   createDocumentUploadSlots,
   createOptionalDocumentUploader,
@@ -1262,6 +1263,7 @@ loadCachedOrganizations();
     draftId: null,
     firestoreDraftId: null,
     clientRequestId: null,
+    recurrence: null,
     dirty: false,
     selectedCategories: [],
     facultyInCharge: null,
@@ -3005,7 +3007,7 @@ loadCachedOrganizations();
                       </svg>
                     </button>
                     <div class="ce-cat-menu" id="catDropdownMenu" role="listbox" aria-multiselectable="true">
-                      ${CATEGORIES.map((cat, idx) => `
+                      ${sortCategories(CATEGORIES).map((cat) => `
                         <label class="ce-cat-item">
                           <input type="checkbox"
                                  class="ce-cat-checkbox"
@@ -3065,6 +3067,39 @@ loadCachedOrganizations();
                          aria-describedby="holidayNotice error-eventDateEnd">
                   <p class="ce-error" id="error-eventDateEnd" hidden></p>
                   <small class="ce-hint">Choose the final event day.</small>
+                </div>
+
+                <div class="ce-field" id="wrap-recurrenceFrequency">
+                  <label for="recurrenceFrequency">Repeat event</label>
+                  <select id="recurrenceFrequency" name="recurrenceFrequency">
+                    <option value="none">Does not repeat</option>
+                    <option value="daily">Daily</option>
+                    <option value="weekly">Weekly</option>
+                    <option value="monthly">Monthly</option>
+                  </select>
+                  <p class="ce-error" id="error-recurrenceFrequency" hidden></p>
+                  <small class="ce-hint">Recurring occurrences are posted only after the event is approved and published.</small>
+                </div>
+
+                <div class="ce-field" id="wrap-recurrenceInterval">
+                  <label for="recurrenceInterval">Repeat every</label>
+                  <input type="number" id="recurrenceInterval" name="recurrenceInterval" min="1" max="365" value="1" inputmode="numeric">
+                  <p class="ce-error" id="error-recurrenceInterval" hidden></p>
+                  <small class="ce-hint">For example, every 2 weeks.</small>
+                </div>
+
+                <div class="ce-field" id="wrap-recurrenceEndDate">
+                  <label for="recurrenceEndDate">Repeat until (optional)</label>
+                  <input type="date" id="recurrenceEndDate" name="recurrenceEndDate" min="${escapeHTML(defaultEventDate || manilaInfo.todayStr)}">
+                  <p class="ce-error" id="error-recurrenceEndDate" hidden></p>
+                  <small class="ce-hint">Inclusive; combine with an occurrence count to stop at whichever comes first.</small>
+                </div>
+
+                <div class="ce-field" id="wrap-recurrenceOccurrenceCount">
+                  <label for="recurrenceOccurrenceCount">Occurrence limit (optional)</label>
+                  <input type="number" id="recurrenceOccurrenceCount" name="recurrenceOccurrenceCount" min="1" max="1000" inputmode="numeric">
+                  <p class="ce-error" id="error-recurrenceOccurrenceCount" hidden></p>
+                  <small class="ce-hint">The count includes the first occurrence; set an end date or a count.</small>
                 </div>
 
                 <!-- Daily Schedule Dropdown -->
@@ -3655,6 +3690,7 @@ loadCachedOrganizations();
                   </div>
                   <dl class="ce-review-list ce-review-list--two-column">
                     <div class="ce-review-list__item--wide"><dt>Date(s)</dt><dd id="reviewDates">N/A</dd></div>
+                    <div class="ce-review-list__item--wide"><dt>Recurrence</dt><dd id="reviewRecurrence">Does not repeat</dd></div>
                     <div><dt>Daily schedule</dt><dd id="reviewSchedulePattern">N/A</dd></div>
                     <div><dt>Start &amp; end time</dt><dd id="reviewTimes">N/A</dd></div>
                     <div class="ce-review-list__item--wide"><dt>Venue(s), campus, building &amp; room(s)</dt><dd id="reviewVenue">Not selected</dd></div>
@@ -4118,6 +4154,9 @@ loadCachedOrganizations();
     state.collaborationNotes = ev.collaborationNotes || "";
     state.externalGuests = Array.isArray(ev.externalGuests) ? [...ev.externalGuests] : [];
     state.outsideGuests = Boolean((state.externalGuests && state.externalGuests.length > 0) || ev.outsideGuests);
+    state.recurrence = ev.recurrence && typeof ev.recurrence === "object"
+      ? { ...ev.recurrence }
+      : null;
 
     render();
 
@@ -4161,6 +4200,23 @@ loadCachedOrganizations();
         ? savedDate
         : calculateNextLogicalDate(savedDate);
       if (form.eventDate) form.eventDate.value = nextDate;
+      if (form.recurrenceFrequency) {
+        form.recurrenceFrequency.value = ev.recurrence?.enabled
+          ? String(ev.recurrence.frequency || "none")
+          : "none";
+      }
+      if (form.recurrenceInterval) {
+        form.recurrenceInterval.value = String(ev.recurrence?.interval || 1);
+      }
+      if (form.recurrenceEndDate) {
+        form.recurrenceEndDate.value = ev.recurrence?.endDate || "";
+        form.recurrenceEndDate.min = nextDate || "";
+      }
+      if (form.recurrenceOccurrenceCount) {
+        form.recurrenceOccurrenceCount.value = ev.recurrence?.occurrenceCount == null
+          ? ""
+          : String(ev.recurrence.occurrenceCount);
+      }
       if (form.eventDateEnd) {
         const savedEndDate = ev.dateEnd || ev.endDate || ev.endDateISO || "";
         const nextEndDate = isReuse
@@ -4374,6 +4430,21 @@ loadCachedOrganizations();
         .filter(Boolean)
         .map(formatDate)
         .join(" to ");
+    const recurrenceFrequency = valueFor("recurrenceFrequency");
+    const recurrenceInterval = Number(valueFor("recurrenceInterval")) || 1;
+    const recurrenceEndDate = valueFor("recurrenceEndDate");
+    const recurrenceOccurrenceCount = valueFor("recurrenceOccurrenceCount");
+    const recurrenceSummary = recurrenceFrequency && recurrenceFrequency !== "none"
+      ? [
+          `Every ${recurrenceInterval} ${recurrenceFrequency === "daily"
+            ? recurrenceInterval === 1 ? "day" : "days"
+            : recurrenceFrequency === "weekly"
+              ? recurrenceInterval === 1 ? "week" : "weeks"
+              : recurrenceInterval === 1 ? "month" : "months"}`,
+          recurrenceEndDate ? `until ${formatDate(recurrenceEndDate)}` : "",
+          recurrenceOccurrenceCount ? `${recurrenceOccurrenceCount} occurrences` : "",
+        ].filter(Boolean).join(" · ")
+      : "Does not repeat";
     const times = dailySchedules.length
       ? dailySchedules.map((schedule) => {
         const dateLabel = schedule.dateFormatted || formatDate(schedule.date);
@@ -4487,6 +4558,7 @@ loadCachedOrganizations();
     setReviewValue("reviewPoster", posterValue, "Not provided");
     setReviewValue("reviewFavorite", state.addAsFavorite ? "Yes" : "No", "No");
     setReviewValue("reviewDates", dates, "N/A");
+    setReviewValue("reviewRecurrence", recurrenceSummary, "Does not repeat");
     setReviewValue("reviewSchedulePattern", scheduleMode, "N/A");
     setReviewValue("reviewTimes", times, "N/A");
     setReviewValue("reviewVenue", venueDisplay, "Not selected");
@@ -5101,6 +5173,10 @@ loadCachedOrganizations();
       "targetYear",
       "eventDate",
       "eventDateEnd",
+      "recurrenceFrequency",
+      "recurrenceInterval",
+      "recurrenceEndDate",
+      "recurrenceOccurrenceCount",
       "dailySchedule",
       "timeStart",
       "timeEnd",
@@ -5140,6 +5216,7 @@ loadCachedOrganizations();
           if (id === "eventName") checkDuplicateNameWarning();
           if (id === "eventDate") {
             const dEnd = document.getElementById("eventDateEnd");
+            const recurrenceEnd = document.getElementById("recurrenceEndDate");
             if (dEnd) {
               dEnd.min = el.value;
               dEnd.max = getManilaDateInfo().maxDateStr;
@@ -5147,6 +5224,7 @@ loadCachedOrganizations();
                 dEnd.value = el.value;
               }
             }
+            if (recurrenceEnd) recurrenceEnd.min = el.value;
             updateDailyScheduleAvailability();
             if (document.getElementById("dailySchedule")?.value === "Different time by day") {
               renderDailyScheduleRows();
@@ -6993,9 +7071,14 @@ loadCachedOrganizations();
     const checkboxes = menu.querySelectorAll(".ce-cat-checkbox");
 
     function updateLabelAndCount() {
-      const selected = Array.from(checkboxes)
+      const checkedValues = Array.from(checkboxes)
         .filter((c) => c.checked)
         .map((c) => c.value);
+      const checked = new Set(checkedValues);
+      const selected = [
+        ...state.selectedCategories.filter((category) => checked.has(category)),
+        ...checkedValues.filter((category) => !state.selectedCategories.includes(category)),
+      ];
 
       state.selectedCategories = selected;
 
@@ -7012,7 +7095,7 @@ loadCachedOrganizations();
       if (selected.length === 0) {
         textSpan.textContent = "Select 1 to 3 categories...";
       } else {
-        textSpan.textContent = `${selected.join(", ")} (${selected.length}/3)`;
+        textSpan.textContent = `${sortCategories(selected).join(", ")} (${selected.length}/3)`;
       }
 
       state.dirty = true;
@@ -8720,7 +8803,7 @@ loadCachedOrganizations();
       if (state.selectedCategories.length === 0) {
         tagsEl.innerHTML = '<span class="ce-preview-tag">General</span>';
       } else {
-        tagsEl.innerHTML = state.selectedCategories.map((c) => `
+        tagsEl.innerHTML = sortCategories(state.selectedCategories).map((c) => `
           <span class="ce-preview-tag">${escapeHTML(c)}</span>
         `).join("");
       }
@@ -9418,6 +9501,32 @@ loadCachedOrganizations();
       markError("eventDateEnd", `Date End cannot be later than ${manilaInfo.maxDateStr}.`);
     }
 
+    if (shouldValidateStep(2) && form.recurrenceFrequency?.value !== "none") {
+      const interval = Number(form.recurrenceInterval?.value);
+      const recurrenceEndDate = form.recurrenceEndDate?.value || "";
+      const occurrenceCount = form.recurrenceOccurrenceCount?.value || "";
+      if (!Number.isInteger(interval) || interval < 1 || interval > 365) {
+        markError("recurrenceInterval", "Repeat interval must be a whole number from 1 to 365.");
+      }
+      if (
+        recurrenceEndDate &&
+        (recurrenceEndDate < dateVal || recurrenceEndDate > manilaInfo.maxDateStr)
+      ) {
+        markError("recurrenceEndDate", "Choose a recurrence end date on or after Date Start.");
+      }
+      if (
+        occurrenceCount &&
+        (!Number.isInteger(Number(occurrenceCount)) ||
+          Number(occurrenceCount) < 1 ||
+          Number(occurrenceCount) > 1000)
+      ) {
+        markError("recurrenceOccurrenceCount", "Occurrence count must be a whole number from 1 to 1000.");
+      }
+      if (!recurrenceEndDate && !occurrenceCount) {
+        markError("recurrenceFrequency", "Set a repeat-until date or an occurrence limit.");
+      }
+    }
+
     // 4. Time Start & Time End / Daily Schedule
     const isDifferentDaily = form.dailySchedule?.value === "Different time by day";
     if (shouldValidateStep(2) && isDifferentDaily) {
@@ -9888,6 +9997,35 @@ loadCachedOrganizations();
     const title = form?.eventName?.value.trim() || "Untitled Event";
     const date = form?.eventDate?.value || "";
     const dateEnd = form?.eventDateEnd?.value || (state.isReusingEvent ? "" : date);
+    const recurrenceFrequency = String(form?.recurrenceFrequency?.value || "none");
+    const recurrenceInterval = Number(form?.recurrenceInterval?.value || 1);
+    const recurrenceStartDate = date;
+    const previousRecurrence = state.recurrence || {};
+    const sameRecurrenceSequence = previousRecurrence.enabled === true &&
+      previousRecurrence.frequency === recurrenceFrequency &&
+      Number(previousRecurrence.interval) === recurrenceInterval &&
+      previousRecurrence.startDate === recurrenceStartDate;
+    const recurrence = recurrenceFrequency === "none"
+      ? null
+      : {
+          ...previousRecurrence,
+          enabled: true,
+          frequency: recurrenceFrequency,
+          interval: recurrenceInterval,
+          startDate: recurrenceStartDate,
+          endDate: form?.recurrenceEndDate?.value || null,
+          occurrenceCount: form?.recurrenceOccurrenceCount?.value
+            ? Number(form.recurrenceOccurrenceCount.value)
+            : null,
+          occurrencesCompleted: sameRecurrenceSequence
+            ? Number(previousRecurrence.occurrencesCompleted || 0)
+            : 0,
+          nextOccurrenceDate: sameRecurrenceSequence
+            ? previousRecurrence.nextOccurrenceDate || recurrenceStartDate
+            : recurrenceStartDate,
+          publicationAuthorized: sameRecurrenceSequence &&
+            previousRecurrence.publicationAuthorized === true,
+        };
     const dailyScheduleType = form?.dailySchedule?.value ||
       (state.isReusingEvent ? "" : "Same time each day");
     const dailySchedules = dailyScheduleType === "Different time by day" ? collectDailySchedules() : [];
@@ -9974,6 +10112,7 @@ loadCachedOrganizations();
       dateEnd: dateEnd,
       endDate: dateEnd,
       endDateISO: dateEnd,
+      recurrence,
       dailySchedule: dailyScheduleType,
       dailySchedules,
       timeStart: effectiveTimeStart,
@@ -10341,6 +10480,9 @@ loadCachedOrganizations();
       state.collaborationNotes = target.collaborationNotes || "";
       state.externalGuests = Array.isArray(target.externalGuests) ? [...target.externalGuests] : [];
       state.outsideGuests = Boolean((state.externalGuests && state.externalGuests.length > 0) || target.outsideGuests);
+      state.recurrence = target.recurrence && typeof target.recurrence === "object"
+        ? { ...target.recurrence }
+        : null;
       if (Array.isArray(target.approvers)) {
         const administrativeStage = getFormApprovalStageOptions().find(isSirAbelidaApprovalStage);
         const administrativeStageIds = new Set(
@@ -10393,6 +10535,23 @@ loadCachedOrganizations();
         if (form.eventDateEnd) {
           form.eventDateEnd.value = target.dateEnd || target.endDate || target.endDateISO || form.eventDate.value;
           form.eventDateEnd.min = form.eventDate.value;
+        }
+        if (form.recurrenceFrequency) {
+          form.recurrenceFrequency.value = target.recurrence?.enabled
+            ? String(target.recurrence.frequency || "none")
+            : "none";
+        }
+        if (form.recurrenceInterval) {
+          form.recurrenceInterval.value = String(target.recurrence?.interval || 1);
+        }
+        if (form.recurrenceEndDate) {
+          form.recurrenceEndDate.value = target.recurrence?.endDate || "";
+          form.recurrenceEndDate.min = form.eventDate?.value || "";
+        }
+        if (form.recurrenceOccurrenceCount) {
+          form.recurrenceOccurrenceCount.value = target.recurrence?.occurrenceCount == null
+            ? ""
+            : String(target.recurrence.occurrenceCount);
         }
         if (form.dailySchedule) {
           form.dailySchedule.value = target.dailySchedule || "Same time each day";

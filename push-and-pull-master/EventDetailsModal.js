@@ -23,6 +23,10 @@
           "'": "&#39;",
         })[character],
     );
+  const sortCategories = (items) =>
+    [...items].sort((first, second) =>
+      String(first).localeCompare(String(second), undefined, { sensitivity: "base" }),
+    );
 
   const asList = (value) => {
     if (value == null || value === "") return [];
@@ -85,6 +89,84 @@
     }
     return "";
   };
+
+  const isOutsidePupVenue = (event, venue) => {
+    const records = [event, event?.raw].filter(
+      (record) => record && typeof record === "object",
+    );
+    const venueValues = [
+      venue,
+      ...records.flatMap((record) => [
+        record.venue,
+        record.location,
+        record.venueOther,
+        record.venueName,
+        record.customVenueName,
+      ]),
+    ].map(eventText).filter(Boolean);
+    const venueText = venueValues.join(" ");
+    const onlineVenue = /\b(?:online|virtual)\b/i.test(venueText);
+    if (onlineVenue) return false;
+
+    const outsideFlags = records.flatMap((record) => [
+      record.isOutsidePUP,
+      record.outsidePUP,
+      record.venueOutsidePUP,
+      record.isOffCampus,
+      record.offCampus,
+    ]);
+    if (outsideFlags.some((value) =>
+      value === true || value === 1 || /^(?:true|yes|1)$/i.test(String(value || "")),
+    )) return true;
+    if (/\boutside(?:\s*[-/]\s*|\s+)pup\b|\boff[\s-]?campus\b/i.test(venueText)) {
+      return true;
+    }
+
+    const address = records
+      .map((record) => eventText(firstValue(record, [
+        "outsideVenueLocation", "customVenueAddress", "venueAddress", "address",
+        "fullAddress", "locationAddress", "venueLocation",
+      ])))
+      .find(Boolean) || "";
+    const locationText = `${venueText} ${address}`;
+    if (/\b(?:inside\s+pup|pup|biñan|binan|canlalay|zapote|building\s+[ab])\b/i.test(locationText)) {
+      return false;
+    }
+    return Boolean(address);
+  };
+
+  const googleMapsVenueMarkup = (event, venue) => {
+    if (!isOutsidePupVenue(event, venue)) return "";
+
+    const records = [event, event?.raw].filter(
+      (record) => record && typeof record === "object",
+    );
+    const venueName = records
+      .map((record) => eventText(firstValue(record, [
+        "customVenueName", "venueName", "venueOther",
+      ])))
+      .find(Boolean) || "";
+    const venueAddress = records
+      .map((record) => eventText(firstValue(record, [
+        "outsideVenueLocation", "customVenueAddress", "venueAddress", "address",
+        "fullAddress", "locationAddress", "venueLocation",
+      ])))
+      .find(Boolean) || "";
+    const rawVenue = records
+      .map((record) => eventText(firstValue(record, ["venue", "location"])))
+      .find(Boolean) || "";
+    const embeddedLocation = `${eventText(venue)} ${rawVenue}`.match(/\bLocation:\s*([^)]+)/i)?.[1] || "";
+    const fallbackVenue = /others\s*\|\s*outside\s*pup/i.test(eventText(venue))
+      ? embeddedLocation.trim()
+      : eventText(venue);
+    const query = [...new Set([venueName, venueAddress, fallbackVenue].filter(Boolean))]
+      .join(", ");
+    if (!query) return "";
+
+    const mapsUrl = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(query)}`;
+    return `<a class="student-event-maps-link" href="${escapeHTML(mapsUrl)}" target="_blank" rel="noopener noreferrer" aria-label="Open outside venue in Google Maps" title="Open outside venue in Google Maps"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M20 10c0 5.5-8 12-8 12S4 15.5 4 10a8 8 0 1 1 16 0Z"/><circle cx="12" cy="10" r="2.5"/></svg></a>`;
+  };
+  window.RecovibeGoogleMapsPinMarkup = googleMapsVenueMarkup;
 
   function isCancelledEvent(event) {
     const records = [event, event?.raw].filter(
@@ -590,7 +672,7 @@
     const categoryNames = categories.map((item) =>
       typeof item === "object" ? item.name || item.title || item.label || "" : item,
     ).filter(Boolean);
-    const badgeList = categoryNames.length ? categoryNames : ["General"];
+    const badgeList = categoryNames.length ? sortCategories(categoryNames) : ["General"];
     const targetAudience = normalizeList(event.targetAudience || event.targetYear)
       .map((item) => typeof item === "object" ? item.name || item.title || item.label || "" : item)
       .filter(Boolean)
@@ -776,6 +858,8 @@
       </div>`;
     const infoCard = (label, value) =>
       `<div class="student-event-info-card"><strong>${escapeHTML(label)}</strong><span>${escapeHTML(value || "N/A")}</span></div>`;
+    const venueInfoCard = (value) =>
+      `<div class="student-event-info-card"><strong>Venue</strong><span>${escapeHTML(value || "N/A")} ${googleMapsVenueMarkup(event, venue)}</span></div>`;
     const registrationEnd = event.registrationEnd || event.registrationDeadline;
     const platformUrl = safeHttpUrl(event.platformLink);
     const detailContent = [
@@ -784,7 +868,7 @@
         ${infoCard("Date End", dateText(dateEnd) || "N/A")}
         ${infoCard("Time Start", differentTimesByDay ? "See daily schedule" : eventStartTime || "N/A")}
         ${infoCard("Time End", differentTimesByDay ? "See daily schedule" : eventEndTime || "N/A")}
-        ${infoCard("Venue", venue)}
+        ${venueInfoCard(venue)}
         ${infoCard("Venue Type", venueType)}
         ${infoCard("Max Capacity", noCapacityLimit ? "No limit" : capacityKnown ? `${capacity} People` : "N/A")}
         ${infoCard("Expected Participants", String(expectedParticipants))}
@@ -1600,7 +1684,7 @@
           "facultyInChargeId", "faculty_in_charge_id", "facultyId",
           "faculty_id", "adviserId", "adviser_id", "advisorId", "advisor_id",
         ]), "", event);
-      const badgeList = categories.length ? categories : ["General"];
+      const badgeList = categories.length ? sortCategories(categories.map(text)) : ["General"];
       const objectives = firstValue(event, [
         "objectives", "objective", "eventObjectives", "event_objectives",
         "objectivesList", "learningObjectives", "learning_objectives",
@@ -1628,6 +1712,8 @@
       ];
       const infoCard = (label, value, className = "") =>
         `<div class="student-event-info-card${className ? ` ${className}` : ""}"><strong>${escapeHTML(label)}</strong><span>${escapeHTML(displayText(value, "N/A", event))}</span></div>`;
+      const venueInfoCard = (value) =>
+        `<div class="student-event-info-card"><strong>Venue</strong><span>${escapeHTML(displayText(value, "N/A", event))} ${googleMapsVenueMarkup(event, venue)}</span></div>`;
       const cancellationNotice = studentCancellationNotice(event);
       const scheduleRows = dailySchedules
         .map((schedule, index) => {
@@ -1662,7 +1748,7 @@
           ${infoCard("Date End", dateText(dateEnd))}
           ${infoCard("Time Start", differentTimesByDay ? "See daily schedule" : times[0])}
           ${infoCard("Time End", differentTimesByDay ? "See daily schedule" : times[1])}
-          ${infoCard("Venue", [displayText(venue, "", event), displayText(event.room || event.roomNumber, "", event)].filter(Boolean).join(" · "))}
+          ${venueInfoCard([displayText(venue, "", event), displayText(event.room || event.roomNumber, "", event)].filter(Boolean).join(" · "))}
           ${infoCard("Venue Type", venueType)}
           ${infoCard("Max Capacity", noCapacityLimit ? "No limit" : capacityKnown && Number.isFinite(totalNumber) ? `${Math.max(0, Math.floor(totalNumber))} People` : "Not specified")}
           ${infoCard("Expected Participants", participants)}

@@ -16,6 +16,7 @@ import {
   rtdb,
 } from "../UserStudent/firebaseConfig.js";
 import { isRegistrationCounted } from "../UserStudent/eventRegistrationData.js";
+import { sortCategories } from "../categorySort.mjs";
 
 (() => {
   "use strict";
@@ -1147,8 +1148,8 @@ import { isRegistrationCounted } from "../UserStudent/eventRegistrationData.js";
     );
     const otherCategories = [...values]
       .filter((category) => !CORE_CATEGORIES.includes(category))
-      .sort((left, right) => left.localeCompare(right));
-    const categories = ["All", ...CORE_CATEGORIES, ...otherCategories];
+      .sort((left, right) => left.localeCompare(right, undefined, { sensitivity: "base" }));
+    const categories = ["All", ...sortCategories([...CORE_CATEGORIES, ...otherCategories])];
     categoryFilters.replaceChildren();
     categories.forEach((category) => {
       const button = document.createElement("button");

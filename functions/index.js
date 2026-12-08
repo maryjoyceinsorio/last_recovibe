@@ -1,6 +1,24 @@
 const functions = require("firebase-functions");
 const admin = require("firebase-admin");
 const crypto = require("crypto");
+const {
+  VENUE_APPROVAL_STAGE,
+  VENUE_APPROVAL_TIMER_DEFAULT_MINUTES,
+  getCurrentVenueStage,
+  getVenueApprovalDeadline,
+  hasApprovedVenueConflict,
+  isPendingVenueApproval,
+  isVenueApprovalStage,
+} = require("./venue-approval-timer");
+const {
+  advanceRecurrence,
+  advancePastOccurrences,
+  getOccurrenceDocumentId,
+  getRecurrenceScheduleSignature,
+  isFullyApproved,
+  isValidRecurrenceSchedule,
+  makeOccurrenceEvent,
+} = require("./recurrence-schedule");
 
 if (!admin.apps.length) {
   admin.initializeApp();
@@ -461,6 +479,21 @@ async function getSystemSettingsData() {
     organizations: Array.isArray(data.organizations) ? data.organizations : [],
     approvalStages,
   };
+}
+
+async function getVenueApprovalTimerMinutes() {
+  const snapshot = await admin.firestore()
+    .collection("system_settings")
+    .doc("events")
+    .get();
+  const configuredMinutes = snapshot.exists
+    ? snapshot.get("venueApprovalTimerMinutes")
+    : undefined;
+  const minutes = configuredMinutes === undefined
+    ? VENUE_APPROVAL_TIMER_DEFAULT_MINUTES
+    : Number(configuredMinutes);
+  getVenueApprovalDeadline(0, minutes);
+  return minutes;
 }
 
 function normalizeOrganizationCode(value) {
@@ -1134,6 +1167,13 @@ exports.approveFirestoreEvent = functions.region("asia-southeast1").https.onCall
       normalized.approvalStages[nextStage.id].status = "review";
       normalized.approvalStages[nextStage.id].updatedAt = now;
     }
+    const nextStageIsVenue = Boolean(nextStage && isVenueApprovalStage(nextStage));
+    const venueApprovalTimerMinutes = nextStageIsVenue
+      ? await getVenueApprovalTimerMinutes()
+      : null;
+    const nextVenueDeadline = nextStageIsVenue
+      ? getVenueApprovalDeadline(now, venueApprovalTimerMinutes)
+      : null;
     const isComplete = APPROVAL_ACCOUNT_STAGES.every((workflowStage) => {
       const configuredStage = workflowStages.find((candidate) =>
         getWorkflowApprovalStage(candidate)?.key === workflowStage.key,
@@ -1161,7 +1201,12 @@ exports.approveFirestoreEvent = functions.region("asia-southeast1").https.onCall
       approvalSchemaVersion: 2,
       approvalStages: normalized.approvalStages,
       approvalStatus: isComplete ? "approved" : "pending",
+      approvalCurrentStage: isComplete ? null : nextStage?.id || null,
       approvalCurrentStep: isComplete ? null : nextStage.step,
+      approvalStage: isComplete || !nextStageIsVenue ? null : VENUE_APPROVAL_STAGE,
+      approvalDeadline: isComplete || !nextStageIsVenue ? null : nextVenueDeadline,
+      venueConflictReview: false,
+      venueConflictIds: [],
       approvalUpdatedAt: now,
       approvalHistory: admin.firestore.FieldValue.arrayUnion(historyEntry),
       status: isComplete ? "approved" : "pending",
@@ -1399,7 +1444,24 @@ exports.syncApprovalStagesToFirestore = functions
       ]),
     );
 
+    const now = Date.now();
+    const currentStep = Number(approval.currentStep) || null;
+    const currentStage = Object.values(approvalStages)
+      .find((stage) => stage.step === currentStep);
+    const isVenueStage = Boolean(currentStage && isVenueApprovalStage(currentStage));
     const eventRef = admin.firestore().collection("events").doc(eventId);
+    const existingFirestoreSnapshot = await eventRef.get();
+    const existingFirestoreEvent = existingFirestoreSnapshot.exists
+      ? existingFirestoreSnapshot.data() || {}
+      : {};
+    const venueApprovalDeadline = isVenueStage
+      ? existingFirestoreEvent.approvalStage === VENUE_APPROVAL_STAGE &&
+        Number(existingFirestoreEvent.approvalDeadline) > 0
+        ? Number(existingFirestoreEvent.approvalDeadline)
+        : event.approvalStage === VENUE_APPROVAL_STAGE && Number(event.approvalDeadline) > 0
+          ? Number(event.approvalDeadline)
+        : getVenueApprovalDeadline(now, await getVenueApprovalTimerMinutes())
+      : null;
     await eventRef.set(
       {
         ...event,
@@ -1417,10 +1479,16 @@ exports.syncApprovalStagesToFirestore = functions
         approvalSchemaVersion: 1,
         approvalStages,
         approvalStatus: String(approval.status || event.status || "pending"),
-        approvalCurrentStep: Number(approval.currentStep) || null,
+        approvalCurrentStage: currentStage?.id || currentStage?.key || null,
+        approvalCurrentStep: currentStep,
+        approvalStage: isVenueStage ? VENUE_APPROVAL_STAGE : null,
+        approvalDeadline: venueApprovalDeadline,
+        venueConflictReview: isVenueStage
+          ? Boolean(event.venueConflictReview || existingFirestoreEvent.venueConflictReview)
+          : false,
         approvalSubmittedAt: Number(approval.submittedAt) || null,
-        approvalUpdatedAt: Date.now(),
-        updatedAt: Date.now(),
+        approvalUpdatedAt: now,
+        updatedAt: now,
       },
       { merge: true },
     );
@@ -1434,6 +1502,467 @@ exports.syncApprovalStagesToFirestore = functions
         }),
       ),
     );
+    return null;
+  });
+
+exports.ensureVenueApprovalDeadline = functions.region(REGION)
+  .firestore.document("events/{eventId}")
+  .onWrite(async (change, context) => {
+    if (!change.after.exists) return null;
+    const before = change.before.exists ? change.before.data() || {} : {};
+    const after = change.after.data() || {};
+    if (!isPendingVenueApproval(after)) return null;
+
+    const wasPendingVenueApproval = change.before.exists &&
+      isPendingVenueApproval(before);
+    const existingDeadline = Number(after.approvalDeadline);
+    if (wasPendingVenueApproval && Number.isFinite(existingDeadline) && existingDeadline > 0) {
+      return null;
+    }
+
+    const venueApprovalTimerMinutes = await getVenueApprovalTimerMinutes();
+    const eventRef = change.after.ref;
+    await admin.firestore().runTransaction(async (transaction) => {
+      const currentSnapshot = await transaction.get(eventRef);
+      if (!currentSnapshot.exists) return;
+      const current = currentSnapshot.data() || {};
+      if (!isPendingVenueApproval(current)) return;
+      const currentDeadline = Number(current.approvalDeadline);
+      if (
+        wasPendingVenueApproval &&
+        Number.isFinite(currentDeadline) &&
+        currentDeadline > 0
+      ) return;
+
+      const now = Date.now();
+      transaction.update(eventRef, {
+        approvalStage: VENUE_APPROVAL_STAGE,
+        approvalDeadline: getVenueApprovalDeadline(now, venueApprovalTimerMinutes),
+        approvalTimerStartedAt: now,
+        updatedAt: now,
+      });
+    });
+    return null;
+  });
+
+exports.autoApproveExpiredVenueApprovals = functions.region(REGION)
+  .runWith({ maxInstances: 1 })
+  .pubsub.schedule("every 1 minutes")
+  .timeZone("Asia/Manila")
+  .onRun(async () => {
+    const db = admin.firestore();
+    const eventsRef = db.collection("events");
+    const now = Date.now();
+    const venueEvents = await eventsRef.where("approvalStage", "==", VENUE_APPROVAL_STAGE).get();
+    let autoApprovedCount = 0;
+    let conflictReviewCount = 0;
+
+    for (const candidateSnapshot of venueEvents.docs) {
+      const candidate = candidateSnapshot.data() || {};
+      const initialDeadline = Number(candidate.approvalDeadline);
+      if (
+        !isPendingVenueApproval(candidate) ||
+        candidate.venueConflictReview === true ||
+        !Number.isFinite(initialDeadline) ||
+        initialDeadline > now
+      ) continue;
+
+      const eventRef = candidateSnapshot.ref;
+      const deadlineKey = Math.floor(initialDeadline);
+      const historyRef = eventRef.collection("approvalHistory")
+        .doc(`venue_auto_${deadlineKey}`);
+      const result = await db.runTransaction(async (transaction) => {
+        const eventSnapshot = await transaction.get(eventRef);
+        if (!eventSnapshot.exists) return "skipped";
+
+        const event = eventSnapshot.data() || {};
+        const currentDeadline = Number(event.approvalDeadline);
+        if (
+          !isPendingVenueApproval(event) ||
+          event.venueConflictReview === true ||
+          !Number.isFinite(currentDeadline) ||
+          currentDeadline > now
+        ) return "skipped";
+
+        const currentStage = getCurrentVenueStage(event);
+        if (!currentStage || !isVenueApprovalStage(currentStage)) return "skipped";
+        const currentStageStatus = String(currentStage.status || "")
+          .trim()
+          .toLowerCase()
+          .replace(/[\s_-]+/g, " ");
+        if (!["review", "pending", "in review", "in progress"].includes(currentStageStatus)) {
+          return "skipped";
+        }
+
+        const approvedStatusValues = [
+          "approved", "published", "Approved", "Published", "APPROVED", "PUBLISHED",
+        ];
+        const [approvedByStatus, approvedByApprovalStatus] = await Promise.all([
+          transaction.get(eventsRef.where("status", "in", approvedStatusValues)),
+          transaction.get(eventsRef.where("approvalStatus", "in", approvedStatusValues)),
+        ]);
+        const approvedSnapshotsById = new Map([
+          ...approvedByStatus.docs,
+          ...approvedByApprovalStatus.docs,
+        ].map((snapshot) => [snapshot.id, snapshot]));
+        const approvedEvents = [...approvedSnapshotsById.values()].map((snapshot) => ({
+          ...snapshot.data(),
+          id: snapshot.id,
+        }));
+        const conflictingEvents = approvedEvents.filter((approvedEvent) =>
+          hasApprovedVenueConflict(event, [approvedEvent]),
+        );
+        const currentStageKey = currentStage.id;
+        const historyEntry = conflictingEvents.length
+          ? {
+              action: "venue_conflict_review",
+              stageId: currentStageKey,
+              label: currentStage.label || currentStage.name || "Venue Approver",
+              by: "System",
+              at: now,
+              note: "Venue/date/time conflict found; manual conflict review required.",
+              conflictingEventIds: conflictingEvents.slice(0, 20).map((item) => item.id),
+            }
+          : {
+              action: "approved",
+              stageId: currentStageKey,
+              label: currentStage.label || currentStage.name || "Venue Approver",
+              by: "System",
+              at: now,
+              note: "Auto-approved by system after venue approval timer expired",
+            };
+
+        if (conflictingEvents.length) {
+          transaction.update(eventRef, {
+            venueConflictReview: true,
+            venueConflictReviewAt: now,
+            venueConflictIds: historyEntry.conflictingEventIds,
+            approvalHistory: admin.firestore.FieldValue.arrayUnion(historyEntry),
+            approvalUpdatedAt: now,
+            updatedAt: now,
+          });
+          transaction.set(historyRef, { ...historyEntry, eventId: eventSnapshot.id });
+          return "conflict";
+        }
+
+        const normalized = normalizeFirestoreApprovalStages(event, now);
+        const approvalHistory = Array.isArray(event.approvalHistory)
+          ? event.approvalHistory
+          : [];
+        normalized.stages.forEach((stage) => {
+          const hasPriorApproval = approvalHistory.some((entry) => {
+            const historyStage = String(
+              entry?.stage || entry?.stageKey || entry?.key || entry?.stageId || "",
+            ).trim().toLowerCase().replace(/[^a-z0-9]/g, "");
+            const decision = String(entry?.decision || entry?.action || "")
+              .trim()
+              .toLowerCase()
+              .replace(/[\s_-]+/g, " ");
+            return historyStage === stage.id.toLowerCase().replace(/[^a-z0-9]/g, "") &&
+              ["approved", "approve"].includes(decision);
+          });
+          if (hasPriorApproval) normalized.approvalStages[stage.id].status = "approved";
+        });
+        const normalizedCurrentStage = normalized.stages.find(
+          (stage) => stage.id === currentStageKey,
+        );
+        if (!normalizedCurrentStage) return "skipped";
+        const stageRecord = normalized.approvalStages[currentStageKey];
+        stageRecord.status = "approved";
+        stageRecord.approvedBy = "system";
+        stageRecord.approvedByName = "System";
+        stageRecord.approvedAt = now;
+        stageRecord.updatedAt = now;
+        stageRecord.note = historyEntry.note;
+
+        const nextStage = normalized.stages.find((stage) =>
+          stage.step > normalizedCurrentStage.step &&
+          stage.required &&
+          normalized.approvalStages[stage.id]?.status !== "approved",
+        );
+        if (nextStage) {
+          normalized.approvalStages[nextStage.id].status = "review";
+          normalized.approvalStages[nextStage.id].updatedAt = now;
+        }
+        const isComplete = normalized.stages
+          .filter((stage) => stage.required)
+          .every((stage) => normalized.approvalStages[stage.id]?.status === "approved");
+        const nextStageIsVenue = Boolean(nextStage && isVenueApprovalStage(nextStage));
+        const venueApprovalTimerMinutes = nextStageIsVenue
+          ? await getVenueApprovalTimerMinutes()
+          : null;
+        transaction.update(eventRef, {
+          approvalSchemaVersion: 2,
+          approvalStages: normalized.approvalStages,
+          approvalStatus: isComplete ? "approved" : "pending",
+          approvalCurrentStage: isComplete ? null : nextStage?.id || null,
+          approvalCurrentStep: isComplete ? null : nextStage?.step ?? null,
+          approvalStage: isComplete || !nextStageIsVenue ? null : VENUE_APPROVAL_STAGE,
+          approvalDeadline: isComplete || !nextStageIsVenue
+            ? null
+            : getVenueApprovalDeadline(now, venueApprovalTimerMinutes),
+          venueConflictReview: false,
+          venueConflictIds: [],
+          approvalUpdatedAt: now,
+          approvalHistory: admin.firestore.FieldValue.arrayUnion(historyEntry),
+          status: isComplete ? "approved" : "pending",
+          ...(isComplete
+            ? {
+                approvedBy: "system",
+                approvedByName: "System",
+                approvedAt: now,
+              }
+            : {}),
+          updatedAt: now,
+        });
+        transaction.set(historyRef, { ...historyEntry, eventId: eventSnapshot.id });
+        return "approved";
+      });
+
+      if (result === "approved") autoApprovedCount += 1;
+      if (result === "conflict") conflictReviewCount += 1;
+    }
+
+    console.info("[VenueApprovalTimer] Deadline sweep complete.", {
+      candidateCount: venueEvents.size,
+      autoApprovedCount,
+      conflictReviewCount,
+    });
+    return null;
+  });
+
+function getManilaDate(now = Date.now()) {
+  return new Date(now + 8 * 60 * 60 * 1000).toISOString().slice(0, 10);
+}
+
+function isRecurringSeriesEligible(event, authorization) {
+  return event?.status === "recurring_series" &&
+    event?.recurrence?.publicationAuthorized === true &&
+    event?.venueConflictReview !== true &&
+    isFullyApproved(event) &&
+    isValidRecurrenceSchedule(event.recurrence) &&
+    authorization?.scheduleSignature ===
+      getRecurrenceScheduleSignature(event.recurrence);
+}
+
+exports.publishRecurringEventOccurrences = functions.region(REGION)
+  .runWith({ maxInstances: 1 })
+  .pubsub.schedule("every 1 minutes")
+  .timeZone("Asia/Manila")
+  .onRun(async () => {
+    const db = admin.firestore();
+    const eventsRef = db.collection("events");
+    const today = getManilaDate();
+    const recurringEvents = await eventsRef
+      .where("recurrence.enabled", "==", true)
+      .get();
+    let postedCount = 0;
+    let conflictCount = 0;
+    let missedCount = 0;
+
+    for (const seriesSnapshot of recurringEvents.docs) {
+      const series = seriesSnapshot.data() || {};
+      const recurrence = series.recurrence || {};
+      const occurrenceDate = recurrence.nextOccurrenceDate;
+      if (
+        series.status !== "recurring_series" ||
+        recurrence.publicationAuthorized !== true ||
+        series.venueConflictReview === true ||
+        !isFullyApproved(series)
+      ) continue;
+      if (!isValidRecurrenceSchedule(recurrence)) {
+        console.warn("[RecurringEvents] Skipping an invalid recurrence schedule.", {
+          eventId: seriesSnapshot.id,
+        });
+        continue;
+      }
+      if (
+        typeof occurrenceDate !== "string" ||
+        occurrenceDate > today
+      ) continue;
+
+      const seriesId = seriesSnapshot.id;
+      const occurrenceId = getOccurrenceDocumentId(seriesId, occurrenceDate);
+      const seriesRef = seriesSnapshot.ref;
+      const authorizationRef = db.collection("recurringEventAuthorizations").doc(seriesId);
+      const occurrenceRef = eventsRef.doc(occurrenceId);
+      const now = Date.now();
+      const result = await db.runTransaction(async (transaction) => {
+        const [currentSnapshot, authorizationSnapshot] = await Promise.all([
+          transaction.get(seriesRef),
+          transaction.get(authorizationRef),
+        ]);
+        if (!currentSnapshot.exists || !authorizationSnapshot.exists) return "skipped";
+        const current = currentSnapshot.data() || {};
+        const currentRecurrence = current.recurrence || {};
+        if (
+          !isRecurringSeriesEligible(current, authorizationSnapshot.data()) ||
+          currentRecurrence.nextOccurrenceDate !== occurrenceDate
+        ) return "skipped";
+
+        if (occurrenceDate < today) {
+          const missed = advancePastOccurrences(currentRecurrence, today);
+          if (missed.skippedCount > 0) {
+            transaction.update(seriesRef, {
+              recurrence: {
+                ...missed.schedule,
+                missedOccurrenceCount:
+                  Number(currentRecurrence.missedOccurrenceCount || 0) +
+                  missed.skippedCount,
+                lastSkippedOccurrenceDate: missed.lastSkippedDate,
+                lastSkippedReason: "occurrence_date_passed",
+              },
+              updatedAt: now,
+            });
+            return "missed";
+          }
+        }
+
+        const approvedStatuses = [
+          "approved", "published", "Approved", "Published", "APPROVED", "PUBLISHED",
+        ];
+        const [approvedByStatus, approvedByApprovalStatus, publishedByFlag, publishedByIsFlag, occurrenceSnapshot] =
+          await Promise.all([
+            transaction.get(eventsRef.where("status", "in", approvedStatuses)),
+            transaction.get(eventsRef.where("approvalStatus", "in", approvedStatuses)),
+            transaction.get(eventsRef.where("published", "==", true)),
+            transaction.get(eventsRef.where("isPublished", "==", true)),
+            transaction.get(occurrenceRef),
+          ]);
+
+        if (occurrenceSnapshot.exists) {
+          const priorOccurrence = occurrenceSnapshot.data() || {};
+          if (
+            priorOccurrence.isRecurringOccurrence !== true ||
+            priorOccurrence.recurrenceParentId !== seriesId ||
+            priorOccurrence.recurrenceOccurrenceDate !== occurrenceDate ||
+            priorOccurrence.status !== "published" ||
+            priorOccurrence.published !== true
+          ) return "occupied";
+          transaction.update(seriesRef, {
+            recurrence: {
+              ...advanceRecurrence(currentRecurrence),
+              lastPostedOccurrenceDate: occurrenceDate,
+              lastPostedAt: now,
+              lastBlockedOccurrenceDate: null,
+              lastBlockedReason: null,
+            },
+            updatedAt: now,
+          });
+          return "already-exists";
+        }
+
+        const approvedSnapshotsById = new Map([
+          ...approvedByStatus.docs,
+          ...approvedByApprovalStatus.docs,
+          ...publishedByFlag.docs,
+          ...publishedByIsFlag.docs,
+        ].map((snapshot) => [snapshot.id, snapshot]));
+        const approvedEvents = [...approvedSnapshotsById.values()]
+          .map((snapshot) => ({ ...snapshot.data(), id: snapshot.id }))
+          .filter((event) => !["cancelled", "canceled", "rejected"].includes(
+            String(event.status || "").trim().toLowerCase(),
+          ));
+        const occurrenceEvent = makeOccurrenceEvent(
+          seriesId,
+          current,
+          occurrenceDate,
+          occurrenceId,
+        );
+        const conflictCheckEvent = {
+          ...occurrenceEvent,
+          id: seriesId,
+          eventId: seriesId,
+        };
+        const conflictingEvents = approvedEvents.filter((approvedEvent) =>
+          hasApprovedVenueConflict(conflictCheckEvent, [approvedEvent]),
+        );
+        if (conflictingEvents.length) {
+          transaction.update(seriesRef, {
+            recurrence: {
+              ...currentRecurrence,
+              lastBlockedOccurrenceDate: occurrenceDate,
+              lastBlockedReason: "venue_conflict",
+              lastBlockedAt: now,
+              conflictingEventIds: conflictingEvents.slice(0, 20).map((event) => event.id),
+            },
+            updatedAt: now,
+          });
+          return "conflict";
+        }
+
+        transaction.create(occurrenceRef, {
+          ...occurrenceEvent,
+          createdAt: now,
+          updatedAt: now,
+          publishedAt: now,
+        });
+        transaction.update(seriesRef, {
+          recurrence: {
+            ...advanceRecurrence(currentRecurrence),
+            lastPostedOccurrenceDate: occurrenceDate,
+            lastPostedAt: now,
+            lastBlockedOccurrenceDate: null,
+            lastBlockedReason: null,
+            conflictingEventIds: [],
+          },
+          updatedAt: now,
+        });
+        return "posted";
+      });
+
+      if (result === "posted" || result === "already-exists") postedCount += 1;
+      if (result === "conflict") conflictCount += 1;
+      if (result === "missed") missedCount += 1;
+      if (result === "occupied") {
+        console.warn("[RecurringEvents] Deterministic occurrence ID is occupied by a different event.", {
+          eventId: seriesId,
+          occurrenceId,
+          occurrenceDate,
+        });
+      }
+    }
+
+    console.info("[RecurringEvents] Occurrence sweep complete.", {
+      candidateCount: recurringEvents.size,
+      postedCount,
+      conflictCount,
+      missedCount,
+      today,
+    });
+    return null;
+  });
+
+exports.mirrorRecurringOccurrenceToRealtimeDatabase = functions.region(REGION)
+  .runWith({ failurePolicy: true })
+  .firestore.document("events/{eventId}")
+  .onCreate(async (snapshot, context) => {
+    const event = snapshot.data() || {};
+    if (
+      event.isRecurringOccurrence !== true ||
+      event.status !== "published" ||
+      event.published !== true
+    ) return null;
+
+    const eventId = context.params.eventId;
+    const publishedEvent = buildPublishedEvent(
+      eventId,
+      event,
+      Number(event.publishedAt) || Date.now(),
+    );
+    const rootRef = admin.database().ref();
+    const updates = {
+      [`publicEvents/${eventId}`]: publishedEvent,
+      [`events/${eventId}`]: publishedEvent,
+    };
+    const organizerUid = event.organizerUid || event.organizerId || event.createdBy;
+    if (
+      organizerUid &&
+      (await rootRef.child(`organizerEvents/${organizerUid}/${eventId}`).once("value")).exists()
+    ) {
+      updates[`organizerEvents/${organizerUid}/${eventId}`] = publishedEvent;
+    }
+    await rootRef.update(updates);
     return null;
   });
 
@@ -2557,6 +3086,13 @@ exports.createEventProposal = functions.region("asia-southeast1").https.onCall(a
   stageList.sort((first, second) => first.order - second.order);
 
   const firstStage = stageList[0];
+  const firstStageIsVenue = isVenueApprovalStage(firstStage);
+  const venueApprovalTimerMinutes = firstStageIsVenue
+    ? await getVenueApprovalTimerMinutes()
+    : null;
+  const venueApprovalDeadline = firstStageIsVenue
+    ? getVenueApprovalDeadline(now, venueApprovalTimerMinutes)
+    : null;
   const firstStageApproval = getApprovalStageForProfile({
     approvalStage: firstStage.id,
     approvalRole: firstStage.reviewer,
@@ -2606,7 +3142,14 @@ exports.createEventProposal = functions.region("asia-southeast1").https.onCall(a
     creatorRole: role === "event_organizer" ? "Event Organizer" : "Teacher",
     status: "pending",
     approvalStatus: "pending",
+    approvalCurrentStage: firstStage.id,
     approvalCurrentStep: 1,
+    ...(firstStageIsVenue
+      ? {
+          approvalStage: VENUE_APPROVAL_STAGE,
+          approvalDeadline: venueApprovalDeadline,
+        }
+      : {}),
     approvalStages: stageList.map((stage, index) => ({
       id: stage.id,
       key: stage.id,
@@ -2659,7 +3202,14 @@ exports.createEventProposal = functions.region("asia-southeast1").https.onCall(a
   const approvalPayload = {
     eventId,
     status: "pending",
+    currentStage: firstStage.id,
     currentStep: 1,
+    ...(firstStageIsVenue
+      ? {
+          approvalStage: VENUE_APPROVAL_STAGE,
+          approvalDeadline: venueApprovalDeadline,
+        }
+      : {}),
     totalSteps: stageList.length,
     members,
     stages: [...new Set(stageList.map((stage) => stage.order))],
@@ -2857,10 +3407,30 @@ exports.resubmitEvent = functions.region("asia-southeast1").https.onCall(async (
   const rootRef = admin.database().ref();
   const updates = {};
   const proposalOrganizationCode = await getProposalOrganizationCode(eventData);
+  const resubmissionStageIsVenue = Boolean(revKey && isVenueApprovalStage({
+    id: revKey,
+    ...members[revKey],
+  }));
+  const venueApprovalTimerMinutes = resubmissionStageIsVenue
+    ? await getVenueApprovalTimerMinutes()
+    : null;
+  const venueApprovalDeadline = resubmissionStageIsVenue
+    ? getVenueApprovalDeadline(now, venueApprovalTimerMinutes)
+    : null;
   updates[`events/${eventId}/status`] = "pending";
   updates[`events/${eventId}/updatedAt`] = now;
+  updates[`events/${eventId}/approvalCurrentStage`] = revKey;
+  updates[`events/${eventId}/approvalCurrentStep`] = Number(members[revKey]?.step) || null;
+  updates[`events/${eventId}/approvalStage`] = resubmissionStageIsVenue ? VENUE_APPROVAL_STAGE : null;
+  updates[`events/${eventId}/approvalDeadline`] = venueApprovalDeadline;
+  updates[`events/${eventId}/venueConflictReview`] = false;
+  updates[`events/${eventId}/venueConflictIds`] = null;
   updates[`approvals/${eventId}/status`] = "pending";
+  updates[`approvals/${eventId}/currentStage`] = revKey;
+  updates[`approvals/${eventId}/currentStep`] = Number(members[revKey]?.step) || null;
   updates[`approvals/${eventId}/members`] = members;
+  updates[`approvals/${eventId}/approvalStage`] = resubmissionStageIsVenue ? VENUE_APPROVAL_STAGE : null;
+  updates[`approvals/${eventId}/approvalDeadline`] = venueApprovalDeadline;
   updates[`organizerEvents/${eventData.organizerId}/${eventId}/status`] = "pending";
 
   if (revKey) {
@@ -2985,8 +3555,14 @@ exports.publishEvent = functions.region("asia-southeast1").https.onCall(async (d
     }
 
     const status = String(eventData.status || "").trim().toLowerCase().replace(/[\s-]+/g, "_");
-    if (!["ready_to_publish", "approved", "pending", "published"].includes(status)) {
+    if (!["ready_to_publish", "approved", "pending", "published", "recurring_series"].includes(status)) {
       throw new functions.https.HttpsError("failed-precondition", "Publish unlocks after every approval stage is complete.");
+    }
+    if (status === "recurring_series" && eventData.recurrence?.enabled !== true) {
+      throw new functions.https.HttpsError(
+        "failed-precondition",
+        "This recurring series has no remaining scheduled occurrences.",
+      );
     }
 
     const now = Date.now();
@@ -3000,6 +3576,95 @@ exports.publishEvent = functions.region("asia-southeast1").https.onCall(async (d
     });
     if (!allStagesApproved) {
       throw new functions.https.HttpsError("failed-precondition", "Publish unlocks after every approval stage is complete.");
+    }
+
+    if (eventData.recurrence?.enabled === true) {
+      const eventStartDate = String(
+        eventData.dateStart || eventData.dateISO || eventData.eventDate || eventData.date || "",
+      ).slice(0, 10);
+      const priorSchedule = eventData.recurrence;
+      const schedule = {
+        ...priorSchedule,
+        startDate: priorSchedule.startDate || eventStartDate,
+        occurrencesCompleted: Number(priorSchedule.occurrencesCompleted || 0),
+        nextOccurrenceDate: priorSchedule.nextOccurrenceDate ||
+          priorSchedule.startDate ||
+          eventStartDate,
+      };
+      if (!isValidRecurrenceSchedule(schedule)) {
+        throw new functions.https.HttpsError(
+          "invalid-argument",
+          "Set a valid recurrence frequency, interval, and end date or occurrence count before publishing.",
+        );
+      }
+
+      const now = Date.now();
+      const authorizedSchedule = {
+        ...schedule,
+        publicationAuthorized: true,
+        publicationAuthorizedAt: schedule.publicationAuthorizedAt || now,
+        publicationAuthorizedBy: schedule.publicationAuthorizedBy || context.auth.uid,
+      };
+      const firestore = admin.firestore();
+      const authorizationRef = firestore
+        .collection("recurringEventAuthorizations")
+        .doc(String(eventId));
+      const publishBatch = firestore.batch();
+      publishBatch.update(firestoreEventRef, {
+        status: "recurring_series",
+        approvalStatus: "approved",
+        publicationStatus: "scheduled",
+        published: false,
+        isPublished: false,
+        recurrence: authorizedSchedule,
+        updatedAt: now,
+      });
+      publishBatch.set(authorizationRef, {
+        eventId: String(eventId),
+        scheduleSignature: getRecurrenceScheduleSignature(authorizedSchedule),
+        authorizedAt: now,
+        authorizedBy: context.auth.uid,
+      });
+      await publishBatch.commit();
+
+      try {
+        const rootRef = admin.database().ref();
+        const recurringSeries = toRealtimeDatabaseValue({
+          ...eventData,
+          status: "recurring_series",
+          approvalStatus: "approved",
+          publicationStatus: "scheduled",
+          published: false,
+          isPublished: false,
+          recurrence: authorizedSchedule,
+          updatedAt: now,
+        });
+        const updates = {
+          [`events/${eventId}`]: recurringSeries,
+          [`publicEvents/${eventId}`]: null,
+        };
+        const organizerEventRef = organizerUid
+          ? rootRef.child(`organizerEvents/${organizerUid}/${eventId}`)
+          : null;
+        if (organizerEventRef && (await organizerEventRef.once("value")).exists()) {
+          updates[`organizerEvents/${organizerUid}/${eventId}`] = recurringSeries;
+        }
+        await rootRef.update(updates);
+        const historyRef = rootRef.child(`approvals/${eventId}/history`).push();
+        await historyRef.set({
+          action: "recurring_series_authorized",
+          by: context.auth.token.name || context.auth.token.email || "Event Organizer",
+          at: now,
+          note: "Recurring events will be posted on their scheduled occurrence dates.",
+        });
+      } catch (error) {
+        console.warn("Recurring series was authorized in Firestore, but Realtime Database sync failed:", {
+          eventId,
+          code: error?.code || "unknown",
+          message: error?.message || String(error),
+        });
+      }
+      return { success: true, recurring: true };
     }
 
     const publishedAt = Number(eventData.publishedAt) || now;
@@ -3060,6 +3725,13 @@ exports.publishEvent = functions.region("asia-southeast1").https.onCall(async (d
   }
 
   const { eventData } = await verifyOrganizerEventOwnership(context.auth, eventId);
+
+  if (eventData.recurrence?.enabled === true) {
+    throw new functions.https.HttpsError(
+      "failed-precondition",
+      "Recurring events must be published from their Firestore event record.",
+    );
+  }
 
   const approvalSnap = await admin.database().ref(`approvals/${eventId}`).once("value");
   const approvalData = approvalSnap.val() || {};
@@ -4080,6 +4752,214 @@ exports.initializeStudentProfile = functions.region("asia-southeast1").https.onC
 });
 
 /**
+ * Creates or refreshes the minimal public Student Number sign-in mapping.
+ */
+exports.syncStudentLookup = functions.region(REGION).https.onCall(async (_data, context) => {
+  if (!context.auth || !context.auth.uid) {
+    throw new functions.https.HttpsError("unauthenticated", "Caller must be authenticated.");
+  }
+
+  const uid = context.auth.uid;
+  const authUser = await admin.auth().getUser(uid);
+  const email = String(authUser.email || "").trim().toLowerCase();
+  if (!email || String(context.auth.token.email || "").trim().toLowerCase() !== email) {
+    throw new functions.https.HttpsError(
+      "failed-precondition",
+      "A current sign-in email is required to update the Student Number lookup.",
+    );
+  }
+
+  const profileSnapshots = await Promise.all([
+    admin.firestore().collection("users").doc(uid).get(),
+    admin.firestore().collection("students").doc(uid).get(),
+  ]);
+  const studentProfiles = profileSnapshots
+    .map((snapshot) => ({ snapshot, data: snapshot.exists ? snapshot.data() : null }))
+    .filter(({ snapshot, data }) => {
+      if (!data || (data.uid && data.uid !== uid)) return false;
+      const role = String(data.role || data.userRole || "")
+        .trim()
+        .toLowerCase()
+        .replace(/[\s_-]+/g, "");
+      return role === "student" || (snapshot.ref.parent.id === "students" && !role);
+    });
+  if (!studentProfiles.length) {
+    throw new functions.https.HttpsError(
+      "failed-precondition",
+      "No Student profile is linked to this account.",
+    );
+  }
+
+  const studentNumbers = new Set(
+    studentProfiles
+      .map(({ data }) =>
+        data.studentNumber || data.student_number || data.studentNo || data.student_no || data.studentId,
+      )
+      .map((value) => String(value || "").replace(/\s/g, "").toUpperCase())
+      .filter(Boolean),
+  );
+  const profileEmails = new Set(
+    studentProfiles
+      .map(({ data }) => String(data.email || "").trim().toLowerCase())
+      .filter(Boolean),
+  );
+  if (studentNumbers.size !== 1 || profileEmails.size !== 1 || !profileEmails.has(email)) {
+    throw new functions.https.HttpsError(
+      "failed-precondition",
+      "The Student profile identity does not match this account.",
+    );
+  }
+
+  const studentNumber = [...studentNumbers][0];
+  if (!/^\d{4}-\d{5}-BN-[01]$/.test(studentNumber)) {
+    throw new functions.https.HttpsError(
+      "failed-precondition",
+      "The Student profile has an invalid Student Number.",
+    );
+  }
+
+  const lookupRef = admin.firestore().collection("studentLookup").doc(studentNumber);
+  const ownerRef = admin.firestore().collection("studentLookupOwners").doc(studentNumber);
+  await admin.firestore().runTransaction(async (transaction) => {
+    const [lookupSnapshot, ownerSnapshot] = await Promise.all([
+      transaction.get(lookupRef),
+      transaction.get(ownerRef),
+    ]);
+    if (
+      (ownerSnapshot.exists && ownerSnapshot.data().uid !== uid) ||
+      (!ownerSnapshot.exists && lookupSnapshot.exists)
+    ) {
+      throw new functions.https.HttpsError(
+        "already-exists",
+        "This Student Number is already linked to another account.",
+      );
+    }
+    transaction.set(lookupRef, { email });
+    transaction.set(ownerRef, { uid });
+  });
+
+  return { success: true };
+});
+
+/**
+ * Resolves a legacy Student Number once and stores its minimal email mapping.
+ */
+exports.resolveStudentLookup = functions.region(REGION).https.onCall(async (data, context) => {
+  const studentNumber = String(data?.studentNumber || "")
+    .replace(/\s/g, "")
+    .toUpperCase();
+  if (!/^\d{4}-\d{5}-BN-[01]$/.test(studentNumber)) {
+    throw new functions.https.HttpsError("invalid-argument", "Enter a valid Student Number.");
+  }
+
+  const db = admin.firestore();
+  const requesterIp = String(context.rawRequest?.ip || "").trim();
+  if (!requesterIp) {
+    throw new functions.https.HttpsError(
+      "failed-precondition",
+      "The Student Number lookup service is unavailable.",
+    );
+  }
+  const rateLimitRef = db.collection("studentLookupRateLimits").doc(
+    crypto.createHash("sha256").update(requesterIp).digest("hex").slice(0, 40),
+  );
+  const now = Date.now();
+  await db.runTransaction(async (transaction) => {
+    const snapshot = await transaction.get(rateLimitRef);
+    const current = snapshot.exists ? snapshot.data() : {};
+    const windowStartedAt = Number(current.windowStartedAt) || 0;
+    const attempts = Number(current.attempts) || 0;
+    if (now < windowStartedAt || now - windowStartedAt >= 60000) {
+      transaction.set(rateLimitRef, { windowStartedAt: now, attempts: 1 });
+      return;
+    }
+    if (attempts >= 30) {
+      throw new functions.https.HttpsError(
+        "resource-exhausted",
+        "Too many Student Number lookups. Please wait and try again.",
+      );
+    }
+    transaction.update(rateLimitRef, { attempts: attempts + 1 });
+  });
+
+  const collections = ["users", "students"];
+  const fields = ["studentNumber", "student_number", "studentNo", "student_no", "studentId"];
+  const lookups = collections.flatMap((collectionName) =>
+    fields.map((field) => ({ collectionName, field })),
+  );
+  const snapshots = await Promise.all(lookups.map(({ collectionName, field }) =>
+    db.collection(collectionName)
+      .where(field, "==", studentNumber)
+      .limit(10)
+      .get(),
+  ));
+  const matchingUids = new Set();
+  snapshots.forEach((result, index) => {
+    const collectionName = lookups[index].collectionName;
+    result.docs.forEach((snapshot) => {
+      const profile = snapshot.data() || {};
+      const role = String(profile.role || profile.userRole || "")
+        .trim()
+        .toLowerCase()
+        .replace(/[\s_-]+/g, "");
+      if (role !== "student" && !(collectionName === "students" && !role)) return;
+      const profileStudentNumbers = fields
+        .map((field) => String(profile[field] || "").replace(/\s/g, "").toUpperCase())
+        .filter(Boolean);
+      if (!profileStudentNumbers.includes(studentNumber)) return;
+      const uid = String(profile.uid || snapshot.id).trim();
+      if (uid) matchingUids.add(uid);
+    });
+  });
+  if (!matchingUids.size) {
+    throw new functions.https.HttpsError("not-found", "No Student account matches that Student Number.");
+  }
+  if (matchingUids.size > 1) {
+    throw new functions.https.HttpsError(
+      "already-exists",
+      "More than one Student account matches that Student Number.",
+    );
+  }
+
+  const uid = [...matchingUids][0];
+  let authUser;
+  try {
+    authUser = await admin.auth().getUser(uid);
+  } catch (error) {
+    if (error.code === "auth/user-not-found") {
+      throw new functions.https.HttpsError("not-found", "No Student account matches that Student Number.");
+    }
+    throw error;
+  }
+  const email = String(authUser.email || "").trim().toLowerCase();
+  if (authUser.disabled || !email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    throw new functions.https.HttpsError("not-found", "No Student account matches that Student Number.");
+  }
+
+  const lookupRef = db.collection("studentLookup").doc(studentNumber);
+  const ownerRef = db.collection("studentLookupOwners").doc(studentNumber);
+  await db.runTransaction(async (transaction) => {
+    const [lookupSnapshot, ownerSnapshot] = await Promise.all([
+      transaction.get(lookupRef),
+      transaction.get(ownerRef),
+    ]);
+    if (
+      (ownerSnapshot.exists && ownerSnapshot.data().uid !== uid) ||
+      (!ownerSnapshot.exists && lookupSnapshot.exists)
+    ) {
+      throw new functions.https.HttpsError(
+        "already-exists",
+        "This Student Number is already linked to another account.",
+      );
+    }
+    transaction.set(lookupRef, { email });
+    transaction.set(ownerRef, { uid });
+  });
+
+  return { email };
+});
+
+/**
  * 21. registerForEvent({ eventId })
  */
 exports.registerForEvent = functions.region("asia-southeast1").https.onCall(async (data, context) => {
@@ -4680,3 +5560,85 @@ exports.setFavorite = functions.region("asia-southeast1").https.onCall(async (da
 });
 
 Object.assign(exports, require("./email-notifications"));
+
+const chatbotScope = require("./chatbot-scope");
+
+exports.validateChatbotOrganizationScope = functions
+  .region("asia-southeast1")
+  .https.onCall(async (data, context) => {
+    if (!context.auth?.uid) {
+      throw new functions.https.HttpsError(
+        "unauthenticated",
+        "Sign in before asking the AI assistant.",
+      );
+    }
+    const question = String(data?.question || "").trim();
+    if (!question || question.length > 300) {
+      throw new functions.https.HttpsError(
+        "invalid-argument",
+        "Please provide a question of 1 to 300 characters.",
+      );
+    }
+
+    const uid = context.auth.uid;
+    const [userProfile, adminProfile, organizerProfile, eventSnapshot] =
+      await Promise.all([
+        admin.firestore().collection("users").doc(uid).get(),
+        admin.firestore().collection("adminUser").doc(uid).get(),
+        admin.firestore().collection("eventOrganizations").doc(uid).get(),
+        admin.firestore().collection("events").get(),
+      ]);
+    const profiles = [userProfile, adminProfile, organizerProfile]
+      .filter((snapshot) => snapshot.exists)
+      .map((snapshot) => snapshot.data() || {});
+    const organizations = profiles.flatMap((profile) =>
+      chatbotScope.organizationValues(
+        profile,
+        chatbotScope.PROFILE_ORGANIZATION_FIELDS,
+      ),
+    );
+    const events = eventSnapshot.docs.map((snapshot) => ({
+      id: snapshot.id,
+      ...(snapshot.data() || {}),
+    }));
+    const referencedEvents = events.filter((event) =>
+      chatbotScope.eventMatchesQuestion(event, question),
+    );
+    const scopedEvents = await Promise.all(referencedEvents.map(async (event) => {
+      if (
+        chatbotScope.isOpenAudience(event) ||
+        chatbotScope.eventOrganizationValues(event).length
+      ) return event;
+      const organizerUid = String(
+        event.organizerUid || event.organizerId || event.createdBy || "",
+      ).trim();
+      if (!organizerUid) return event;
+      const ownerSnapshots = await Promise.all([
+        admin.firestore().collection("eventOrganizations").doc(organizerUid).get(),
+        admin.firestore().collection("adminUser").doc(organizerUid).get(),
+        admin.firestore().collection("users").doc(organizerUid).get(),
+      ]);
+      const ownerOrganizations = ownerSnapshots
+        .filter((snapshot) => snapshot.exists)
+        .flatMap((snapshot) =>
+          chatbotScope.organizationValues(
+            snapshot.data() || {},
+            chatbotScope.PROFILE_ORGANIZATION_FIELDS,
+          ),
+        );
+      return ownerOrganizations.length
+        ? { ...event, organizationCode: ownerOrganizations[0] }
+        : event;
+    }));
+
+    const result = chatbotScope.validateChatbotScope(
+      question,
+      scopedEvents,
+      organizations,
+    );
+    return {
+      allowed: result.allowed,
+      message: result.message,
+      scopeValidated: result.allowed,
+    };
+  });

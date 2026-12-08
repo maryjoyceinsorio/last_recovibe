@@ -352,11 +352,25 @@
     input.autocomplete = "off";
     input.setAttribute("aria-describedby", "error-outsideVenueLocation");
 
+    const inputRow = document.createElement("div");
+    inputRow.className = "ce-map-input-row";
+    const mapsLink = document.createElement("a");
+    mapsLink.id = "outsideVenueMapsLink";
+    mapsLink.className = "ce-map-pin-link";
+    mapsLink.target = "_blank";
+    mapsLink.rel = "noopener noreferrer";
+    mapsLink.setAttribute("aria-label", "Open outside venue in Google Maps");
+    mapsLink.setAttribute("title", "Open outside venue in Google Maps");
+    mapsLink.setAttribute("aria-disabled", "true");
+    mapsLink.tabIndex = -1;
+    mapsLink.innerHTML = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M20 10c0 5.5-8 12-8 12S4 15.5 4 10a8 8 0 1 1 16 0Z"/><circle cx="12" cy="10" r="2.5"/></svg>';
+    inputRow.append(input, mapsLink);
+
     const error = document.createElement("p");
     error.id = "error-outsideVenueLocation";
     error.className = "ce-error";
     error.hidden = true;
-    wrapper.append(label, input, error);
+    wrapper.append(label, inputRow, error);
     addressWrap.insertAdjacentElement("afterend", wrapper);
   }
 
@@ -412,6 +426,20 @@
       if (onlineLinkWrap) {
         if (!onlineLinkWrap.hidden) onlineLinkWrap.hidden = true;
         if (onlineLinkWrap.style.display !== "none") onlineLinkWrap.style.display = "none";
+      }
+    }
+
+    const mapsLink = wrapper.querySelector("#outsideVenueMapsLink");
+    if (mapsLink) {
+      const location = hasOutsideVenue ? input.value.trim() : "";
+      mapsLink.hidden = !hasOutsideVenue;
+      mapsLink.classList.toggle("is-disabled", !location);
+      mapsLink.setAttribute("aria-disabled", String(!location));
+      mapsLink.tabIndex = location ? 0 : -1;
+      if (location) {
+        mapsLink.href = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(location)}`;
+      } else {
+        mapsLink.removeAttribute("href");
       }
     }
 
