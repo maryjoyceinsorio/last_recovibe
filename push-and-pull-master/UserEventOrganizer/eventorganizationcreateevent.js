@@ -8,7 +8,7 @@ import { app, auth, authReady, db, rtdb, functions, isFirebaseConfigured } from 
 import { onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
 import { httpsCallable } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-functions.js";
 import { ref, onValue, off, update, get, push, set, remove } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
-import { addDoc, collection, doc, getDoc, getDocs, onSnapshot, serverTimestamp, setDoc, updateDoc } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+import { addDoc, collection, doc, getDoc, getDocs, onSnapshot, or, query, serverTimestamp, setDoc, updateDoc, where } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 import { deleteObject, getDownloadURL, getStorage, ref as storageRef, uploadBytes } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-storage.js";
 import { getStages, resolveApprovalStages } from "../eventWorkflow.js";
 import { normalizeVenueName, VENUE_GROUPS } from "../venueNames.js";
@@ -161,12 +161,19 @@ async function uploadEventAttachments(payload, uid) {
           if (file.fileRef instanceof Blob) uploadedByFile.set(file.fileRef, downloadUrl);
           if (file.id) uploadedById.set(String(file.id), downloadUrl);
         } catch (error) {
+          const serverResponse = String(error?.customData?.serverResponse || "");
+          const errorDetails = `${error?.message || ""} ${serverResponse}`;
+          const bucketNotFound = /\b404\b/i.test(errorDetails);
+          const failureReason = bucketNotFound
+            ? `Firebase Storage returned 404 for bucket "${storage.app.options.storageBucket}". Provision the project's Storage bucket and retry.`
+            : error?.message || "Storage upload failed.";
           console.error("[CreateEvent] Storage upload failed:", {
             code: error?.code || "unknown",
-            message: error?.message || String(error),
+            message: failureReason,
+            serverResponse: serverResponse.slice(0, 400),
             fileName: file.name || "",
           });
-          throw new Error(`Could not upload "${file.name || "attachment"}". Please try again.`, { cause: error });
+          throw new Error(`Could not upload "${file.name || "attachment"}": ${failureReason}`, { cause: error });
         }
       }
     } else if (!downloadUrl && (file.fileRef || dataUrl)) {
@@ -2005,7 +2012,7 @@ loadCachedOrganizations();
     );
   }
 
-  function attachSharedEventRecordsListener() {
+  function attachSharedEventRecordsListener(userUid) {
     if (activeEventRecordsUnsubscribe) {
       activeEventRecordsUnsubscribe();
       activeEventRecordsUnsubscribe = null;
@@ -2023,8 +2030,24 @@ loadCachedOrganizations();
 
     startSharedLibraryLoadTimeout();
     try {
+      const eventQueries = [
+        where("organizerUid", "==", userUid),
+        where("organizerId", "==", userUid),
+        where("createdBy", "==", userUid),
+      ];
+      const organizerProfile = verifiedOrganizerAccountProfile;
+      const profileOrganizationCode = String(
+        organizerProfile?.organizationCode || organizerProfile?.orgCode || "",
+      ).trim();
+      const organizationCode = isOrganizerPage &&
+        profileOrganizationCode === getCanonicalOrganizationCode(profileOrganizationCode)
+        ? profileOrganizationCode
+        : "";
+      if (organizationCode) {
+        eventQueries.push(where("organizationCode", "==", organizationCode));
+      }
       activeEventRecordsUnsubscribe = onSnapshot(
-        collection(db, "events"),
+        query(collection(db, "events"), or(...eventQueries)),
         { includeMetadataChanges: true },
         (snapshot) => {
           if (snapshot.metadata.fromCache) return;
@@ -2098,7 +2121,7 @@ loadCachedOrganizations();
       }
     }
     root.hidden = false;
-    attachSharedEventRecordsListener();
+    attachSharedEventRecordsListener(user.uid);
     attachReuseLibraryListener(user.uid);
     if (rtdb) await loadDraftForEditing(user.uid);
     if (isOrganizerPage) consumeReschedulePrefill();
@@ -2769,7 +2792,7 @@ loadCachedOrganizations();
     if (retryBtn) {
       retryBtn.addEventListener("click", () => {
         attachReuseLibraryListener(currentAuthUid);
-        attachSharedEventRecordsListener();
+        attachSharedEventRecordsListener(currentAuthUid);
       });
     }
   }

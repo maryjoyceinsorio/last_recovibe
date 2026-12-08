@@ -204,6 +204,28 @@ service cloud.firestore {
         && eventOrganizationMatches(eventData, organization);
     }
 
+    function eventOrganizationCodeForCurrentOrganizer() {
+      let organizationPath = /databases/$(database)/documents/eventOrganizations/$(request.auth.uid);
+      let profile = currentAdminProfile();
+      let profileOrganization = profile.get(
+        "organizationCode", profile.get("orgCode", profile.get("organization", ""))
+      );
+      return profileOrganization != ""
+        ? profileOrganization
+        : (exists(organizationPath)
+          ? get(organizationPath).data.get("organizationCode", "")
+          : "");
+    }
+
+    function canReadEventByOrganizationCode(eventData) {
+      let organization = eventOrganizationCodeForCurrentOrganizer();
+      return signedIn()
+        && isEventOrganizerAccount()
+        && organization != ""
+        && organization != "*"
+        && eventData.get("organizationCode", "") == organization;
+    }
+
     function eventOwnerOrganizationMatches(eventData) {
       let organizationPath = /databases/$(database)/documents/eventOrganizations/$(request.auth.uid);
       let profile = currentAdminProfile();
@@ -246,6 +268,7 @@ service cloud.firestore {
         || (isOrganizationAdviser()
           ? adviserOrganizationMatches(eventData)
           : (eventIsPublished(eventData)
+            || canReadEventByOrganizationCode(eventData)
             || (isEventOrganizerAccount()
               ? (eventOwner(eventData) || organizerOrganizationMatches(eventData))
               : (isAdminAccount() || eventOwner(eventData)))))
