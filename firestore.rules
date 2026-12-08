@@ -105,6 +105,36 @@ service cloud.firestore {
         || (signedIn() && request.auth.token.get("email", "") == "marv@gmail.com");
     }
 
+    function isActiveSuperAdminProfile() {
+      return signedIn()
+        && exists(/databases/$(database)/documents/adminUser/$(request.auth.uid))
+        && hasActiveSuperAdminProfile(
+          get(/databases/$(database)/documents/adminUser/$(request.auth.uid)).data
+        );
+    }
+
+    function hasActiveSuperAdminProfile(profile) {
+      let roleValue = profile.get("role", "");
+      let roleIsSet = (roleValue is string && roleValue != "")
+        || (roleValue is bool && roleValue == true)
+        || (roleValue is number && roleValue != 0)
+        || roleValue is map
+        || roleValue is list;
+      let effectiveRole = roleIsSet ? roleValue : profile.get("userRole", "");
+      let normalizedRole = effectiveRole is string ? effectiveRole.lower() : "";
+      let profileStatus = profile.get("status", "");
+      let statusIsSet = (profileStatus is string && profileStatus != "")
+        || (profileStatus is bool && profileStatus == true)
+        || (profileStatus is number && profileStatus != 0)
+        || profileStatus is map
+        || profileStatus is list;
+      let status = statusIsSet
+        ? (profileStatus is string ? profileStatus.lower() : "")
+        : (profile.get("isActive", true) == false ? "inactive" : "active");
+      return normalizedRole.matches("^\\s*super[\\s_-]*admin\\s*$")
+        && !status.matches("^\\s*(disabled|inactive|suspended)\\s*$");
+    }
+
     function isOsasAccount() {
       let profile = currentAdminProfile();
       let osasMarker = profileHasRole(profile, ["osas", "OSAS"])
@@ -305,9 +335,29 @@ service cloud.firestore {
     }
 
     match /users/{userId} {
-      allow read: if signedIn()
-        && (request.auth.uid == userId || isStaffAccount());
-      allow write: if signedIn();
+      allow get: if signedIn()
+        && (
+          request.auth.uid == userId
+          || isActiveSuperAdminProfile()
+        );
+      allow list: if isActiveSuperAdminProfile();
+      allow create: if isActiveSuperAdminProfile()
+        || (
+          signedIn()
+          && request.auth.uid == userId
+          && request.resource.data.get("uid", request.auth.uid) == request.auth.uid
+          && request.resource.data.get("role", "student") == "student"
+        );
+      allow update: if isActiveSuperAdminProfile()
+        || (
+          signedIn()
+          && request.auth.uid == userId
+          && request.resource.data.get("uid", request.auth.uid) == request.auth.uid
+          && !request.resource.data.diff(resource.data).affectedKeys()
+            .hasAny(["role", "userRole", "roles"])
+        );
+      allow delete: if isActiveSuperAdminProfile()
+        || (signedIn() && request.auth.uid == userId);
     }
 
     match /studentLookup/{studentNumber} {
@@ -490,11 +540,15 @@ service cloud.firestore {
     match /system_settings/{settingsId} {
       allow read: if signedIn()
         && (
-          isAdminAccount()
+          (settingsId == "global_config" && isActiveSuperAdminProfile())
+          || isAdminAccount()
           || isEventOrganizerAccount()
           || profileHasRole(currentAdminProfile(), ["teacher", "faculty", "Teacher", "Faculty"])
         );
-      allow create, update, delete: if signedIn() && isSuperAdminAccount();
+      allow create, update, delete: if signedIn()
+        && (settingsId == "global_config"
+          ? isActiveSuperAdminProfile()
+          : isSuperAdminAccount());
     }
 
     match /academicCalendar/{entryId} {
