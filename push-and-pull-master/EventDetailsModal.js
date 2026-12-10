@@ -3,6 +3,34 @@
 
   if (window.RecovibeEventDetails) return;
 
+  const MODAL_HISTORY_STATE_KEY = "__recovibeModal";
+  const EVENT_DETAILS_HISTORY_VIEW = "event-details";
+  const STUDENT_DETAILS_HISTORY_VIEW = "student-event-details";
+  const STUDENT_CONFIRMATION_HISTORY_VIEW = "student-event-confirmation";
+  const modalHistoryView = () =>
+    window.history.state?.[MODAL_HISTORY_STATE_KEY] || "";
+  const writeModalHistory = (view, replace = false) => {
+    const state = window.history.state && typeof window.history.state === "object"
+      ? { ...window.history.state }
+      : {};
+    if (view) state[MODAL_HISTORY_STATE_KEY] = view;
+    else delete state[MODAL_HISTORY_STATE_KEY];
+    window.history[replace ? "replaceState" : "pushState"](
+      state,
+      "",
+      window.location.href,
+    );
+  };
+  const pushModalHistory = (view) => {
+    if (modalHistoryView() !== view) writeModalHistory(view);
+  };
+  const returnFromModalHistory = (view) => {
+    if (modalHistoryView() !== view) return false;
+    window.history.back();
+    return true;
+  };
+  if (modalHistoryView()) writeModalHistory("", true);
+
   const stylesheet = document.createElement("link");
   stylesheet.rel = "stylesheet";
   stylesheet.href = new URL(
@@ -391,8 +419,7 @@
         ? "Automatically waived because no venue conflict was detected."
         : reason,
       context: reasonCandidate
-        ? [reasonCandidate.stage && `Stage: ${reasonCandidate.stage}`,
-          reasonCandidate.reviewer && `Reviewer: ${reasonCandidate.reviewer}`]
+          ? [reasonCandidate.reviewer && `Reviewer: ${reasonCandidate.reviewer}`]
           .filter(Boolean)
           .join(" · ")
         : "",
@@ -552,31 +579,42 @@
       .join("")}</ul>`;
   };
 
-  const documentMarkup = (items, redirect = true) => items.map((item) => {
-    const rawUrl = typeof item === "string"
-      ? item
-      : firstValue(item, [
-          "url", "href", "downloadURL", "downloadUrl", "fileUrl", "fileURL",
+  const documentUrl = (item) => typeof item === "string"
+    ? item
+    : firstValue(item, [
+        "url", "href", "downloadURL", "downloadUrl", "fileUrl", "fileURL",
         "file_url", "documentUrl", "documentURL", "document_url",
         "documentLink", "document_link", "participantDocumentUrl",
         "participant_document_url", "participantDocumentLink",
         "webViewLink", "web_view_link", "link", "googleDriveUrl",
         "google_drive_url", "googleDriveLink", "google_drive_link",
-        ]);
-    const href = safeHttpUrl(rawUrl);
-    const name = eventText(firstValue(item, [
-      "name", "title", "fileName", "filename", "documentName",
-    ])) || (href ? "Participant document" : eventText(item));
+      ]);
+  const documentName = (item, href) => eventText(firstValue(item, [
+    "name", "label", "title", "fileName", "filename", "documentName",
+  ])) || (href ? "Participant document" : eventText(item));
+  const documentMarkup = (items) => items.map((item) => {
+    const href = safeHttpUrl(documentUrl(item));
+    const name = documentName(item, href);
     if (!name) return "";
-    const icon =
-      '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 2.5v10m0 0 3.5-3.5M10 12.5 6.5 9M3.5 13.5v3h13v-3"/></svg>';
     const link = href
-      ? redirect
-        ? `<a class="student-event-document-link" href="${escapeHTML(href)}" target="_blank" rel="noopener noreferrer" aria-label="Open ${escapeHTML(name)}">Open Link</a>`
-        : `<a href="${escapeHTML(href)}" download="${escapeHTML(name)}" aria-label="Download ${escapeHTML(name)}" title="Download ${escapeHTML(name)}">${icon}</a>`
+      ? `<a class="student-event-document-link" href="${escapeHTML(href)}" download="${escapeHTML(name)}" target="_blank" rel="noopener noreferrer" aria-label="Download ${escapeHTML(name)}" title="Download ${escapeHTML(name)}">Download</a>`
       : '<span class="student-event-document-unavailable" aria-disabled="true">Link unavailable</span>';
     return `<div class="student-event-attachment"><span>${escapeHTML(name)}</span>${link}</div>`;
   }).join("");
+  const participantDocumentMarkup = (items) => {
+    const downloadableFiles = items.filter((item) => {
+      const href = safeHttpUrl(documentUrl(item));
+      const name = documentName(item, href).trim().toLowerCase();
+      if (name === "participant documents") return false;
+      if (!href) return true;
+      const hostname = new URL(href).hostname.toLowerCase();
+      return !["drive.google.com", "docs.google.com"].some(
+        (domain) => hostname === domain || hostname.endsWith(`.${domain}`),
+      );
+    });
+    return documentMarkup(downloadableFiles) ||
+      '<p class="student-event-no-documents">No files attached.</p>';
+  };
 
   const categoryTone = (value) => {
     const category = String(value || "").toLowerCase();
@@ -633,6 +671,8 @@
   }
 
   let overlay;
+  let activeEvent = null;
+  let activeOptions = {};
   let previousFocus;
   let savedScrollY = 0;
   let savedBodyStyles;
@@ -662,6 +702,8 @@
 
   function render(event, options = {}) {
     if (!event || isHoliday(event)) return;
+    activeEvent = event;
+    activeOptions = options;
     const source = [
       event.source || event.eventSource || event.campus || event.office,
       event.sourceOther,
@@ -764,7 +806,7 @@
     ];
     const approvalReason = approvalReasonDetails(event);
     const approvalReasonMarkup = options.showApprovalReason !== false && approvalReason.show
-      ? `<aside class="student-event-rejection-reason" role="note"><strong>Disapproval / rejection reason</strong>${approvalReason.context ? `<span>${escapeHTML(approvalReason.context)}</span>` : ""}<p>${escapeHTML(approvalReason.reason || "No disapproval reason was provided.")}</p></aside>`
+      ? `<aside class="student-event-rejection-reason" role="note"><strong>Reasons For Disapproval</strong>${approvalReason.context ? `<span>${escapeHTML(approvalReason.context)}</span>` : ""}<p>${escapeHTML(approvalReason.reason || "No disapproval reason was provided.")}</p></aside>`
       : "";
     const objectives = firstValue(event, [
       "objectives", "objective", "eventObjectives", "event_objectives",
@@ -887,6 +929,7 @@
       platformUrl
         ? `<section class="student-event-section"><h3>Event Platform</h3><p><a href="${escapeHTML(platformUrl)}" target="_blank" rel="noopener noreferrer">Join event online</a></p></section>`
         : "",
+      `<section class="student-event-section student-event-faculty-in-charge"><h3>Faculty In Charge</h3><p>${escapeHTML(facultyInChargeName || "N/A")}</p></section>`,
       `<section class="student-event-section student-event-description"><h3>Event Description</h3>${bannerUrl ? `<img class="event-details-banner student-event-banner" src="${escapeHTML(bannerUrl)}" alt="${escapeHTML(event.bannerFileName || title)}">` : ""}${description.map((paragraph) => `<p>${escapeHTML(paragraph)}</p>`).join("")}</section>`,
       `<section class="student-event-section"><h3>Rationale</h3><p>${escapeHTML(eventText(firstValue(event, [
         "rationale", "rationaleText", "rationale_text", "eventRationale",
@@ -897,8 +940,8 @@
       `<section class="student-event-section"><h3>Objectives</h3>${listMarkup(asList(objectives).length ? asList(objectives) : ["N/A"])}</section>`,
       `<section class="student-event-section"><h3>Rules &amp; Reminders</h3>${listMarkup(rules.length ? rules : ["N/A"])}</section>`,
       `<div class="student-event-bottom-grid">
-        <section class="student-event-section student-event-contact"><h3>Contact Person</h3><p><strong>Name:</strong> ${escapeHTML(contactName || "N/A")}</p><p><strong>Email:</strong> ${contactEmail ? `<a href="mailto:${escapeHTML(contactEmail)}">${escapeHTML(contactEmail)}</a>` : "N/A"}</p><p><strong>Number:</strong> ${escapeHTML(contactPhone || "N/A")}</p><p><strong>Faculty In Charge:</strong> ${escapeHTML(facultyInChargeName || "N/A")}</p></section>
-        <section class="student-event-section student-event-documents"><h3>Participant Documents</h3><p>Open the participant document links in a new tab.</p><div class="student-event-attachments">${participantDocuments.length ? documentMarkup(participantDocuments) : '<p class="student-event-no-documents">No files attached.</p>'}</div><small>(Make sure to download and fill up these files. Its needed for participation)</small>${approvalDocuments.length ? `<div class="student-event-approval-documents"><p><strong>Approval Documents</strong></p><div class="student-event-attachments">${documentMarkup(approvalDocuments)}</div></div>` : ""}</section>
+        <section class="student-event-section student-event-contact"><h3>Contact Person</h3><p><strong>Name:</strong> ${escapeHTML(contactName || "N/A")}</p><p><strong>Email:</strong> ${contactEmail ? `<a href="mailto:${escapeHTML(contactEmail)}">${escapeHTML(contactEmail)}</a>` : "N/A"}</p><p><strong>Number:</strong> ${escapeHTML(contactPhone || "N/A")}</p></section>
+        <section class="student-event-section student-event-documents"><h3>Downloadable Documents for Participants</h3><p>Download the participant documents directly from this list.</p><div class="student-event-attachments">${participantDocumentMarkup(participantDocuments)}</div><small>Make sure to download and fill up these files. Its needed for participation</small>${approvalDocuments.length ? `<div class="student-event-approval-documents"><p><strong>Approval Documents</strong></p><div class="student-event-attachments">${documentMarkup(approvalDocuments)}</div></div>` : ""}</section>
       </div>`,
       approvalReasonMarkup,
     ].join("");
@@ -924,28 +967,33 @@
           }
         : null;
 
-    previousFocus = document.activeElement;
-    savedScrollY = window.scrollY;
-    const pageWidth = document.documentElement.clientWidth;
-    savedBodyStyles = {
-      position: document.body.style.position,
-      top: document.body.style.top,
-      width: document.body.style.width,
-      overflow: document.body.style.overflow,
-    };
-    document.body.classList.add("event-details-page-locked");
-    document.body.style.position = "fixed";
-    document.body.style.top = `-${savedScrollY}px`;
-    document.body.style.width = `${pageWidth}px`;
-    document.body.style.overflow = "hidden";
+    const wasOpen = modal.getAttribute("aria-hidden") === "false";
+    if (!wasOpen) {
+      pushModalHistory(EVENT_DETAILS_HISTORY_VIEW);
+      previousFocus = document.activeElement;
+      savedScrollY = window.scrollY;
+      const pageWidth = document.documentElement.clientWidth;
+      savedBodyStyles = {
+        position: document.body.style.position,
+        top: document.body.style.top,
+        width: document.body.style.width,
+        overflow: document.body.style.overflow,
+      };
+      document.body.classList.add("event-details-page-locked");
+      document.body.style.position = "fixed";
+      document.body.style.top = `-${savedScrollY}px`;
+      document.body.style.width = `${pageWidth}px`;
+      document.body.style.overflow = "hidden";
+    }
     modal.setAttribute("aria-hidden", "false");
     void modal.offsetWidth;
     modal.classList.add("is-open");
     modal.querySelector(".event-details-close").focus();
   }
 
-  function close() {
+  function close(fromHistory = false) {
     if (!overlay || overlay.getAttribute("aria-hidden") === "true") return;
+    if (!fromHistory && returnFromModalHistory(EVENT_DETAILS_HISTORY_VIEW)) return;
     if (overlay.contains(document.activeElement)) {
       document.activeElement.blur();
     }
@@ -960,6 +1008,16 @@
     if (previousFocus && typeof previousFocus.focus === "function")
       previousFocus.focus();
   }
+
+  window.addEventListener("popstate", () => {
+    if (modalHistoryView() === EVENT_DETAILS_HISTORY_VIEW) {
+      if (activeEvent && (!overlay || overlay.getAttribute("aria-hidden") === "true")) {
+        render(activeEvent, activeOptions);
+      }
+      return;
+    }
+    if (overlay && overlay.getAttribute("aria-hidden") !== "true") close(true);
+  });
 
   document.addEventListener("click", (event) => {
     if (!overlay || overlay.getAttribute("aria-hidden") === "true") return;
@@ -1024,6 +1082,9 @@
     const slotsKey = "recovibeEventSlots";
     let selectedEvent = null;
     let selectedEventIsRegistered = false;
+    let lastSelectedEvent = null;
+    let lastSelectedEventIsRegistered = false;
+    let lastOpenOptions = {};
     let auditParticipantCount = null;
     let auditCountEventId = "";
     let auditCountRequestId = 0;
@@ -1564,7 +1625,7 @@
         .map((field) => entries(event[field]))
         .find((items) => items.length) || [];
       return files.length
-        ? documentMarkup(files)
+        ? participantDocumentMarkup(files)
         : '<p class="student-event-no-documents">No files attached.</p>';
     }
 
@@ -1763,6 +1824,7 @@
         </section>
         ${differentTimesByDay ? `<section class="student-event-section student-event-daily-schedule"><h3>Different Time Per Day</h3><div>${scheduleRows}</div></section>` : ""}
         ${safeHttpUrl(event.platformLink) ? `<section class="student-event-section"><h3>Event Platform</h3><p><a href="${escapeHTML(safeHttpUrl(event.platformLink))}" target="_blank" rel="noopener noreferrer">Join event online</a></p></section>` : ""}
+        <section class="student-event-section student-event-faculty-in-charge"><h3>Faculty In Charge</h3><p>${escapeHTML(displayText(facultyInChargeName || "N/A", "N/A", event))}</p></section>
         <section class="student-event-section student-event-description"><h3>Event Description</h3>${bannerUrl ? `<img class="event-details-banner student-event-banner" src="${escapeHTML(bannerUrl)}" alt="${escapeHTML(displayText(event.bannerFileName || event.title || "Event banner", "Event banner", event))}">` : ""}${description.map((paragraph) => `<p>${escapeHTML(paragraph)}</p>`).join("")}</section>
         <section class="student-event-section"><h3>Rationale</h3><p>${escapeHTML(displayText(firstValue(event, [
           "rationale", "rationaleText", "rationale_text", "eventRationale",
@@ -1773,8 +1835,8 @@
         <section class="student-event-section"><h3>Objectives</h3>${bullets(objectives)}</section>
         <section class="student-event-section"><h3>Rules &amp; Reminders</h3>${bullets(rules)}</section>
         <div class="student-event-bottom-grid">
-          <section class="student-event-section student-event-contact"><h3>Contact Person</h3><p><strong>Name:</strong> ${escapeHTML(displayText(person || "N/A", "N/A", event))}</p><p><strong>Email:</strong> ${email ? `<a href="mailto:${escapeHTML(displayText(email, "N/A", event))}">${escapeHTML(displayText(email, "N/A", event))}</a>` : "N/A"}</p><p><strong>Number:</strong> ${escapeHTML(displayText(phone || "N/A", "N/A", event))}</p><p><strong>Faculty In Charge:</strong> ${escapeHTML(displayText(facultyInChargeName || "N/A", "N/A", event))}</p></section>
-          <section class="student-event-section student-event-documents"><h3>Participant Documents</h3><p>Open the participant document links in a new tab.</p><div class="student-event-attachments">${attachmentsMarkup(event)}</div><small>(Make sure to download and fill up these files. Its needed for participation)</small></section>
+          <section class="student-event-section student-event-contact"><h3>Contact Person</h3><p><strong>Name:</strong> ${escapeHTML(displayText(person || "N/A", "N/A", event))}</p><p><strong>Email:</strong> ${email ? `<a href="mailto:${escapeHTML(displayText(email, "N/A", event))}">${escapeHTML(displayText(email, "N/A", event))}</a>` : "N/A"}</p><p><strong>Number:</strong> ${escapeHTML(displayText(phone || "N/A", "N/A", event))}</p></section>
+          <section class="student-event-section student-event-documents"><h3>Downloadable Documents for Participants</h3><p>Download the participant documents directly from this list.</p><div class="student-event-attachments">${attachmentsMarkup(event)}</div><small>Make sure to download and fill up these files. Its needed for participation</small></section>
         </div>`;
     }
 
@@ -1852,7 +1914,12 @@
       savedBodyStyles = null;
     }
 
-    function closeConfirmation(restore = true) {
+    function closeConfirmation(restore = true, fromHistory = false) {
+      if (!confirmOverlay.classList.contains("is-open")) return;
+      if (
+        !fromHistory &&
+        returnFromModalHistory(STUDENT_CONFIRMATION_HISTORY_VIEW)
+      ) return;
       const detailsOpen = detailOverlay.classList.contains("is-open");
       if (confirmOverlay.contains(document.activeElement)) {
         if (restore && detailsOpen) {
@@ -1875,8 +1942,21 @@
       }
     }
 
-    function closeDetails() {
-      closeConfirmation(false);
+    function closeDetails(fromHistory = false, discardHistory = false) {
+      if (!detailOverlay.classList.contains("is-open")) return;
+      if (
+        !fromHistory &&
+        !discardHistory &&
+        returnFromModalHistory(STUDENT_DETAILS_HISTORY_VIEW)
+      ) return;
+      closeConfirmation(false, true);
+      if (
+        discardHistory &&
+        [
+          STUDENT_DETAILS_HISTORY_VIEW,
+          STUDENT_CONFIRMATION_HISTORY_VIEW,
+        ].includes(modalHistoryView())
+      ) writeModalHistory("", true);
       if (detailOverlay.contains(document.activeElement)) {
         document.activeElement.blur();
       }
@@ -1892,10 +1972,13 @@
       dashboardRegistrationConfirmation = false;
     }
 
-    function openConfirmation() {
+    function openConfirmation(fromHistory = false) {
       if (!selectedEvent || pending) return false;
       updateAction();
       if (actionButton.disabled) return false;
+      if (!confirmOverlay.classList.contains("is-open") && !fromHistory) {
+        pushModalHistory(STUDENT_CONFIRMATION_HISTORY_VIEW);
+      }
       const eventTitle = selectedEvent.title || selectedEvent.eventName ||
         selectedEvent.name || "event";
       selectedAction = selectedEventIsRegistered ? "cancel" : "join";
@@ -1918,6 +2001,38 @@
       primaryButton.focus();
       return true;
     }
+
+    window.addEventListener("popstate", () => {
+      const historyView = modalHistoryView();
+      if (historyView === STUDENT_CONFIRMATION_HISTORY_VIEW) {
+        if (!confirmOverlay.classList.contains("is-open")) {
+          if (!selectedEvent && lastSelectedEvent) {
+            selectedEvent = lastSelectedEvent;
+            selectedEventIsRegistered = lastSelectedEventIsRegistered;
+          }
+          openConfirmation(true);
+        }
+        return;
+      }
+
+      if (confirmOverlay.classList.contains("is-open")) {
+        closeConfirmation(false, true);
+      }
+      if (historyView === STUDENT_DETAILS_HISTORY_VIEW) {
+        if (
+          !detailOverlay.classList.contains("is-open") &&
+          lastSelectedEvent
+        ) {
+          window.RecovibeStudentEventDetails.open(
+            lastSelectedEvent,
+            lastOpenOptions,
+            true,
+          );
+        }
+        return;
+      }
+      if (detailOverlay.classList.contains("is-open")) closeDetails(true);
+    });
 
     async function confirmAction() {
       if (!selectedEvent || pending) return;
@@ -2079,14 +2194,14 @@
 
     detailOverlay
       .querySelector(".student-event-close")
-      .addEventListener("click", closeDetails);
+      .addEventListener("click", () => closeDetails());
     detailOverlay.addEventListener("click", (event) => {
       if (event.target === detailOverlay) closeDetails();
     });
     confirmOverlay.addEventListener("click", (event) => {
       if (event.target === confirmOverlay && !pending) closeConfirmation();
     });
-    actionButton.addEventListener("click", openConfirmation);
+    actionButton.addEventListener("click", () => openConfirmation());
     primaryButton.addEventListener("click", confirmAction);
     cancelButton.addEventListener("click", () => {
       if (!pending) closeConfirmation();
@@ -2141,15 +2256,19 @@
     });
 
     return {
-      open(event, options = {}) {
+      open(event, options = {}, fromHistory = false) {
         if (!event || isHoliday(event)) return;
         selectedEvent = event;
         selectedEventIsRegistered = options.currentUserRegistered === true;
+        lastSelectedEvent = event;
+        lastSelectedEventIsRegistered = selectedEventIsRegistered;
+        lastOpenOptions = options;
         auditParticipantCount = null;
         auditCountEventId = eventIdOf(event);
         dashboardRegistrationConfirmation =
           options.dashboardRegistrationConfirmation === true;
         if (!detailOverlay.classList.contains("is-open")) {
+          if (!fromHistory) pushModalHistory(STUDENT_DETAILS_HISTORY_VIEW);
           previousFocus = document.activeElement;
           lockPageScroll();
         }
@@ -2159,13 +2278,16 @@
         detailOverlay.classList.add("is-open");
         detailDialog.focus();
         void refreshAuditParticipantCount(event);
-        if (dashboardRegistrationConfirmation) openConfirmation();
+        if (dashboardRegistrationConfirmation && !fromHistory) openConfirmation();
       },
       openRegistrationConfirmation(event, options = {}) {
         if (!event || isHoliday(event)) return false;
-        if (detailOverlay.classList.contains("is-open")) closeDetails();
+        if (detailOverlay.classList.contains("is-open")) closeDetails(false, true);
         selectedEvent = event;
         selectedEventIsRegistered = options.currentUserRegistered === true;
+        lastSelectedEvent = event;
+        lastSelectedEventIsRegistered = selectedEventIsRegistered;
+        lastOpenOptions = options;
         auditParticipantCount = null;
         auditCountEventId = eventIdOf(event);
         dashboardRegistrationConfirmation = false;

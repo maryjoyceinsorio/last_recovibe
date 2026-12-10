@@ -593,7 +593,7 @@ a.event-details-document:hover {
 }
 .student-event-contact a {
   color: #6b1220;
-  text-decoration: underline;
+  text-decoration: none;
   overflow-wrap: anywhere;
 }
 .student-event-documents > p {
@@ -1152,9 +1152,14 @@ a.event-details-document:hover {
 .student-event-registration-grid a,
 .student-event-contact a {
   color: #6b1220;
-  text-decoration: underline;
   overflow-wrap: anywhere;
   word-break: break-word;
+}
+.student-event-registration-grid a {
+  text-decoration: underline;
+}
+.student-event-contact a {
+  text-decoration: none;
 }
 .student-event-daily-schedule {
   grid-column: 1 / -1;
@@ -1200,7 +1205,6 @@ a.event-details-document:hover {
   margin-top: 8px;
   color: #6b1220;
   font-size: 11px;
-  font-style: italic;
   font-weight: 700;
   line-height: 1.45;
 }

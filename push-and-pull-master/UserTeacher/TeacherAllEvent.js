@@ -17,6 +17,12 @@ import { sortCategories } from "../categorySort.mjs";
   const DEBUG = false;
   const TIME_ZONE = "Asia/Manila";
   const DAY_MS = 24 * 60 * 60 * 1000;
+  const DETAILS_HISTORY_STATE_KEY = "__recovibeTeacherEventDetails";
+  if (window.history.state?.[DETAILS_HISTORY_STATE_KEY]) {
+    const historyState = { ...window.history.state };
+    delete historyState[DETAILS_HISTORY_STATE_KEY];
+    window.history.replaceState(historyState, "", window.location.href);
+  }
   const FILTER_DEFAULTS = {
     query: "",
     scope: "all",
@@ -64,6 +70,7 @@ import { sortCategories } from "../categorySort.mjs";
   let loading = true;
   let loadError = "";
   let directEventHandled = false;
+  let activeDetailsEventId = "";
   let searchTimer = null;
   let pageLoadSignaled = false;
   function signalEventsPageReady() {
@@ -774,8 +781,16 @@ import { sortCategories } from "../categorySort.mjs";
     return eventStatus(event);
   }
 
-  function openDetails(event) {
+  function openDetails(event, fromHistory = false) {
     if (!event) return;
+    if (elements.detailsOverlay.hidden && !fromHistory) {
+      const state = window.history.state && typeof window.history.state === "object"
+        ? { ...window.history.state }
+        : {};
+      state[DETAILS_HISTORY_STATE_KEY] = event.id;
+      window.history.pushState(state, "", window.location.href);
+    }
+    activeDetailsEventId = event.id;
     const date = formatDate(event.start, { weekday: "long", month: "long", day: "numeric", year: "numeric" });
     document.getElementById("teacherModalSource").textContent = event.organization;
     document.getElementById("teacherModalTitle").textContent = event.title;
@@ -797,8 +812,17 @@ import { sortCategories } from "../categorySort.mjs";
     document.getElementById("teacherModalClose").focus();
   }
 
-  function closeDetails() {
+  function closeDetails(fromHistory = false) {
+    if (elements.detailsOverlay.hidden) return;
+    if (
+      !fromHistory &&
+      window.history.state?.[DETAILS_HISTORY_STATE_KEY] === activeDetailsEventId
+    ) {
+      window.history.back();
+      return;
+    }
     elements.detailsOverlay.hidden = true;
+    activeDetailsEventId = "";
   }
 
   function openRequestedEvent() {
@@ -891,6 +915,14 @@ import { sortCategories } from "../categorySort.mjs";
       localStorage.removeItem("recovibeTeacherId");
     });
     window.addEventListener("popstate", () => {
+      const eventId = window.history.state?.[DETAILS_HISTORY_STATE_KEY];
+      if (eventId) {
+        const event = visibleEvents.find((item) => item.id === eventId);
+        if (event) openDetails(event, true);
+        else closeDetails(true);
+      } else {
+        closeDetails(true);
+      }
       clearTimeout(searchTimer);
       Object.assign(state, FILTER_DEFAULTS);
       readUrlFilters();

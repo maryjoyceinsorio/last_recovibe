@@ -583,6 +583,7 @@ import {
   }
   let recentDecisions = [];
   let activeReviewEventId = null;
+  const REVIEW_HISTORY_STATE_KEY = "__recovibeAdminReview";
   let activeEvent = null;
   let activeApproval = null;
   let activeFirestoreReview = false;
@@ -1749,8 +1750,11 @@ import {
     subscribeRecentDecisions();
 
     if (reviewId) {
-      if (reviewSource === "firestore") openFirestoreProposalReview(reviewId);
-      else openReviewScreen(reviewId);
+      if (reviewSource === "firestore") {
+        openFirestoreProposalReview(reviewId, { updateHistory: false });
+      } else {
+        openReviewScreen(reviewId, { updateHistory: false });
+      }
     } else {
       renderReviewQueue();
     }
@@ -2220,12 +2224,23 @@ import {
         return "";
       }
     };
-    const collectDriveDocuments = (sources, defaultName) => {
+    const collectDriveDocuments = (sources, defaultName, { allowGoogleDrive = true } = {}) => {
       const documents = new Map();
+      const safeDocumentUrl = (value) => {
+        const href = safeDriveUrl(value);
+        if (!href || allowGoogleDrive) return href;
+        const host = new URL(href).hostname.toLowerCase();
+        return host === "drive.google.com" ||
+          host.endsWith(".drive.google.com") ||
+          host === "docs.google.com" ||
+          host.endsWith(".docs.google.com")
+          ? ""
+          : href;
+      };
       const visit = (value, label) => {
         if (typeof value === "string") {
           value.split(/\r?\n/).forEach((line) => {
-            const href = safeDriveUrl(line.trim());
+            const href = safeDocumentUrl(line.trim());
             if (href && !documents.has(href)) documents.set(href, { name: label || defaultName, href });
           });
           return;
@@ -2236,7 +2251,7 @@ import {
         }
         if (!value || typeof value !== "object") return;
         const name = value.name || value.title || value.fileName || label || defaultName;
-        const href = safeDriveUrl(value.url || value.href || value.path || value.downloadURL || value.downloadUrl || value.fileUrl);
+        const href = safeDocumentUrl(value.url || value.href || value.path || value.downloadURL || value.downloadUrl || value.fileUrl);
         if (href) {
           if (!documents.has(href)) documents.set(href, { name, href });
           return;
@@ -2475,6 +2490,7 @@ import {
     const adminDocuments = collectDriveDocuments(
       [event.adminDocuments, event.adminDocsLink, event.approvalDocuments, event.approvalDocs, event.organizerDocuments, approvalFiles],
       "Admin review document",
+      { allowGoogleDrive: false },
     );
     const participantDocuments = collectDriveDocuments(
       [event.participantDocuments, event.attachments, event.participantDocs, event.participantDocumentLink, event.participantDocsLink, event.registrationDocuments],
@@ -2729,6 +2745,34 @@ import {
             const sourceLabel = /org|organization/i.test(String(sourceText || ""))
               ? "Orgs"
               : String(sourceText || "Orgs");
+            const organizerValueText = (value) => {
+              if (value == null) return "";
+              if (Array.isArray(value)) {
+                return value.map(organizerValueText).filter(Boolean).join(", ");
+              }
+              if (typeof value !== "object") return String(value).trim();
+              return String(
+                value.acronym || value.organizationCode || value.orgCode ||
+                value.code || value.name || value.organizationName ||
+                value.orgName || value.title || value.label || value.displayName || "",
+              ).trim();
+            };
+            const organizerLabel = [
+              event.organizerOrganization,
+              event.organizerOrg,
+              event.organizationCode,
+              event.orgCode,
+              event.organizerName,
+              event.organizer,
+              event.createdByName,
+              event.creatorName,
+              event.orgName,
+              event.organizationName,
+              event.organization,
+              event.org,
+            ].map(organizerValueText).find(Boolean) || "Not specified";
+            const metadataLabel = isIncoming ? "Event Organizer" : "Source";
+            const metadataValue = isIncoming ? organizerLabel : sourceLabel;
             const actionRequiredHeader = actionRequired || isIncoming
               ? ""
               : `<div class="queue-card-header">
@@ -2743,7 +2787,7 @@ import {
               : "";
             const actionRequiredMeta = `<div class="queue-card-meta">
               <div class="queue-card-meta-item"><span><strong>Date:</strong> ${esc(eventDate)}</span></div>
-              <div class="queue-card-meta-item"><span><strong>Source:</strong> ${esc(sourceLabel)}</span></div>
+              <div class="queue-card-meta-item"><span><strong>${esc(metadataLabel)}:</strong> ${esc(metadataValue)}</span></div>
               ${outsideVenueMeta}
             </div>`;
             if (event.queueSource === "rtdb") {
@@ -2860,7 +2904,7 @@ import {
             <circle cx="12" cy="12" r="10"/>
             <path d="M12 6v6l4 2"/>
           </svg>
-          <h3>Nothing waiting on you</h3>
+          <h3>No Actions Needed Yet</h3>
           <p>You have no event proposals currently awaiting your review.</p>
         </div>
       `
@@ -3027,7 +3071,29 @@ import {
   // =========================================================================
   // VIEW 2: REVIEW SCREEN
   // =========================================================================
-  function openReviewScreen(eventId, { readOnly = false } = {}) {
+  function writeReviewHistory(eventId, source, updateHistory) {
+    const reviewUrl = new URL(window.location.href);
+    reviewUrl.searchParams.delete("event");
+    reviewUrl.searchParams.delete("id");
+    reviewUrl.searchParams.set("review", eventId);
+    if (source === "firestore") reviewUrl.searchParams.set("source", source);
+    else if (reviewUrl.searchParams.get("source") === "firestore") {
+      reviewUrl.searchParams.delete("source");
+    }
+    if (reviewUrl.href === window.location.href) return;
+
+    const state = window.history.state && typeof window.history.state === "object"
+      ? { ...window.history.state }
+      : {};
+    if (updateHistory) {
+      state[REVIEW_HISTORY_STATE_KEY] = eventId;
+      window.history.pushState(state, "", reviewUrl.href);
+    } else {
+      window.history.replaceState(state, "", reviewUrl.href);
+    }
+  }
+
+  function openReviewScreen(eventId, { readOnly = false, updateHistory = true } = {}) {
     if (firestoreProposalLoadTimeout) {
       clearTimeout(firestoreProposalLoadTimeout);
       firestoreProposalLoadTimeout = null;
@@ -3040,7 +3106,7 @@ import {
     activeReviewReadOnly = readOnly;
     firestoreProposalLoadError = "";
     activeReviewEventId = eventId;
-    window.history.pushState(null, "", `AdminApproval.html?review=${encodeURIComponent(eventId)}`);
+    writeReviewHistory(eventId, "rtdb", updateHistory);
 
     if (activeEventRef) off(activeEventRef);
     if (activeApprovalRef) off(activeApprovalRef);
@@ -3182,7 +3248,7 @@ import {
     );
   }
 
-  function openFirestoreProposalReview(eventId, { readOnly = false } = {}) {
+  function openFirestoreProposalReview(eventId, { readOnly = false, updateHistory = true } = {}) {
     if (firestoreProposalLoadTimeout) {
       clearTimeout(firestoreProposalLoadTimeout);
       firestoreProposalLoadTimeout = null;
@@ -3206,10 +3272,7 @@ import {
     activeEvent = null;
     activeApproval = null;
     firestoreProposalLoadError = "";
-    const reviewUrl = new URL("AdminApproval.html", window.location.href);
-    reviewUrl.searchParams.set("review", eventId);
-    reviewUrl.searchParams.set("source", "firestore");
-    window.history.pushState(null, "", reviewUrl.href);
+    writeReviewHistory(eventId, "firestore", updateHistory);
 
     if (!db) {
       firestoreProposalLoadError = "Proposal details could not be loaded. Please try again.";
@@ -3301,7 +3364,30 @@ import {
     }
   }
 
-  function closeReviewScreen() {
+  function closeReviewScreen({ updateHistory = true } = {}) {
+    if (updateHistory) {
+      const currentUrl = new URL(window.location.href);
+      const reviewId = currentUrl.searchParams.get("review") ||
+        currentUrl.searchParams.get("event") ||
+        currentUrl.searchParams.get("id");
+      if (reviewId) {
+        const state = window.history.state && typeof window.history.state === "object"
+          ? { ...window.history.state }
+          : {};
+        if (state[REVIEW_HISTORY_STATE_KEY] === reviewId) {
+          window.history.back();
+          return;
+        }
+        currentUrl.searchParams.delete("review");
+        currentUrl.searchParams.delete("event");
+        currentUrl.searchParams.delete("id");
+        if (currentUrl.searchParams.get("source") === "firestore") {
+          currentUrl.searchParams.delete("source");
+        }
+        delete state[REVIEW_HISTORY_STATE_KEY];
+        window.history.replaceState(state, "", currentUrl.href);
+      }
+    }
     if (firestoreProposalLoadTimeout) {
       clearTimeout(firestoreProposalLoadTimeout);
       firestoreProposalLoadTimeout = null;
@@ -3326,7 +3412,6 @@ import {
       activeApprovalRef = null;
     }
 
-    window.history.pushState(null, "", "AdminApproval.html");
     renderReviewQueue();
   }
 
@@ -4020,6 +4105,26 @@ import {
   }
 
   window.addEventListener("pagehide", cleanupPageListeners);
+  window.addEventListener("popstate", () => {
+    const urlParams = new URLSearchParams(window.location.search);
+    const reviewId = urlParams.get("review") || urlParams.get("event") || urlParams.get("id");
+    if (!reviewId) {
+      if (activeReviewEventId) closeReviewScreen({ updateHistory: false });
+      else renderReviewQueue();
+      return;
+    }
+
+    const firestoreReview = urlParams.get("source") === "firestore";
+    if (
+      activeReviewEventId === reviewId &&
+      activeFirestoreReview === firestoreReview
+    ) return;
+    if (firestoreReview) {
+      openFirestoreProposalReview(reviewId, { updateHistory: false });
+    } else {
+      openReviewScreen(reviewId, { updateHistory: false });
+    }
+  });
   window.addEventListener("pageshow", (event) => {
     if (!event.persisted || !authStateHandler) return;
     unsubscribeAuthState = onAuthStateChanged(auth, authStateHandler);

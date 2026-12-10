@@ -58,7 +58,29 @@
     return "";
   }
 
-  function listMarkup(items, fields) {
+  function partnerOrganizationName(item) {
+    const fullName = text(firstValue(item, [
+      "fullOrganizationName", "organizationFullName", "organizationName",
+      "partnerOrganizationName", "fullName", "organization",
+    ]));
+    const name = text(firstValue(item, [
+      "name", "partnerName", "orgName", "org_name", "title", "label",
+    ]));
+    const subtitle = text(firstValue(item, ["subtitle"]));
+    const acronym = text(firstValue(item, [
+      "acronym", "abbreviation", "abbr", "organizationCode", "orgCode", "code",
+    ])) || (/^[A-Z0-9][A-Z0-9&.-]{1,9}$/.test(name) ? name : "");
+    const organizationName = fullName || (subtitle && name ? subtitle : name || subtitle) ||
+      text(firstValue(item, ["id"]));
+    if (!organizationName) return "";
+    return acronym &&
+      organizationName.toLowerCase() !== acronym.toLowerCase() &&
+      !organizationName.toLowerCase().includes(`(${acronym.toLowerCase()})`)
+      ? `${organizationName} (${acronym})`
+      : organizationName;
+  }
+
+  function listMarkup(items, fields, resolveName) {
     const entries = values(items).map((item) => {
       if (typeof item !== "object" || item === null || Array.isArray(item)) {
         const value = text(item);
@@ -68,10 +90,12 @@
         const value = text(firstValue(item, aliases));
         return value ? `<p><strong>${escapeHTML(label)}:</strong> ${escapeHTML(value)}</p>` : "";
       }).filter(Boolean).join("");
-      const name = text(firstValue(item, [
-        "name", "fullName", "displayName", "organizationName", "organization",
-        "partnerName", "facultyName", "title", "label", "id",
-      ]));
+      const name = resolveName
+        ? resolveName(item)
+        : text(firstValue(item, [
+            "name", "fullName", "displayName", "organizationName", "organization",
+            "partnerName", "facultyName", "title", "label", "id",
+          ]));
       return name || details
         ? `<li>${name ? `<strong>${escapeHTML(name)}</strong>` : ""}${details}</li>`
         : "";
@@ -80,47 +104,30 @@
   }
 
   function detailMarkup(event) {
-    const partners = firstValue(event, [
+    const firstDetailValue = (fields) =>
+      firstValue(event, fields) || firstValue(event.raw, fields);
+    const partners = firstDetailValue([
       "partnerOrganizations", "partnerOrgs", "partner_organizations",
     ]);
-    const guests = firstValue(event, [
+    const guests = firstDetailValue([
       "externalGuests", "external_guests", "guests", "guestSpeakers",
     ]);
-    const faculty = firstValue(event, [
+    const faculty = firstDetailValue([
       "participatingFaculty", "participating_faculty", "participatingFacultyMembers",
       "participating_faculty_members",
     ]);
-    const roleNotes = firstValue(event, [
-      "rolesAndNotes", "rolesNotes", "roleNotes", "roles_and_notes", "roles_notes",
-    ]);
-    const roles = firstValue(event, [
-      "roles", "eventRoles", "participantRoles", "rolesAndResponsibilities",
-      "roles_and_responsibilities",
-    ]) || firstValue(roleNotes, ["roles", "role", "responsibilities"]) ||
-      [...values(partners).map((item) => firstValue(item, ["role", "roles", "responsibility"])),
-        ...values(guests).map((item) => firstValue(item, ["role", "topic"]))]
-        .filter(Boolean);
-    const notes = firstValue(event, [
-      "collaborationNotes", "collaboration_notes", "eventNotes", "event_notes",
-      "notes", "additionalNotes", "additional_notes",
-    ]) || firstValue(roleNotes, ["notes", "note", "description"]) ||
-      [...values(partners).map((item) => firstValue(item, ["notes", "note"])),
-        ...values(guests).map((item) => firstValue(item, ["accessNeeds", "notes", "note"]))]
-        .filter(Boolean);
     const partnerMarkup = listMarkup(partners, [
-        ["Department", ["department"]],
-        ["Details", ["subtitle", "description"]],
         ["Role", ["role"]],
-        ["Notes", ["notes", "note"]],
-      ]);
-    const rolesText = text(roles);
-    const notesText = text(notes);
+      ], partnerOrganizationName);
     const guestMarkup = listMarkup(guests, [
         ["Organization", ["organization", "organizationName", "affiliation"]],
         ["Contact", ["email", "phone", "contact"]],
         ["Role", ["role", "topic"]],
         ["Notes", ["accessNeeds", "notes", "note"]],
-      ]);
+      ], (item) => text(firstValue(item, [
+        "name", "fullName", "full_name", "displayName", "guestName",
+        "guest_name", "title", "label",
+      ]))) || "<p>N/A</p>";
     const facultyMarkup = listMarkup(faculty, [
         ["Department", ["department", "college"]],
         ["Email", ["email"]],
@@ -129,28 +136,15 @@
     const sections = [];
     if (partnerMarkup) {
       sections.push(
-        `<section class="all-events-detail-section"><h3>Partner Orgs</h3>${partnerMarkup}</section>`,
-      );
-      if (rolesText || notesText) {
-        const roleMarkup = rolesText
-          ? `<p><strong>Roles:</strong> ${escapeHTML(rolesText)}</p>`
-          : "";
-        const notesMarkup = notesText
-          ? `<p><strong>Notes:</strong> ${escapeHTML(notesText)}</p>`
-          : "";
-        sections.push(
-          `<section class="all-events-detail-section"><h3>Roles, and Notes</h3>${roleMarkup}${notesMarkup}</section>`,
-        );
-      }
-    }
-    if (guestMarkup) {
-      sections.push(
-        `<section class="all-events-detail-section"><h3>Mga guests</h3>${guestMarkup}</section>`,
+        `<section class="student-event-section all-events-detail-section"><h3>Partner Orgs</h3>${partnerMarkup}</section>`,
       );
     }
+    sections.push(
+      `<section class="student-event-section all-events-detail-section"><h3>Guests</h3>${guestMarkup}</section>`,
+    );
     if (facultyMarkup) {
       sections.push(
-        `<section class="all-events-detail-section"><h3>Participating Faculty Members</h3>${facultyMarkup}</section>`,
+        `<section class="student-event-section all-events-detail-section"><h3>Participating Faculty Members</h3>${facultyMarkup}</section>`,
       );
     }
     return sections.join("");
