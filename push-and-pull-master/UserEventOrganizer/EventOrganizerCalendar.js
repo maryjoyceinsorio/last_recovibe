@@ -1404,8 +1404,7 @@ import {
     if (calendarDays?.parentElement) {
       noticeElement = document.createElement("div");
       noticeElement.setAttribute("role", "status");
-      noticeElement.style.cssText =
-        "margin: 0 0 10px; padding: 8px 12px; border-radius: 6px; background: #fff7e6; color: #6b5140; font-size: 13px;";
+      noticeElement.className = "calendar-online-notice";
       noticeElement.hidden = true;
       calendarDays.parentElement.insertBefore(noticeElement, calendarDays);
     }

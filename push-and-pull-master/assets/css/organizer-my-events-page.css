@@ -1,0 +1,29 @@
+.organizer-status.expired {
+  background: #f7dfdf;
+  color: #8c2830;
+}
+#trackerNextLine.tracker-rejection-callout {
+  display: grid;
+  gap: 6px;
+  padding: 14px 16px;
+  border: 1px solid #efb8b2;
+  border-radius: 12px;
+  background: #fff3f1;
+  color: #7f1d1d;
+  line-height: 1.45;
+  white-space: normal;
+}
+.tracker-rejection-title {
+  font-size: 13px;
+  font-weight: 750;
+}
+.tracker-rejection-context {
+  font-size: 12px;
+  font-weight: 650;
+}
+.tracker-rejection-reason {
+  margin: 0;
+  color: #572222;
+  font-size: 13px;
+  white-space: pre-wrap;
+}

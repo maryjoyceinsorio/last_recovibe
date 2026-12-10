@@ -24,18 +24,7 @@ function ensureSidebarProfileCard() {
     </div>`;
   footer.prepend(card);
 
-  if (!document.getElementById("organizerSidebarProfileStyles")) {
-    const style = document.createElement("style");
-    style.id = "organizerSidebarProfileStyles";
-    style.textContent = `
-      .organizer-shared-profile-card { display:flex; align-items:center; gap:10px; padding:12px 10px; }
-      .organizer-shared-profile-card .organizer-avatar { display:grid; place-items:center; flex:0 0 38px; width:38px; height:38px; border-radius:50%; background:#d4a72c; color:#fff; font-weight:700; }
-      .organizer-shared-profile-card .organizer-account-copy { display:grid; min-width:0; gap:2px; }
-      .organizer-shared-profile-card .organizer-account-copy strong,
-      .organizer-shared-profile-card .organizer-account-copy small { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-    `;
-    document.head.append(style);
-  }
+  
 }
 
 function renderOrganizerProfile(user, profile = {}, preferAuth = false) {

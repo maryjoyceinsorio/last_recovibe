@@ -1,0 +1,4 @@
+.audit-user-filter-notice{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:0 0 12px;padding:10px 14px;border:1px solid #e6d9bd;border-radius:10px;background:var(--canvas,#faf7f1);color:var(--maroon,#72141c);font:inherit;font-size:13px;font-weight:600;line-height:1.4}
+    .audit-user-filter-clear{min-height:40px;padding:7px 12px;border:1px solid var(--maroon,#72141c);border-radius:8px;background:#fff;color:var(--maroon,#72141c);font:inherit;font-weight:700;cursor:pointer}
+    .audit-user-filter-clear:focus-visible{outline:3px solid var(--gold,#d6ae4a);outline-offset:2px}
+    @media(max-width:520px){.audit-user-filter-notice{align-items:flex-start;flex-direction:column}}

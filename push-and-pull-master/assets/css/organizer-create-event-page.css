@@ -1,0 +1,11 @@
+#userAvatar:empty,
+#organizerAvatar:empty,
+#teacherAvatar:empty,
+#teacherCalendarAvatar:empty,
+#sidebar-user-avatar:empty,
+#userName:empty,
+#organizerName:empty,
+#teacherName:empty,
+#teacherCalendarName:empty,
+#sidebar-user-name:empty { visibility: hidden !important; }
+#navNotifBadge:empty { display: none !important; }

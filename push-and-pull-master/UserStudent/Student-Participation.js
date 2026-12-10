@@ -1392,7 +1392,7 @@ function renderActiveChips(totalEvents, visibleCount) {
   }
 
   if (chips.length > 0) {
-    chipsRow.style.display = "flex";
+    chipsRow.hidden = false;
     chipsList.innerHTML = chips
       .map(
         (c) => `
@@ -1430,7 +1430,7 @@ function renderActiveChips(totalEvents, visibleCount) {
       };
     }
   } else {
-    chipsRow.style.display = "none";
+    chipsRow.hidden = true;
   }
 
   announce(`Showing ${visibleCount} of ${totalEvents} participation records.`);

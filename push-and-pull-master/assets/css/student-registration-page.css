@@ -1,0 +1,82 @@
+.password-toggle-control {
+  position: relative;
+  width: 100%;
+  min-width: 0;
+}
+.password-toggle-control > input {
+  padding-right: 44px;
+}
+#student-registration-form .field .password-toggle-control > input {
+  padding-right: 44px;
+}
+.password-toggle-control input::-ms-reveal,
+.password-toggle-control input::-ms-clear {
+  display: none;
+}
+.password-toggle-control > .password-toggle-button {
+  position: absolute;
+  top: 50%;
+  right: 5px;
+  z-index: 2;
+  display: grid;
+  width: 32px;
+  height: 32px;
+  place-items: center;
+  padding: 0;
+  transform: translateY(-50%);
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink-dim);
+  cursor: pointer;
+  transition: background-color 150ms ease, transform 150ms ease;
+}
+.password-toggle-control > .password-toggle-button:hover {
+  color: var(--ink);
+  background: var(--cream-dim);
+}
+.password-toggle-control > .password-toggle-button:active {
+  transform: translateY(-50%) scale(0.92);
+}
+.password-toggle-control > .password-toggle-button:focus-visible {
+  outline: 2px solid #7a1125;
+  outline-offset: 2px;
+}
+.password-toggle-control .password-toggle-button > svg {
+  position: absolute;
+  width: 18px;
+  height: 18px;
+  pointer-events: none;
+  transition: opacity 200ms ease-in-out, transform 200ms ease-in-out;
+}
+.password-toggle-control .password-toggle-eye {
+  opacity: 1;
+  transform: scale(1) rotate(0deg);
+}
+.password-toggle-control .password-toggle-eye-slash {
+  opacity: 0;
+  transform: scale(0.8) rotate(20deg);
+}
+.password-toggle-control .password-toggle-button.is-visible .password-toggle-eye {
+  opacity: 0;
+  transform: scale(0.8) rotate(-20deg);
+}
+.password-toggle-control .password-toggle-button.is-visible .password-toggle-eye-slash {
+  opacity: 1;
+  transform: scale(1) rotate(0deg);
+}
+@media (prefers-reduced-motion: reduce) {
+  .password-toggle-control .password-toggle-button,
+  .password-toggle-control .password-toggle-button > svg {
+    transition: none;
+  }
+  .password-toggle-control .password-toggle-button:active {
+    transform: translateY(-50%);
+  }
+  .password-toggle-control .password-toggle-eye,
+  .password-toggle-control .password-toggle-eye-slash,
+  .password-toggle-control .password-toggle-button.is-visible .password-toggle-eye,
+  .password-toggle-control .password-toggle-button.is-visible .password-toggle-eye-slash {
+    transform: none;
+  }
+}
